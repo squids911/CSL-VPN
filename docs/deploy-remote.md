@@ -433,7 +433,47 @@ ssh -i /root/.ssh/cslvpn_deploy -T git@github.com     # ждём: "Hi squids911/
 Ключ должен быть добавлен в **Settings → Deploy keys** именно этого репозитория
 (у deploy key нет доступа к другим репозиториям — это нормально).
 
-### 5.4. Установка (после любого из 5.1–5.3b)
+### 5.3c. `неизвестный аргумент: --ssh-key` — на сервере старая копия скрипта
+
+Симптом: флаг новый, а скрипт в `/opt/cslvpn` — из архива/прошлой попытки и о нём не знает.
+Сначала обновляем код (установщик для этого не нужен), потом запускаем установку.
+
+**Одна команда — `scripts/bootstrap-ssh.sh`** (он скачивается даже без git на сервере):
+
+```bash
+# скачать и запустить (подтянет ветку и сразу поставит)
+curl -fsSL -o /tmp/cslvpn-boot.sh \
+  https://raw.githubusercontent.com/squids911/CSL-VPN/arena/4ce070d3-csl-vpn/scripts/bootstrap-ssh.sh
+sudo bash /tmp/cslvpn-boot.sh --repo git@github.com:squids911/CSL-VPN.git \
+     --domain v.csl.by --ssh-key /root/.ssh/cslvpn_deploy --no-certbot
+```
+
+Только обновить код (без установки):
+
+```bash
+sudo bash /tmp/cslvpn-boot.sh --update --ssh-key /root/.ssh/cslvpn_deploy
+```
+
+**Вручную, то же самое:**
+
+```bash
+cd /opt/cslvpn
+git init
+git remote add origin git@github.com:squids911/CSL-VPN.git
+GIT_SSH_COMMAND='ssh -i /root/.ssh/cslvpn_deploy -o IdentitiesOnly=yes' \
+  git fetch --depth 1 origin arena/4ce070d3-csl-vpn
+git checkout -f -B arena/4ce070d3-csl-vpn FETCH_HEAD
+grep -c -- '--ssh-key' scripts/install-server.sh    # >0 → скрипт свежий
+```
+
+После обновления установщик умеет: `--ssh-key`, `--repo`, `--refetch`, `--no-git`.
+Флаг `--refetch` принудительно обновляет код из git, даже если в каталоге стоит маркер
+`.cslvpn-source` («залито с ПК»).
+
+Проверка, что запускается именно то, что нужно: установщик печатает первой строкой
+`Запущен скрипт: /opt/cslvpn/scripts/install-server.sh | код: arena/... @ <коммит>`.
+
+### 5.4. Установка (после любого из 5.1–5.3c)
 
 ```bash
 cd /opt/cslvpn

@@ -28,6 +28,7 @@ TLS панели — на внешнем **Nginx Proxy Manager**.
 | Клиент: GUI (Tkinter) + CLI, Win/Ubuntu/Rocky, dry-run | ✅ (GUI требует графической сессии) |
 | Удалённое развёртывание с ПК по SSH (PowerShell) | ✅ `scripts/Deploy-CslVpn.ps1`, `Connect-CslServer.ps1` |
 | Развёртывание «одной командой» с ключом и паролем панели | ✅ `scripts/Bootstrap-CslVpn.ps1` |
+| Установка прямо по SSH (git по deploy key/токену, архив, `--update`) | ✅ `scripts/bootstrap-ssh.sh`, `scripts/install-server.sh` |
 | Агент настройки клиента на ПК + диагностика | ✅ `scripts/Start-CslVpnAgent.ps1`, `Get-CslVpnDiagnostics.ps1` |
 | Порты протоколов: WireGuard — свой у каждой сети; узловые (SSTP 4443 и др.) — общие, только вкл/выкл | ✅ панель → Сеть → «Протоколы и порты» |
 | Пакеты: MSI/Inno Setup, .deb, .rpm, systemd, polkit | ✅ сборочные скрипты |

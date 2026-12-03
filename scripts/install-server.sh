@@ -39,11 +39,14 @@ while [[ $# -gt 0 ]]; do
     --no-softether) WITH_SOFTETHER=0; shift ;;
     --repo) REPO="$2"; shift 2 ;;
     --ssh-key) GIT_SSH_KEY="$2"; shift 2 ;;
+    --refetch) REFETCH=1; shift ;;
     --no-git) WITH_GIT=0; shift ;;
     -h|--help)
-      echo "usage: $0 [--domain v.csl.by] [--email admin@csl.by] [--branch <ветка>] [--repo <url>] [--ssh-key <ключ>] [--no-git] [--no-certbot] [--no-softether]"
+      echo "usage: $0 [--domain v.csl.by] [--email admin@csl.by] [--branch <ветка>] [--repo <url>] [--ssh-key <ключ>] [--refetch] [--no-git] [--no-certbot] [--no-softether]"
       exit 0 ;;
-    *) echo "неизвестный аргумент: $1"; exit 2 ;;
+    *) echo "неизвестный аргумент: $1"
+       echo "используйте --help: возможно, запущен СТАРЫЙ скрипт из прошлой копии" >&2
+       exit 2 ;;
   esac
 done
 APPDIR="${CSLVPN_APPDIR:-/opt/cslvpn}"
@@ -56,6 +59,8 @@ WITH_CERTBOT="${CSLVPN_CERTBOT:-1}"
 # 0 — никогда не трогать git (код уже на месте: залит с ПК или распакован вручную)
 WITH_GIT="${CSLVPN_GIT:-1}"
 GIT_SSH_KEY="${CSLVPN_GIT_SSH_KEY:-}"
+# 1 — обновить код из git, даже если стоит маркер «залито с ПК» (.cslvpn-source)
+REFETCH="${CSLVPN_REFETCH:-0}"
 if [[ -n "$GIT_SSH_KEY" ]]; then
   [[ -f "$GIT_SSH_KEY" ]] || { echo "нет ключа $GIT_SSH_KEY" >&2; exit 2; }
   # sudo вычищает окружение, поэтому GIT_SSH_COMMAND задаём здесь, а не снаружи
@@ -87,9 +92,18 @@ fi
 
 # ---------------------------------------------------------------- код
 log "Развёртывание кода в $APPDIR (ветка $BRANCH)"
-if [[ -f "$APPDIR/.cslvpn-source" ]]; then
+# Диагностика «запущен старый скрипт»: печатаем, какой файл реально выполняется
+# и какая ветка/коммит лежит в $APPDIR. Если там копия из архива — сразу видно.
+RUN_BRANCH="$(git -C "$APPDIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "не git")"
+RUN_COMMIT="$(git -C "$APPDIR" rev-parse --short HEAD 2>/dev/null || echo "-")"
+log "Запущен скрипт: ${BASH_SOURCE[0]}  |  код: $RUN_BRANCH @ $RUN_COMMIT"
+if [[ "$RUN_BRANCH" != "не git" && "$RUN_BRANCH" != "$BRANCH" ]]; then
+  log "Внимание: в $APPDIR ветка $RUN_BRANCH, а ставим $BRANCH — переключу на нужную"
+fi
+if [[ -f "$APPDIR/.cslvpn-source" && "$REFETCH" != "1" ]]; then
   # Исходники залиты с ПК через Deploy-CslVpn.ps1 (маркер ставится при копировании)
   log "Код уже загружен с ПК (маркер .cslvpn-source) — git не используется"
+  log "Обновить из git: --refetch"
 elif [[ "$WITH_GIT" == "0" ]]; then
   log "Код обновлять не нужно (--no-git)"
 elif [[ -d "$APPDIR/.git" ]]; then
