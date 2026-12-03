@@ -1,27 +1,29 @@
 ﻿<#
 .SYNOPSIS
-    CSL-VPN · развёртывание «с нуля» на свежем Ubuntu 26.04 по SSH (без предварительной подготовки сервера).
+    CSL-VPN · развёртывание на Ubuntu 26.04 по SSH с вашего ПК (PowerShell 5.1/7+).
 
 .DESCRIPTION
-    Сценарий для случая «есть только IP и пароль root»:
-      1. проверяет SSH-доступ;
-      2. ставит на сервер python3/tar (если нужно) и создаёт /opt/cslvpn;
-      3. пакует исходники проекта в tar.gz, заливает по scp и распаковывает в /opt/cslvpn
-         (репозиторий приватный, git на сервере не нужен; копия помечается .cslvpn-source);
-      4. вызывает scripts/install-server.sh (nginx не ставится — TLS на Nginx Proxy Manager);
-      5. проверяет /api/v1/health и выводит параметры входа.
+    Сценарий «есть только IP и пароль root»:
+      1. проверяет SSH-доступ одной короткой командой;
+      2. пакует проект в tar.gz и вместе со скриптом установки копирует по scp
+         (репозиторий приватный — git на сервере не нужен);
+      3. запускает установку одной командой: sudo bash /tmp/cslvpn-deploy.sh ...
+         (панель без nginx/certbot — TLS на внешнем Nginx Proxy Manager);
+      4. печатает health, пароль администратора, адреса и порты.
 
-    Пароль root запрашивается интерактивно (OpenSSH) и нигде не сохраняется.
-    Для полностью неинтерактивного режима заранее установите SSH-ключ (-IdentityFile).
+    Передача сделана максимально «тупой»: никаких многострочных команд и никакого
+    stdin — Windows PowerShell 5.1 портит и то, и другое («: invalid option name»).
+
+    Пароль root запрашивается OpenSSH: 2 раза (scp + ssh), с ключом — ни одного.
 
 .PARAMETER Server
     IP или домен сервера.
 
 .PARAMETER Domain
-    Публичный домен для панели/клиентов (A-запись должна указывать на сервер).
+    Публичный домен панели (A-запись указывает на Nginx Proxy Manager).
 
 .PARAMETER Email
-    E-mail для Let's Encrypt.
+    E-mail администратора (для NPM/Let's Encrypt, подставляется в конфиг).
 
 .PARAMETER User
     SSH-пользователь (root по умолчанию).
@@ -29,22 +31,17 @@
 .PARAMETER Port
     Порт SSH.
 
-.PARAMETER Repo
-    Git-репозиторий (используется только если заливка исходников не удалась).
-
 .PARAMETER IdentityFile
     SSH-ключ (необязательно; без него спросит пароль).
 
-.EXAMPLE
-    .\Deploy-CslVpn.ps1 -Server 185.10.20.30 -Domain v.csl.by -Email admin@csl.by
+.PARAMETER Branch
+    Ветка репозитория (для режима git на сервере; при заливке с ПК — только метка).
 
 .EXAMPLE
-    # скрипт запускается из распакованной папки проекта (рядом должна быть папка server)
-    .\Deploy-CslVpn.ps1 -Server 37.17.55.196 -Port 55777 -Domain v.csl.by -Email admin@csl.by
+    .\scripts\Deploy-CslVpn.ps1 -Server 37.17.55.196 -Port 55777 -Domain v.csl.by -Email admin@csl.by
 
 .EXAMPLE
-    .\Deploy-CslVpn.ps1 -Server 185.10.20.30 -Domain v.csl.by -Email admin@csl.by `
-        -IdentityFile ~\.ssh\cslvpn_ed25519
+    .\scripts\Deploy-CslVpn.ps1 -Server 37.17.55.196 -Port 55777 -IdentityFile ~\.ssh\cslvpn_ed25519
 #>
 [CmdletBinding()]
 param(
@@ -53,14 +50,10 @@ param(
     [string]$Email = "admin@csl.by",
     [string]$User = "root",
     [int]$Port = 22,
-    [string]$Repo = "https://github.com/squids911/CSL-VPN.git",
     [string]$IdentityFile,
     [string]$Branch = "arena/4ce070d3-csl-vpn",
     [switch]$SkipTls
 )
-
-# TLS обслуживает внешний Nginx Proxy Manager — флаг оставлен для совместимости
-# с прежними командами и больше ничего не переключает.
 
 $ErrorActionPreference = "Stop"
 function Write-Step($m) { Write-Host "[cslvpn] $m" -ForegroundColor Cyan }
@@ -69,7 +62,6 @@ function Write-Err($m)  { Write-Host "[cslvpn] $m" -ForegroundColor Red }
 # ---------------------------------------------------------------------------
 # Защита от потери UTF-8 BOM: PowerShell 5.1 читает файл без BOM как ANSI,
 # кириллица превращается в мусор и парсер падает («Непредвиденная лексема»).
-# Если файл сохранили заново без BOM — исправляем и перезапускаем себя.
 # ---------------------------------------------------------------------------
 $__path = if ($PSCommandPath) { $PSCommandPath } else { $MyInvocation.MyCommand.Path }
 $__raw = [System.IO.File]::ReadAllBytes($__path)
@@ -86,55 +78,26 @@ if (-not ($__raw.Length -ge 3 -and $__raw[0] -eq 0xEF -and $__raw[1] -eq 0xBB -a
     exit 0
 }
 
-if (-not (Get-Command ssh.exe -ErrorAction SilentlyContinue)) {
-    Write-Err "Нет OpenSSH. Выполните: Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0"
-    exit 1
+foreach ($tool in @("ssh.exe", "scp.exe", "tar.exe")) {
+    if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
+        Write-Err "Не найден $tool. Для OpenSSH: Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0"
+        exit 1
+    }
 }
 
-$sshArgs = @("-p", "$Port", "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=30")
+$sshArgs = @("-p", "$Port", "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=30",
+             "-o", "StrictHostKeyChecking=accept-new")
+$scpArgs = @("-P", "$Port", "-o", "ConnectTimeout=20", "-o", "StrictHostKeyChecking=accept-new")
 if ($IdentityFile) {
     $identity = $IdentityFile -replace '^~', $env:USERPROFILE
-    $sshArgs += @("-i", $identity, "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=accept-new")
+    if (-not (Test-Path $identity)) { Write-Err "Ключ не найден: $identity"; exit 1 }
+    $sshArgs += @("-i", $identity, "-o", "IdentitiesOnly=yes")
+    $scpArgs += @("-i", $identity, "-o", "IdentitiesOnly=yes")
 }
-
-$scpArgs = @("-P", "$Port", "-o", "ConnectTimeout=20")
-if ($IdentityFile) {
-    $scpArgs += @("-i", $identity, "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=accept-new")
-}
-
 $target = "$User@$Server"
 
 # ---------------------------------------------------------------------------
-# Правила передачи на сервер (важно для Windows PowerShell 5.1):
-#   * многострочные команды НЕ передаются аргументом ssh — PowerShell 5.1
-#     ломает кавычки, и на сервере получается «: invalid option name pefail»;
-#   * скрипт передаётся через stdin: `ssh target 'sudo bash -s'` + файл в stdin;
-#   * бинарные данные — отдельно через scp (bash «съедает» payload, если смешать
-#     его со скриптом в одном stdin).
-# Итого: 2 запроса пароля (scp + ssh). С ключом (-IdentityFile) — ни одного.
-# ---------------------------------------------------------------------------
-$sshBase = @("-p", "$Port", "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=30", "-o", "StrictHostKeyChecking=accept-new")
-$scpBase = @("-P", "$Port", "-o", "ConnectTimeout=20", "-o", "StrictHostKeyChecking=accept-new")
-if ($IdentityFile) {
-    $sshBase += @("-i", $identity, "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=accept-new")
-    $scpBase += @("-i", $identity, "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=accept-new")
-}
-
-function Invoke-Remote {
-    param([Parameter(Mandatory = $true)][string]$Script)
-    $file = Join-Path ([IO.Path]::GetTempPath()) ("cslvpn-remote-" + [guid]::NewGuid().ToString("N").Substring(0, 8) + ".sh")
-    try {
-        [System.IO.File]::WriteAllText($file, $Script, (New-Object System.Text.UTF8Encoding($false)))
-        Get-Content -Raw -LiteralPath $file | & ssh @sshBase $target 'sudo bash -s'
-        return $LASTEXITCODE
-    }
-    finally {
-        Remove-Item -Force $file -ErrorAction SilentlyContinue
-    }
-}
-
-# ---------------------------------------------------------------------------
-# 1. Корень проекта
+# 0. Корень проекта
 # ---------------------------------------------------------------------------
 function Test-ProjectRoot([string]$dir) {
     return (Test-Path (Join-Path $dir "server\cslvpn\main.py")) -and
@@ -155,46 +118,40 @@ $root = Find-ProjectRoot $__here
 if (-not $root) {
     Write-Err "Не найден корень проекта (нужна папка с server\cslvpn\main.py)."
     Write-Err "Распакуйте/клонируйте проект целиком и запустите scripts\Deploy-CslVpn.ps1 из него."
-    exit 4
+    exit 1
 }
 Write-Step "Проект: $root"
 
 # ---------------------------------------------------------------------------
-# 2. Упаковка и загрузка исходников (репозиторий приватный — git на сервере не нужен)
+# 1. Проверка SSH — одна короткая строка, без переносов
 # ---------------------------------------------------------------------------
-$tmpDir = Join-Path ([IO.Path]::GetTempPath()) ("cslvpn-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
-$tarPath = Join-Path $tmpDir "cslvpn-src.tgz"
-New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
-try {
-    Write-Step "Упаковка проекта"
-    & tar.exe -czf $tarPath -C $root `
-        --exclude=.git --exclude=__pycache__ --exclude=.venv --exclude=node_modules `
-        --exclude=dist --exclude=build --exclude=.pytest_cache --exclude=data .
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $tarPath)) { Write-Err "Ошибка упаковки проекта"; exit 4 }
-    $sizeMb = [math]::Round((Get-Item $tarPath).Length / 1MB, 2)
+Write-Step "Проверка SSH: $target (порт $Port)"
+& ssh @sshArgs $target "uname -sr; . /etc/os-release && echo `$PRETTY_NAME; id -u"
+if ($LASTEXITCODE -ne 0) {
+    Write-Err "SSH недоступен. Проверьте: ssh -p $Port $target"
+    exit 2
+}
 
-    Write-Step "Загрузка исходников на сервер ($sizeMb МБ) — 1/2, запрос пароля SSH"
-    & scp @scpBase $tarPath "${target}:/tmp/cslvpn-src.tgz"
-    if ($LASTEXITCODE -ne 0) {
-        Write-Err "Не удалось загрузить архив. Проверьте порт $Port, пользователя $User и пароль."
-        Write-Err "Если SSH вообще недоступен: ssh -p $Port $target 'echo ok'"
-        exit 2
-    }
-
-    # -----------------------------------------------------------------------
-    # 3. Распаковка + установка + проверка одной сессией
-    # -----------------------------------------------------------------------
-    Write-Step "Установка CSL-VPN на сервере (WireGuard, SoftEther, L2TP/IPsec) — 2/2"
-    $remote = @'
+# ---------------------------------------------------------------------------
+# 2. Скрипт установки (локальный файл) + архив проекта → scp (один запрос пароля)
+# ---------------------------------------------------------------------------
+$deployScript = @'
+#!/usr/bin/env bash
+# CSL-VPN: распаковка загруженных исходников и запуск установщика.
+# Аргументы: DOMAIN EMAIL BRANCH
 set -Eeuo pipefail
+DOMAIN="${1:-v.csl.by}"
+EMAIL="${2:-admin@csl.by}"
+BRANCH="${3:-main}"
+
 SUDO=""
 [ "$(id -u)" -ne 0 ] && SUDO="sudo"
 export DEBIAN_FRONTEND=noninteractive
 
 echo "[cslvpn] сервер: $(uname -sr), $(. /etc/os-release && echo "$PRETTY_NAME")"
 
-if ! command -v python3 >/dev/null; then
-  echo "[cslvpn] установка python3"
+if ! command -v python3 >/dev/null || ! command -v tar >/dev/null; then
+  echo "[cslvpn] установка python3 (нужен для сервиса)"
   $SUDO apt-get update -qq
   $SUDO apt-get install -y -qq python3 python3-venv ca-certificates curl tar coreutils
 fi
@@ -202,11 +159,11 @@ fi
 $SUDO mkdir -p /opt/cslvpn
 $SUDO tar -xzf /tmp/cslvpn-src.tgz -C /opt/cslvpn
 rm -f /tmp/cslvpn-src.tgz
+printf 'загружено с ПК: %s, ветка: %s\n' "$(date -u +%FT%TZ)" "$BRANCH" | $SUDO tee /opt/cslvpn/.cslvpn-source >/dev/null
 echo "[cslvpn] исходники: $(cd /opt/cslvpn && ls -1 | tr '\n' ' ')"
-printf 'загружено с ПК: %s, ветка: %s\n' "$(date -u +%FT%TZ)" "__BRANCH__" | $SUDO tee /opt/cslvpn/.cslvpn-source >/dev/null
 
-echo "[cslvpn] запуск install-server.sh"
-$SUDO bash /opt/cslvpn/scripts/install-server.sh --domain "__DOMAIN__" --email "__EMAIL__" --branch "__BRANCH__" --no-certbot
+echo "[cslvpn] запуск install-server.sh (это займёт 10-25 минут: SoftEther собирается из исходников)"
+$SUDO bash /opt/cslvpn/scripts/install-server.sh --domain "$DOMAIN" --email "$EMAIL" --branch "$BRANCH" --no-certbot
 
 echo
 echo "=======================  ПРОВЕРКА  ======================="
@@ -222,15 +179,44 @@ echo "--- слушающие порты"
 ss -lntup 2>/dev/null | grep -E ':(8080|443|4443|500|4500|1701|51820|1194|5555)\b' | head -14
 echo "=========================================================="
 '@
-    $remote = $remote.Replace("__BRANCH__", $Branch).Replace("__DOMAIN__", $Domain).Replace("__EMAIL__", $Email)
-    if ((Invoke-Remote -Script $remote) -ne 0) {
-        Write-Err "Установка завершилась ошибкой — см. вывод выше."
-        Write-Err "Повторный запуск безопасен: скрипт идемпотентен."
-        exit 5
+
+$tmpDir = Join-Path ([IO.Path]::GetTempPath()) ("cslvpn-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
+$tarPath = Join-Path $tmpDir "cslvpn-src.tgz"
+$shPath = Join-Path $tmpDir "cslvpn-deploy.sh"
+
+try {
+    Write-Step "Упаковка проекта"
+    & tar.exe -czf $tarPath -C $root `
+        --exclude=.git --exclude=__pycache__ --exclude=.venv --exclude=node_modules `
+        --exclude=dist --exclude=build --exclude=.pytest_cache --exclude=data .
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $tarPath)) { Write-Err "Ошибка упаковки проекта"; exit 3 }
+
+    # скрипт установки: UTF-8 без BOM, LF — bash не любит CRLF
+    $deployScript = $deployScript -replace "`r`n", "`n"
+    [System.IO.File]::WriteAllText($shPath, $deployScript, (New-Object System.Text.UTF8Encoding($false)))
+
+    $sizeMb = [math]::Round((Get-Item $tarPath).Length / 1MB, 2)
+    Write-Step "Копирование на сервер ($sizeMb МБ + скрипт) — запрос пароля SSH 1/2"
+    & scp @scpArgs $tarPath $shPath "${target}:/tmp/"
+    if ($LASTEXITCODE -ne 0) {
+        Write-Err "Не удалось скопировать файлы (scp). Проверьте порт/пользователя/пароль."
+        exit 4
     }
 }
 finally {
     Remove-Item -Recurse -Force $tmpDir -ErrorAction SilentlyContinue
+}
+
+# ---------------------------------------------------------------------------
+# 3. Установка — одна короткая команда без переносов строк
+# ---------------------------------------------------------------------------
+Write-Step "Установка на сервере — запрос пароля SSH 2/2 (10-25 минут)"
+& ssh @sshArgs $target "sudo bash /tmp/cslvpn-deploy.sh '$Domain' '$Email' '$Branch'; rc=`$?; rm -f /tmp/cslvpn-deploy.sh; exit `$rc"
+if ($LASTEXITCODE -ne 0) {
+    Write-Err "Установка завершилась ошибкой (код $LASTEXITCODE). Смотрите вывод выше."
+    Write-Err "Скрипт идемпотентен: повторный запуск безопасен."
+    exit 5
 }
 
 Write-Host ""
@@ -238,7 +224,7 @@ Write-Step "Готово!"
 Write-Host "  Панель на узле: http://${Server}:8080"
 Write-Host "  Публичный адрес: https://$Domain  (Nginx Proxy Manager → http://<IP узла>:8080)"
 Write-Host "  Страница установки клиентов: https://$Domain/install"
-Write-Host "  Логин:   admin, пароль — строка CSLVPN_ADMIN_PASSWORD выше"
-Write-Host "  Далее:   панель → Сети → мастер-пароль → раздать клиентам"
+Write-Host "  Логин: admin, пароль — строка CSLVPN_ADMIN_PASSWORD выше"
+Write-Host "  Далее: панель → Сети → мастер-пароль → раздать клиентам"
 Write-Host ""
-Write-Host "  Проверка с ПК:  .\Connect-CslServer.ps1 -Server $Server -Command 'wg show; systemctl status softether-vpnserver --no-pager'"
+Write-Host "  Проверка с ПК: .\scripts\Connect-CslServer.ps1 -Server $Server -Port $Port -Command 'wg show'"

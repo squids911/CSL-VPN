@@ -63,19 +63,17 @@ NPM стоит на **отдельном сервере** и уже настро
 ## 0.5. Что делает Deploy-CslVpn.ps1 (и почему 2 запроса пароля)
 
 ```
-1) tar.exe → %TEMP%\cslvpn-src.tgz          (проект без .git/data/__pycache__)
-2) scp → /tmp/cslvpn-src.tgz                ← запрос пароля SSH №1
-3) ssh 'sudo bash -s' < скрипт:              ← запрос пароля SSH №2
-   python3 при необходимости → /opt/cslvpn → install-server.sh → проверки
+1) tar.exe → %TEMP%\cslvpn-src.tgz + %TEMP%\cslvpn-deploy.sh
+2) scp оба файла → /tmp/                    ← запрос пароля SSH №1
+3) ssh 'sudo bash /tmp/cslvpn-deploy.sh …'  ← запрос пароля SSH №2
+   python3 (если нет) → распаковка в /opt/cslvpn → install-server.sh → проверки
 ```
 
-Все удалённые действия передаются **скриптом через stdin** (`ssh target 'sudo bash -s'`).
-Многострочную команду нельзя передавать аргументом: Windows PowerShell 5.1 ломает
-кавычки, и на сервере получается `: invalid option name pefail`. Архив передаётся
-отдельно через `scp` — если смешать двоичный payload со скриптом в одном stdin,
-`bash` съедает данные и `base64`/`tar` падают.
+Передача намеренно «тупая»: **никаких многострочных команд и никакого stdin**.
+Windows PowerShell 5.1 портит и то, и другое (в консоли видно `: invalid option name`,
+`pefail`) — скрипт и архив копируются через `scp`, а запуск это одна короткая строка.
 
-Хотите один запрос пароля — поставьте ключ:
+Один запрос пароля — с ключом:
 
 ```powershell
 ssh-keygen -t ed25519 -f $env:USERPROFILE\.ssh\cslvpn_ed25519
@@ -84,6 +82,7 @@ type $env:USERPROFILE\.ssh\cslvpn_ed25519.pub | ssh -p 55777 root@37.17.55.196 "
 ```
 
 Повторный запуск безопасен (идемпотентно): код перезаливается, сервис перезапускается.
+Если установка прервалась — **просто запустите скрипт снова**.
 
 ## 0.4. Где запускать скрипт (важно)
 
