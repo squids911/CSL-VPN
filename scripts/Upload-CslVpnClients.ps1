@@ -226,9 +226,8 @@ if ($keys.Count -gt 0) {
 }
 if ($AskPassword) {
     # BatchMode=yes запрещает любые вопросы; для ввода пароля его надо снять
-    # убираем пару "-o","BatchMode=yes" целиком
-    $sshBase = @($sshBase | Where-Object { $_ -ne "BatchMode=yes" })
-    $scpBase = @($scpBase | Where-Object { $_ -ne "BatchMode=yes" })
+    # убираем пару "-o","BatchMode=yes" ЦЕЛИКОМ: если удалить только значение,
+    # останется «-o» без аргумента → ssh: «no argument after keyword "-o"»
     $sshBase = Remove-OptionPairs $sshBase "-o" "BatchMode=yes"
     $scpBase = Remove-OptionPairs $scpBase "-o" "BatchMode=yes"
     Write-Step "режим с паролем: ssh/scp спросят пароль в этом окне"

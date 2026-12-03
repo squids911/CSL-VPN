@@ -146,6 +146,7 @@ def check(path: Path) -> list[str]:
 
     problems += check_callable_helpers(text)
     problems += check_native_calls(text)
+    problems += check_ssh_option_arrays(text)
     return problems
 
 
@@ -156,6 +157,21 @@ def check(path: Path) -> list[str]:
 # упоминание имени в тексте сообщения (Write-Step "... ssh-keyscan ...") не считаем.
 _NATIVE_BAD = re.compile(r"(?:^|[;|(]|&)\s*&?\s*(ssh-keyscan|ssh-keygen|ssh-copy-id)\b")
 _NATIVE_ALLOW_HINT = "вызывайте через Invoke-Native или Get-NativeStdout"
+
+
+def check_ssh_option_arrays(text: str) -> list[str]:
+    """«-o» без аргумента в массивах аргументов ssh/scp даёт «no argument after keyword».
+
+    Ловим типичный баг: из массива удалили значение опции, оставив сам флаг.
+    """
+    problems: list[str] = []
+    for no, line in enumerate(text.splitlines(), 1):
+        if '-ne "-o"' in line or "-ne '-o'" in line:
+            problems.append(
+                f"строка {no}: фильтр по \"-o\" оставит флаг без аргумента — "
+                f"удаляйте пару целиком (Remove-OptionPairs)"
+            )
+    return problems
 
 
 def check_native_calls(text: str) -> list[str]:
