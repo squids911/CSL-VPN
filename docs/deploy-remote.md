@@ -182,6 +182,50 @@ Test-Path .\scripts\Bootstrap-CslVpn.ps1   # True
 Запускать можно и по полному пути, но **только** из корня проекта либо из `scripts\`
 (скрипт сам ищет корень вверх по дереву).
 
+## 0.6c. `Permission denied (publickey,password)` **сразу**, без запроса пароля
+
+Симптом: скрипт создал ключ, тут же выдал
+
+```
+ssh.exe : root@37.17.55.196: Permission denied (publickey,password).
++ FullyQualifiedErrorId : NativeCommandError
+```
+
+Почему: это проверка `BatchMode=yes` (есть ли уже ключ на сервере) — она **обязана**
+упасть, когда ключа ещё нет. Но `$ErrorActionPreference = "Stop"` в Windows PowerShell 5.1
+превращает любой stderr от `ssh.exe` в фатальную ошибку, поэтому скрипт умирал раньше,
+чем доходил до запроса пароля. **В версии от 2026-12-03 это исправлено** (`Invoke-Native`
+перехватывает stderr, код возврата читается из `$LASTEXITCODE`).
+
+Если вы всё же видите такое сообщение как **последнее** (после «Сейчас будет ОДИН запрос
+пароля SSH»), значит пароль не подошёл или вход по паролю для root запрещён. Проверьте:
+
+```powershell
+ssh -p 55777 root@37.17.55.196            # спрашивает пароль? вход проходит?
+```
+
+```bash
+# на сервере (консоль хостера)
+grep -E 'PermitRootLogin|PasswordAuthentication|PubkeyAuthentication' /etc/ssh/sshd_config
+ls -ld /root /root/.ssh; tail -3 /root/.ssh/authorized_keys
+```
+Нужно: `PermitRootLogin yes` (или `prohibit-password` — тогда пароль не пустит, только ключ),
+`PasswordAuthentication yes`, `PubkeyAuthentication yes`. После правки — `systemctl reload ssh`.
+
+Обходной путь, если возиться с ключом не хочется (два запроса пароля, зато сразу):
+
+```powershell
+.\scripts\Deploy-CslVpn.ps1 -Server 37.17.55.196 -Port 55777 -Domain v.csl.by -Email admin@csl.by
+```
+
+Ещё две вещи, которые скрипт теперь проверяет сам:
+
+* ключ создан **без** парольной фразы (иначе `ssh -i` спрашивал бы фразу каждый раз) —
+  проверка `ssh-keygen -y -P "" -f <ключ>`; если фраза есть, скрипт попросит удалить ключ
+  или указать другой `-KeyPath`;
+* ключ добавляется в `authorized_keys` **без дубля** (`grep -qxF … || echo …`), права
+  `700`/`600` выставляются автоматически.
+
 ## 1. Вариант «уже есть SSH-доступ» (рекомендуется)
 
 Если SSH слушает нестандартный порт (например `55777`), указывайте его явно:

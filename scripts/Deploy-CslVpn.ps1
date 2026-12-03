@@ -59,6 +59,26 @@ $ErrorActionPreference = "Stop"
 function Write-Step($m) { Write-Host "[cslvpn] $m" -ForegroundColor Cyan }
 function Write-Err($m)  { Write-Host "[cslvpn] $m" -ForegroundColor Red }
 
+# ssh/scp/tar пишут предупреждения в stderr; при $ErrorActionPreference = "Stop"
+# PowerShell 5.1 превращает их в фатальную NativeCommandError. Все внешние
+# команды запускаем через Invoke-Native: stderr перехватывается, ошибки не рвут скрипт.
+function Invoke-Native([scriptblock]$cmd, [switch]$Quiet) {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        if ($Quiet) {
+            & $cmd 2>$null | Out-Null
+        } else {
+            & $cmd 2>&1 | ForEach-Object { Write-Host "  $_" }
+        }
+    } catch {
+        if (-not $Quiet) { Write-Host "  $_" -ForegroundColor DarkYellow }
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+    return $LASTEXITCODE
+}
+
 # ---------------------------------------------------------------------------
 # Защита от потери UTF-8 BOM: PowerShell 5.1 читает файл без BOM как ANSI,
 # кириллица превращается в мусор и парсер падает («Непредвиденная лексема»).
@@ -126,8 +146,8 @@ Write-Step "Проект: $root"
 # 1. Проверка SSH — одна короткая строка, без переносов
 # ---------------------------------------------------------------------------
 Write-Step "Проверка SSH: $target (порт $Port)"
-& ssh @sshArgs $target "uname -sr; . /etc/os-release && echo `$PRETTY_NAME; id -u"
-if ($LASTEXITCODE -ne 0) {
+$rc = Invoke-Native { ssh @sshArgs $target "uname -sr; . /etc/os-release && echo `$PRETTY_NAME; id -u" }
+if ($rc -ne 0) {
     Write-Err "SSH недоступен. Проверьте: ssh -p $Port $target"
     exit 2
 }
@@ -194,10 +214,12 @@ $shPath = Join-Path $tmpDir "cslvpn-deploy.sh"
 
 try {
     Write-Step "Упаковка проекта"
-    & tar.exe -czf $tarPath -C $root `
-        --exclude=.git --exclude=__pycache__ --exclude=.venv --exclude=node_modules `
-        --exclude=dist --exclude=build --exclude=.pytest_cache --exclude=data .
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $tarPath)) { Write-Err "Ошибка упаковки проекта"; exit 3 }
+    $rc = Invoke-Native -Quiet {
+        tar.exe -czf $tarPath -C $root `
+            --exclude=.git --exclude=__pycache__ --exclude=.venv --exclude=node_modules `
+            --exclude=dist --exclude=build --exclude=.pytest_cache --exclude=data .
+    }
+    if ($rc -ne 0 -or -not (Test-Path $tarPath)) { Write-Err "Ошибка упаковки проекта"; exit 3 }
 
     # скрипт установки: UTF-8 без BOM, LF — bash не любит CRLF
     $deployScript = $deployScript -replace "`r`n", "`n"
@@ -205,8 +227,8 @@ try {
 
     $sizeMb = [math]::Round((Get-Item $tarPath).Length / 1MB, 2)
     Write-Step "Копирование на сервер ($sizeMb МБ + скрипт) — запрос пароля SSH 1/2"
-    & scp @scpArgs $tarPath $shPath "${target}:/tmp/"
-    if ($LASTEXITCODE -ne 0) {
+    $rc = Invoke-Native { scp @scpArgs $tarPath $shPath "${target}:/tmp/" }
+    if ($rc -ne 0) {
         Write-Err "Не удалось скопировать файлы (scp). Проверьте порт/пользователя/пароль."
         exit 4
     }
@@ -219,8 +241,8 @@ finally {
 # 3. Установка — одна короткая команда без переносов строк
 # ---------------------------------------------------------------------------
 Write-Step "Установка на сервере — запрос пароля SSH 2/2 (10-25 минут)"
-& ssh @sshArgs $target "sudo bash /tmp/cslvpn-deploy.sh '$Domain' '$Email' '$Branch'; rc=`$?; rm -f /tmp/cslvpn-deploy.sh; exit `$rc"
-if ($LASTEXITCODE -ne 0) {
+$rc = Invoke-Native { ssh @sshArgs $target "sudo bash /tmp/cslvpn-deploy.sh '$Domain' '$Email' '$Branch'; rc=`$?; rm -f /tmp/cslvpn-deploy.sh; exit `$rc" }
+if ($rc -ne 0) {
     Write-Err "Установка завершилась ошибкой (код $LASTEXITCODE). Смотрите вывод выше."
     Write-Err "Скрипт идемпотентен: повторный запуск безопасен."
     exit 5

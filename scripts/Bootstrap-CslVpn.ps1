@@ -70,31 +70,117 @@ if (-not $AdminPassword) {
 if ($AdminPassword.Length -lt 8) { Write-Err "Пароль администратора короче 8 символов"; exit 1 }
 
 # ---------------------------------------------------------------------------
-# 1. SSH-ключ: создать и один раз скопировать на сервер
+# 1. SSH-ключ: только проверка (никаких запросов пароля на этом шаге)
+#
+# Важно: ssh.exe пишет "Permission denied" в stderr, а $ErrorActionPreference
+# = "Stop" превращает это в фатальную ошибку PowerShell (NativeCommandError).
+# Поэтому все вспомогательные вызовы идут через Invoke-Native: stderr
+# перехватывается, код возврата — в $LASTEXITCODE, ошибки не «всплывают».
 # ---------------------------------------------------------------------------
-if (-not (Test-Path $KeyPath)) {
-    Write-Step "Создаю SSH-ключ $KeyPath (парольная фраза не запрашивается)"
-    & ssh-keygen -t ed25519 -N '""' -f $KeyPath -C "cslvpn@$env:COMPUTERNAME" | Out-Null
+function Invoke-Native([scriptblock]$cmd, [switch]$Quiet) {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        if ($Quiet) {
+            & $cmd 2>$null | Out-Null
+        } else {
+            & $cmd 2>&1 | ForEach-Object { Write-Host "  $_" }
+        }
+    } catch {
+        if (-not $Quiet) { Write-Host "  $_" -ForegroundColor DarkYellow }
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+    return $LASTEXITCODE
+}
+function Test-KeyLogin() {
+    $rc = Invoke-Native -Quiet {
+        ssh -p $Port -o BatchMode=yes -o StrictHostKeyChecking=accept-new `
+            -o ConnectTimeout=10 -i $KeyPath -o IdentitiesOnly=yes $target "true"
+    }
+    return ($rc -eq 0)
 }
 
-# проверяем, работает ли ключ (без пароля)
-& ssh -p $Port -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 `
-     -i $KeyPath -o IdentitiesOnly=yes $target "true" 2>$null
-$keyWorks = ($LASTEXITCODE -eq 0)
+# Вызов через cmd.exe: только так "" доходит до ssh-keygen как ПУСТАЯ строка
+# (PowerShell 5.1 выбрасывает пустые аргументы, и ключ получает парольную фразу).
+function Invoke-Cmd([string]$line, [switch]$Quiet) {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        if ($Quiet) { & cmd.exe /c $line 2>$null | Out-Null }
+        else { & cmd.exe /c $line 2>&1 | ForEach-Object { Write-Host "  $_" } }
+    } catch {
+        if (-not $Quiet) { Write-Host "  $_" -ForegroundColor DarkYellow }
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+    return $LASTEXITCODE
+}
+function New-CslKey([string]$path) {
+    $dir = Split-Path -Parent $path
+    if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    $line = 'ssh-keygen -q -t ed25519 -N "" -C "cslvpn@' + $env:COMPUTERNAME + '" -f "' + $path + '"'
+    return (Invoke-Cmd $line)
+}
+function Test-KeyUsable([string]$path) {
+    # -P "" и неверная фраза → ненулевой код: ключ под парольной фразой
+    $rc = Invoke-Cmd ('ssh-keygen -y -P "" -f "' + $path + '" >nul 2>&1') -Quiet
+    return ($rc -eq 0)
+}
 
+if (-not (Test-Path $KeyPath)) {
+    Write-Step "Создаю SSH-ключ $KeyPath (без парольной фразы)"
+    $rc = New-CslKey $KeyPath
+    if ($rc -ne 0 -or -not (Test-Path $KeyPath)) {
+        Write-Err "ssh-keygen не создал ключ (код $rc). Проверьте, что OpenSSH Client установлен."
+        Write-Host "  Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0"
+        exit 1
+    }
+} elseif (-not (Test-KeyUsable $KeyPath)) {
+    Write-Err "Ключ $KeyPath защищён парольной фразой — войти по нему без ввода фразы нельзя."
+    Write-Host "  Удалите его и запустите скрипт снова:" -ForegroundColor Yellow
+    Write-Host "    Remove-Item `"$KeyPath`", `"$KeyPath.pub`""
+    Write-Host "  либо укажите другой путь: -KeyPath `"$env:USERPROFILE\.ssh\cslvpn2`""
+    exit 1
+}
+
+$keyWorks = Test-KeyLogin
 if (-not $keyWorks) {
     Write-Host ""
-    Write-Host "  Введите пароль SSH для $target — это ЕДИНСТВЕННЫЙ запрос пароля." -ForegroundColor Yellow
-    Write-Host "  (ключ $KeyPath будет добавлен в authorized_keys сервера)" -ForegroundColor Yellow
+    Write-Host "  SSH-ключ ещё не установлен. Сейчас будет ОДИН запрос пароля SSH" -ForegroundColor Yellow
+    Write-Host "  для $target — чтобы добавить ключ в authorized_keys." -ForegroundColor Yellow
+    Write-Host "  Если сервер спросит про fingerprint — ответьте yes." -ForegroundColor Yellow
     Write-Host ""
-    $pub = Get-Content "$KeyPath.pub" -Raw
-    # одна короткая команда, пароль спросит OpenSSH интерактивно
-    $pub.Trim() | & ssh -p $Port -o StrictHostKeyChecking=accept-new $target "mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys && echo key-installed"
-    if ($LASTEXITCODE -ne 0) { Write-Err "Не удалось установить ключ (неверный пароль или нет доступа)"; exit 2 }
 
-    & ssh -p $Port -o BatchMode=yes -i $KeyPath -o IdentitiesOnly=yes $target "true" 2>$null
-    if ($LASTEXITCODE -ne 0) {
-        Write-Err "Ключ установлен, но вход по нему не работает: проверьте PermitRootLogin в /etc/ssh/sshd_config"
+    # ВАЖНО: ключ передаём аргументом, а НЕ через stdin — иначе stdin занят пайпом
+    # и OpenSSH под Windows не может спросить пароль (сразу "Permission denied").
+    $keyInstalled = $false
+    $pubLine = (Get-Content "$KeyPath.pub" -Raw).Trim()
+    $remoteCmd = "mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && " +
+                 "chmod 600 ~/.ssh/authorized_keys && (grep -qxF '$pubLine' ~/.ssh/authorized_keys || " +
+                 "echo '$pubLine' >> ~/.ssh/authorized_keys) && echo KEY_INSTALLED"
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    & ssh -p $Port -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 `
+          -o PreferredAuthentications=password,keyboard-interactive,publickey `
+          -o PubkeyAuthentication=no $target $remoteCmd 2>&1 | ForEach-Object { Write-Host "  $_" }
+    $rc = $LASTEXITCODE
+    $ErrorActionPreference = $prev
+    if ($rc -eq 0) { $keyInstalled = (Test-KeyLogin) }
+    if (-not $keyInstalled) {
+        Write-Err "Не удалось войти по ключу (код $rc)."
+        Write-Host "  Частые причины:" -ForegroundColor Yellow
+        Write-Host "   * неверный пароль SSH (проверьте вручную: ssh -p $Port $target)"
+        Write-Host "   * root не может входить по паролю: в /etc/ssh/sshd_config должно быть PermitRootLogin yes"
+        Write-Host "   * вход по ключу запрещён: PubkeyAuthentication yes, AuthorizedKeysFile .ssh/authorized_keys"
+        Write-Host "   * у root домашняя папка с неверными правами (chmod 700 /root, chmod 700 /root/.ssh)"
+        Write-Host ""
+        Write-Host "  Проверка с сервера (в консоли хостера или по паролю):" -ForegroundColor Yellow
+        Write-Host "    grep -E 'PermitRootLogin|PubkeyAuthentication|AuthorizedKeysFile' /etc/ssh/sshd_config"
+        Write-Host "    ls -ld /root /root/.ssh; tail -3 /root/.ssh/authorized_keys"
+        Write-Host ""
+        Write-Host "  Обходной путь без ключа (два запроса пароля, но рабочий прямо сейчас):" -ForegroundColor Yellow
+        Write-Host "    .\scripts\Deploy-CslVpn.ps1 -Server $Server -Port $Port -Domain $Domain -Email $Email"
         exit 2
     }
     Write-Step "Ключ установлен — пароль SSH больше не понадобится"
@@ -106,9 +192,16 @@ if (-not $keyWorks) {
 # 2. Развёртывание с ключом (без запросов пароля)
 # ---------------------------------------------------------------------------
 Write-Step "Развёртывание (scp + ssh по ключу)"
-& $deploy -Server $Server -Port $Port -User $User -Domain $Domain -Email $Email `
-           -Branch $Branch -IdentityFile $KeyPath
-if ($LASTEXITCODE -ne 0) { Write-Err "Развёртывание завершилось ошибкой (код $LASTEXITCODE)"; exit $LASTEXITCODE }
+$prev = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+try {
+    & $deploy -Server $Server -Port $Port -User $User -Domain $Domain -Email $Email `
+              -Branch $Branch -IdentityFile $KeyPath
+    $deployRc = $LASTEXITCODE
+} finally {
+    $ErrorActionPreference = $prev
+}
+if ($deployRc -ne 0) { Write-Err "Развёртывание завершилось ошибкой (код $deployRc)"; exit $deployRc }
 
 # ---------------------------------------------------------------------------
 # 3. Пароль администратора панели — в server.env (чтобы логи не пришлось читать)
@@ -164,11 +257,17 @@ PY
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("cslvpn-pass-" + [guid]::NewGuid().ToString("N").Substring(0, 8) + ".sh")
 try {
     [System.IO.File]::WriteAllText($tmp, ($script -replace "`r`n", "`n"), (New-Object System.Text.UTF8Encoding($false)))
-    & scp -P $Port -i $KeyPath -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new $tmp "${target}:/tmp/cslvpn-setpass.sh" | Out-Null
-    # пароль — через stdin, в командной строке и в истории он не остаётся
-    $AdminPassword | & ssh -p $Port -i $KeyPath -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new `
-        $target "sudo bash /tmp/cslvpn-setpass.sh; rc=`$?; rm -f /tmp/cslvpn-setpass.sh; exit `$rc"
-    $passRc = $LASTEXITCODE
+    $passRc = Invoke-Native -Quiet {
+        scp -P $Port -i $KeyPath -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new `
+            $tmp "${target}:/tmp/cslvpn-setpass.sh"
+    }
+    if ($passRc -eq 0) {
+        # пароль — через stdin, в командной строке и в истории он не остаётся
+        $passRc = Invoke-Native {
+            $AdminPassword | ssh -p $Port -i $KeyPath -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new `
+                $target "sudo bash /tmp/cslvpn-setpass.sh; rc=`$?; rm -f /tmp/cslvpn-setpass.sh; exit `$rc"
+        }
+    }
 }
 finally {
     Remove-Item -Force $tmp -ErrorAction SilentlyContinue

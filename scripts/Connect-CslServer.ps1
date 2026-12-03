@@ -92,8 +92,12 @@ $sshArgs += @("-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=30")
 
 # ------------------------------------------------------------------ connect test
 Write-Step "Проверка доступности $target :$Port ..."
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
 & ssh @sshArgs $target "echo cslvpn-ssh-ok" 2>&1 | ForEach-Object { Write-Host "  $_" }
-if ($LASTEXITCODE -ne 0) {
+$rcProbe = $LASTEXITCODE
+$ErrorActionPreference = $prevEap
+if ($rcProbe -ne 0) {
     Write-Err "Не удалось подключиться. Проверьте адрес/порт/ключ или пароль."
     Write-Host "  Подсказка: ssh-copy-id или добавьте ключ в ~/.ssh/authorized_keys на сервере."
     exit 2
