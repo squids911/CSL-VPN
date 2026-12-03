@@ -38,6 +38,7 @@ param(
     [string]$ArtifactsDir = "",
     [string]$Branch = "",
     [switch]$UseServerToken,
+    [switch]$StrictHostKey,
     [switch]$DryRun
 )
 
@@ -90,8 +91,16 @@ foreach ($cmd in @("ssh", "scp")) {
 if ($ArtifactsZip -and -not (Test-Path $ArtifactsZip)) { Fail "нет файла $ArtifactsZip" }
 if ($ArtifactsDir -and -not (Test-Path $ArtifactsDir)) { Fail "нет каталога $ArtifactsDir" }
 
-$sshBase = @("-p", "$Port", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new")
-$scpBase = @("-P", "$Port", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new")
+# Ключ узла: по умолчанию не блокируем подключение, если ключ уже менялся
+# (узел за VPN, переустановка ОС, dhcp-адрес). Но ключ всё равно печатаем и
+# сравниваем: --StrictHostKey вернёт строгую проверку с понятной ошибкой.
+$hostKeyPolicy = if ($StrictHostKey) { "yes" } else { "accept-new" }
+$sshBase = @("-p", "$Port", "-o", "BatchMode=yes",
+             "-o", "StrictHostKeyChecking=$hostKeyPolicy",
+             "-o", "UpdateHostKeys=no")
+$scpBase = @("-P", "$Port", "-o", "BatchMode=yes",
+             "-o", "StrictHostKeyChecking=$hostKeyPolicy",
+             "-o", "UpdateHostKeys=no")
 if ($Key) {
     if (-not (Test-Path $Key)) { Fail "нет файла ключа $Key" }
     $sshBase += @("-i", $Key)
@@ -101,9 +110,37 @@ $target = "$User@$Server"
 
 Write-Step "Узел: $target:$Port, домен: $Domain"
 
+# --- 0. host key: показать, чем представляется узел ---------------------------
+$known = Join-Path $env:USERPROFILE ".ssh\known_hosts"
+$keyLine = @()
+if (Test-Path $known) {
+    $keyLine = Select-String -Path $known -Pattern ([regex]::Escape($Server)) -SimpleMatch:$false |
+        Where-Object { $_.Line -notmatch '^#' }
+}
+if ($keyLine.Count -gt 0) {
+    Write-Step "Для $Server в known_hosts уже есть ключ(и) — ожидаемый отпечаток:"
+    foreach ($l in $keyLine) {
+        $parts = $l.Line -split '\s+'
+        if ($parts.Length -ge 2) {
+            $tmp = Join-Path $env:TEMP ("hk-" + [guid]::NewGuid().ToString("N"))
+            Set-Content -Path $tmp -Value ($parts[0] + " " + $parts[1]) -NoNewline
+            $fp = & ssh-keygen -l -f $tmp 2>$null
+            Remove-Item $tmp -ErrorAction SilentlyContinue
+            if ($fp) { Write-Host "    $fp" }
+        }
+    }
+    Write-Warn "Если ниже ssh предупредит «REMOTE HOST IDENTIFICATION HAS CHANGED» —"
+    Write-Warn "убедитесь, что узел переустанавливали/меняли. Принять новый ключ:"
+    Write-Warn "  ssh-keygen -R $Server"
+    Write-Warn "и запустите скрипт снова (или добавьте -StrictHostKey, чтобы запретить смену)."
+}
+
 # --- 1. проверить связь -------------------------------------------------------
 $rc = Invoke-Native (@("ssh") + $sshBase + @($target, "echo ok"))
-if ($rc -ne 0) { Fail "ssh не подключается к $target (ключ? порт? доступность?)" }
+if ($rc -ne 0) {
+    Fail ("ssh не подключается к $target. Если это «Host key verification failed» — " +
+          "ключ узла сменился: ssh-keygen -R $Server (после проверки), затем повторите")
+}
 
 # --- 2. скопировать сам скрипт выгрузки ---------------------------------------
 Write-Step "Копирую upload.sh на узел"
