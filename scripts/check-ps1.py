@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Проверка синтаксиса PowerShell-скриптов без pwsh (замена `powershell -File ... -WhatIf`).
+
+Ловит именно те ошибки, которые проявляются только на Windows:
+  * **нет UTF-8 BOM** — PowerShell 5.1 читает файл как ANSI, кириллица превращается
+    в мусор («в†’», «РЎС…»), а байты UTF-8 0x91–0x94 в cp1251 дают ‘ ’ “ ” —
+    парсер рвёт строку и падает с «Непредвиденная лексема»;
+  * «умные» кавычки, стоящие на месте разделителя строки;
+  * незакрытые строки/подстановки `$(` и непарные скобки вне строк и here-string'ов.
+
+Запуск: python3 scripts/check-ps1.py [файл ...]
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+SMART_QUOTES = {"\u2018", "\u2019", "\u201c", "\u201d", "\u00ab", "\u00bb"}
+
+
+def check(path: Path) -> list[str]:
+    problems: list[str] = []
+    raw = path.read_bytes()
+    if not raw.startswith(b"\xef\xbb\xbf"):
+        problems.append(
+            "нет UTF-8 BOM — PowerShell 5.1 прочитает кириллицу как ANSI и упадёт на парсинге; "
+            "сохраните файл как «UTF-8 with BOM»"
+        )
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        return problems + [f"файл не в UTF-8: {exc}"]
+
+    lines = text.splitlines()
+    state = "code"           # code | sq | dq | comment | block | here_sq | here_dq
+    here_tag = ""
+    parens = 0
+    for lineno, line in enumerate(lines, 1):
+        i = 0
+        while i < len(line):
+            ch = line[i]
+            if state == "here_sq":
+                if line.strip() == here_tag:
+                    state = "code"
+                break
+            if state == "here_dq":
+                if line.strip() == here_tag:
+                    state = "code"
+                break
+            if state in {"comment", "block"}:
+                if state == "block" and "#>" in line:
+                    state = "code"
+                    i = line.index("#>") + 2
+                    continue
+                break
+            if state == "sq":
+                if ch == "'":
+                    if i + 1 < len(line) and line[i + 1] == "'":   # '' — экранирование
+                        i += 2
+                        continue
+                    state = "code"
+                i += 1
+                continue
+            if state == "dq":
+                if ch == "`":            # backtick-escape
+                    i += 2
+                    continue
+                if ch == '"':
+                    if i + 1 < len(line) and line[i + 1] == '"':
+                        i += 2
+                        continue
+                    state = "code"
+                i += 1
+                continue
+
+            # ---- состояние code ----
+            if ch == "<" and i + 1 < len(line) and line[i + 1] == "#":
+                state = "block"
+                i += 2
+                continue
+            if ch == "#":
+                state = "comment"
+                break
+            if ch == "@" and i + 1 < len(line) and line[i + 1] in "'\"":
+                # начало here-string: @' / @" (только в начале строки/после пробелов)
+                if line[:i].strip() == "":
+                    here_tag = line[i + 1] + "@"
+                    state = "here_sq" if line[i + 1] == "'" else "here_dq"
+                    break
+            if ch == "'":
+                state = "sq"
+            elif ch == '"':
+                state = "dq"
+            elif ch in SMART_QUOTES:
+                problems.append(
+                    f"строка {lineno}: «умная» кавычка {ch!r} вне строки — замените на ' или \""
+                )
+            elif ch == "(":
+                parens += 1
+            elif ch == ")":
+                parens -= 1
+                if parens < 0:
+                    problems.append(f"строка {lineno}: лишняя закрывающая скобка")
+                    parens = 0
+            i += 1
+        if state == "comment":
+            state = "code"
+
+    if state == "block":
+        problems.append("не закрыт блок-комментарий <# ... #>")
+    if state in {"sq", "dq"}:
+        problems.append(f"не закрыта строка ({state}) — вероятно, обрыв из-за кодировки или кавычки")
+    if state in {"here_sq", "here_dq"}:
+        problems.append(f"не закрыт here-string {here_tag}")
+    if parens:
+        problems.append(f"не закрыто {parens} круглых скобок")
+    return problems
+
+
+def main(argv: list[str]) -> int:
+    targets = [Path(a) for a in argv[1:]] or sorted(Path("scripts").glob("*.ps1"))
+    failed = False
+    for path in targets:
+        problems = check(path)
+        print(f"{path}: {'OK' if not problems else 'ОШИБКИ'}")
+        for p in problems:
+            print(f"  - {p}")
+            failed = True
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

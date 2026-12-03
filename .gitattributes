@@ -1,0 +1,13 @@
+# PowerShell-скрипты: UTF-8 с BOM прямо в файле (без BOM PowerShell 5.1 ломает
+# кириллицу), переводы строк CRLF — как ожидает Windows PowerShell.
+*.ps1   text eol=crlf
+*.psm1  text eol=crlf
+*.psd1  text eol=crlf
+
+# Остальное храним в UTF-8/LF, но не ломаем уже лежащие в репозитории файлы.
+*.sh    text eol=lf
+*.py    text eol=lf
+*.md    text eol=lf
+*.html  text eol=lf
+*.yml   text eol=lf
+*.toml  text eol=lf

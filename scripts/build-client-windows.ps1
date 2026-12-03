@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Сборка установщика CSL-VPN Client для Windows 10 / 11 / Server 2016+.
 

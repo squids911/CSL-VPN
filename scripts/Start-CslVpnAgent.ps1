@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     CSL-VPN · мастер настройки клиента/сервера с вашего ПК (Windows, PowerShell).
 

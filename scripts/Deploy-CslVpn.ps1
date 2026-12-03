@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     CSL-VPN · развёртывание «с нуля» на свежем Ubuntu 26.04 по SSH (без предварительной подготовки сервера).
 
@@ -58,6 +58,25 @@ param(
 $ErrorActionPreference = "Stop"
 function Write-Step($m) { Write-Host "[cslvpn] $m" -ForegroundColor Cyan }
 function Write-Err($m)  { Write-Host "[cslvpn] $m" -ForegroundColor Red }
+
+# ---------------------------------------------------------------------------
+# Защита от потери UTF-8 BOM: PowerShell 5.1 читает файл без BOM как ANSI,
+# кириллица превращается в мусор и парсер падает («Непредвиденная лексема»).
+# Если файл сохранили заново без BOM — исправляем и перезапускаем себя.
+# ---------------------------------------------------------------------------
+$__raw = [System.IO.File]::ReadAllBytes($PSCommandPath)
+if (-not ($__raw.Length -ge 3 -and $__raw[0] -eq 0xEF -and $__raw[1] -eq 0xBB -and $__raw[2] -eq 0xBF)) {
+    [System.IO.File]::WriteAllBytes($PSCommandPath, ([byte[]](0xEF,0xBB,0xBF) + $__raw))
+    Write-Host "[cslvpn] Файл был без UTF-8 BOM - кодировка исправлена." -ForegroundColor Yellow
+    $__line = $MyInvocation.Line
+    if ($__line) {
+        Write-Host "[cslvpn] Перезапуск: $($__line.Trim())" -ForegroundColor Yellow
+        & ([scriptblock]::Create($__line))
+        exit $LASTEXITCODE
+    }
+    Write-Host "[cslvpn] Запустите скрипт ещё раз (кодировка уже исправлена)." -ForegroundColor Yellow
+    exit 0
+}
 
 if (-not (Get-Command ssh.exe -ErrorAction SilentlyContinue)) {
     Write-Err "Нет OpenSSH. Выполните: Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0"
