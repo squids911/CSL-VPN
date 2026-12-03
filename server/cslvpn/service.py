@@ -289,7 +289,8 @@ def render_network_server_config(db: Session, network: Network) -> dict:
                 listen_port=lst.port,
                 address=f"{network.gateway}/{ipam.parse_cidr(network.cidr).prefixlen}",
                 peers=peers,
-                dns=network.dns_servers,
+                # DNS в серверном конфиге не нужен: wg-quick прописал бы его
+                # в systemd-resolved самого сервера и сломал бы ему разрешение имён
             )
             result["wireguard"] = conf.text
             try:
