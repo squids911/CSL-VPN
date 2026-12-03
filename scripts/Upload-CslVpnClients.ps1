@@ -39,6 +39,8 @@ param(
     [string]$Branch = "",
     [switch]$UseServerToken,
     [switch]$StrictHostKey,
+    [switch]$ShowHostKeys,
+    [switch]$FixHostKey,
     [switch]$DryRun
 )
 
@@ -133,6 +135,33 @@ if ($keyLine.Count -gt 0) {
     Write-Warn "убедитесь, что узел переустанавливали/меняли. Принять новый ключ:"
     Write-Warn "  ssh-keygen -R $Server"
     Write-Warn "и запустите скрипт снова (или добавьте -StrictHostKey, чтобы запретить смену)."
+}
+
+# --- 1a. по запросу: показать ключи узла или сбросить старую запись ----------
+if ($ShowHostKeys -or $FixHostKey) {
+    Write-Step "Ключи, которые отдаёт узел $Server`:$Port (ssh-keyscan):"
+    $scan = & ssh-keyscan -T 5 -p $Port -t rsa,ecdsa,ed25519 $Server 2>$null
+    if (-not $scan) {
+        Write-Warn "ssh-keyscan ничего не вернул (узел недоступен или закрыт доступ)"
+    } else {
+        $tmpAll = Join-Path $env:TEMP ("scan-" + [guid]::NewGuid().ToString("N"))
+        Set-Content -Path $tmpAll -Value $scan
+        $fps = & ssh-keygen -lf $tmpAll 2>$null
+        Remove-Item $tmpAll -ErrorAction SilentlyContinue
+        foreach ($f in $fps) { Write-Host "    $f" }
+    }
+
+    if ($FixHostKey) {
+        if (Test-Path $known) {
+            Copy-Item $known "$known.bak-$(Get-Date -Format yyyyMMdd-HHmmss)" -Force
+            Write-Step "Резервная копия known_hosts сохранена рядом"
+        }
+        foreach ($h in @($Server, "[$Server]:$Port")) {
+            & ssh-keygen -R $h 2>&1 | ForEach-Object { Write-Host "  $_" }
+        }
+        Write-Step "Старые записи для $Server удалены — новый ключ будет принят при подключении"
+    }
+    if (-not $FixHostKey -and $ShowHostKeys) { exit 0 }
 }
 
 # --- 1. проверить связь -------------------------------------------------------
