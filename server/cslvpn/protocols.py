@@ -83,6 +83,8 @@ class WireGuardAdapter:
                 lines.append("# blocked: пир отключён администратором")
         text = "\n".join(lines) + "\n"
         self.config_path.write_text(text, encoding="utf-8")
+        # конфиг содержит приватный ключ сервера — доступ только владельцу
+        self.config_path.chmod(0o600)
         meta = {"iface": self.iface, "port": listen_port, "peers": len(peers)}
         return RenderedConfig(self.config_path, text, meta)
 
