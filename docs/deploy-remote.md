@@ -24,7 +24,8 @@
 
 > **Быстрый путь через обычный SSH-терминал** (без PowerShell-скриптов):
 > залить архив и запустить установщик — §5 «Ручной запуск по SSH».
-> `git clone` на сервере не сработает: репозиторий приватный.
+> Это ваш собственный приватный репозиторий, поэтому на сервере понадобится deploy key
+> (один раз) или токен — см. §5.1–5.2. Совсем без токенов — архив с ПК (§5.3).
 
 ## 0.1. Агент для ПК (PowerShell) — установка и отладка клиента
 
@@ -333,10 +334,50 @@ cd CSL-VPN\scripts
 
 ## 5. Ручной запуск по SSH (без PowerShell)
 
-Репозиторий **приватный**, поэтому `git clone` на сервере без токена не сработает.
-Рабочая схема: залить архив с ПК и распаковать на узле.
+Репозиторий — **ваш** (`squids911/CSL-VPN`, приватный), поэтому на сервере нужна
+аутентификация. Три варианта, от самого удобного.
 
-### 5.1. Залить код (одна команда с ПК)
+### 5.1. Deploy key — один раз и навсегда (рекомендуется)
+
+На сервере:
+
+```bash
+ssh-keygen -t ed25519 -N "" -f /root/.ssh/cslvpn_deploy -C cslvpn@$(hostname)
+cat /root/.ssh/cslvpn_deploy.pub
+```
+
+GitHub → ваш репозиторий → **Settings → Deploy keys → Add deploy key** → вставить ключ,
+доступ только на чтение (`Allow write access` не нужен).
+
+```bash
+# порт 22 иногда закрыт у хостера — тогда через 443:
+GIT_SSH_COMMAND='ssh -i /root/.ssh/cslvpn_deploy -o IdentitiesOnly=yes' \
+git clone --depth 1 -b arena/4ce070d3-csl-vpn git@github.com:squids911/CSL-VPN.git /opt/cslvpn
+# если 22 недоступен:
+GIT_SSH_COMMAND='ssh -i /root/.ssh/cslvpn_deploy -o IdentitiesOnly=yes -p 443' \
+git clone --depth 1 -b arena/4ce070d3-csl-vpn ssh://git@ssh.github.com:443/squids911/CSL-VPN.git /opt/cslvpn
+```
+
+Дальше обновления — `git -C /opt/cslvpn pull` без паролей.
+
+### 5.2. Токен (если deploy key не хочется)
+
+```bash
+read -rsp 'GitHub token: ' GH_TOKEN; echo            # токен не попадает в историю
+sudo GIT_ASKPASS=/bin/true git -c credential.helper= clone --depth 1 \
+     -b arena/4ce070d3-csl-vpn \
+     "https://x-access-token:$GH_TOKEN@github.com/squids911/CSL-VPN.git" /opt/cslvpn
+unset GH_TOKEN
+```
+
+Токен нужен со scope **repo** (Settings → Developer settings → Personal access tokens).
+После `clone` URL с токеном остаётся в `.git/config` — уберите его:
+
+```bash
+sudo git -C /opt/cslvpn remote set-url origin https://github.com/squids911/CSL-VPN.git
+```
+
+### 5.3. Архив с ПК (без токенов вообще)
 
 ```powershell
 cd E:\!Github\CSL-VPN-repo
@@ -346,25 +387,25 @@ scp -P 55777 "$env:TEMP\cslvpn-src.tgz" root@37.17.55.196:/tmp/
 ```
 
 ```bash
-# на сервере
 mkdir -p /opt/cslvpn && tar -xzf /tmp/cslvpn-src.tgz -C /opt/cslvpn && rm -f /tmp/cslvpn-src.tgz
-ls /opt/cslvpn            # scripts/  server/  docs/ …
 ```
 
-### 5.2. Установка на сервере
+### 5.4. Установка (после любого из 5.1–5.3)
 
 ```bash
 cd /opt/cslvpn
 bash scripts/install-server.sh --domain v.csl.by --email admin@csl.by --no-certbot
 ```
 
-* идти может 10–25 минут: `apt-get`, venv, сборка SoftEther из исходников;
+* 10–25 минут: `apt-get`, venv, сборка SoftEther из исходников;
 * `--no-certbot` обязателен — TLS делает Nginx Proxy Manager на другом сервере;
-* повторный запуск безопасен (идемпотентно): уже стоит — значит обновится;
-* установщик сам находит распакованный код (`/opt/cslvpn/server/cslvpn/main.py`) и
-  не пытается делать `git clone`.
+* повторный запуск безопасен: есть `.git` — сделает `fetch/pull`, нет — оставит файлы как есть;
+* `--no-git` — вообще не трогать код (только зависимости и служба);
+* `--repo <url>` — другой адрес репозитория (форк, зеркало);
+* если `git clone` не удался, скрипт прямо скажет про токен/архив и не оставит
+  полупустой `/opt/cslvpn`.
 
-### 5.3. Что смотреть после установки
+### 5.5. Что смотреть после установки
 
 ```bash
 systemctl status cslvpn-server --no-pager        # active (running)
@@ -380,11 +421,14 @@ ss -lntup | grep -E ':(8080|4443|500|4500|1701|51820)\b'
 bash /opt/cslvpn/deploy/server/cslvpn-diagnose.sh
 ```
 
-### 5.4. Обновление кода по SSH
+### 5.6. Обновление кода по SSH
 
-Повторите 5.1 → 5.2: архив перезапишет файлы, установщик поставит зависимости и
-перезапустит службу. Данные (`/var/lib/cslvpn`) и секреты (`/etc/cslvpn/server.env`)
-не затрагиваются.
+```bash
+cd /opt/cslvpn && git pull            # или заново распакуйте архив из 5.3
+bash scripts/install-server.sh --domain v.csl.by --no-certbot
+```
+
+Данные (`/var/lib/cslvpn`) и секреты (`/etc/cslvpn/server.env`) не затрагиваются.
 
 ## 6. Проверка после развёртывания
 

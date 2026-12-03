@@ -7,6 +7,16 @@
 #   # NPM на отдельном сервере: порт панели открывается только для него
 #   sudo CSLVPN_NPM_IP=10.0.0.5 ./scripts/install-server.sh
 #
+# Если скрипта на сервере ещё нет (ставите прямо по SSH):
+#   # публичный репозиторий
+#   sudo git clone --depth 1 -b arena/4ce070d3-csl-vpn https://github.com/squids911/CSL-VPN.git /opt/cslvpn
+#   # приватный (это ваш репозиторий) — со своим токеном, токен в историю не попадает:
+#   read -rsp 'GitHub token: ' GH_TOKEN; echo
+#   sudo GIT_ASKPASS=/bin/true git -c credential.helper= clone --depth 1 \
+#        -b arena/4ce070d3-csl-vpn "https://x-access-token:$GH_TOKEN@github.com/squids911/CSL-VPN.git" /opt/cslvpn
+#   unset GH_TOKEN
+#   sudo bash /opt/cslvpn/scripts/install-server.sh --domain v.csl.by --no-certbot
+#
 # Скрипт идемпотентен: повторный запуск обновляет код и перезапускает сервис.
 set -Eeuo pipefail
 
@@ -27,8 +37,10 @@ while [[ $# -gt 0 ]]; do
     --branch) BRANCH="$2"; shift 2 ;;
     --no-certbot) WITH_CERTBOT=0; shift ;;
     --no-softether) WITH_SOFTETHER=0; shift ;;
+    --repo) REPO="$2"; shift 2 ;;
+    --no-git) WITH_GIT=0; shift ;;
     -h|--help)
-      echo "usage: $0 [--domain v.csl.by] [--email admin@csl.by] [--branch <ветка>] [--no-certbot] [--no-softether]"
+      echo "usage: $0 [--domain v.csl.by] [--email admin@csl.by] [--branch <ветка>] [--repo <url>] [--no-git] [--no-certbot] [--no-softether]"
       exit 0 ;;
     *) echo "неизвестный аргумент: $1"; exit 2 ;;
   esac
@@ -40,6 +52,8 @@ WG_PORT_BASE="${CSLVPN_WG_PORT:-51820}"
 BRANCH="${CSLVPN_BRANCH:-arena/4ce070d3-csl-vpn}"
 WITH_SOFTETHER="${CSLVPN_SOFTETHER:-1}"
 WITH_CERTBOT="${CSLVPN_CERTBOT:-1}"
+# 0 — никогда не трогать git (код уже на месте: залит с ПК или распакован вручную)
+WITH_GIT="${CSLVPN_GIT:-1}"
 
 
 log() { printf '\033[1;34m[cslvpn]\033[0m %s\n' "$*"; }
@@ -67,20 +81,27 @@ fi
 # ---------------------------------------------------------------- код
 log "Развёртывание кода в $APPDIR (ветка $BRANCH)"
 if [[ -f "$APPDIR/.cslvpn-source" ]]; then
-  # Исходники залиты с ПК через Deploy-CslVpn.ps1 (репозиторий приватный — git не нужен)
+  # Исходники залиты с ПК через Deploy-CslVpn.ps1 (маркер ставится при копировании)
   log "Код уже загружен с ПК (маркер .cslvpn-source) — git не используется"
+elif [[ "$WITH_GIT" == "0" ]]; then
+  log "Код обновлять не нужно (--no-git)"
 elif [[ -d "$APPDIR/.git" ]]; then
+  log "Обновление кода из git (ветка $BRANCH)"
   git -C "$APPDIR" fetch --quiet origin "$BRANCH"
   git -C "$APPDIR" checkout --quiet "$BRANCH"
   git -C "$APPDIR" pull --quiet --ff-only origin "$BRANCH"
 elif [[ -f "$APPDIR/server/cslvpn/main.py" ]]; then
-  # Установка прямо на узле по SSH: исходники распакованы из архива вручную
-  # (репозиторий приватный, git clone без токена не сработает).
-  log "Код уже распакован в $APPDIR — использую его как есть (git не нужен)"
-  printf 'распаковано вручную: %s, ветка: %s\n' "$(date -u +%FT%TZ)" "$BRANCH" \
-    | tee "$APPDIR/.cslvpn-source" >/dev/null
-else
-  git clone --quiet --depth 1 --branch "$BRANCH" "$REPO" "$APPDIR"
+  # Установка прямо на узле: скрипт уже лежит в распакованном каталоге
+  # (копия с ПК или git clone вручную).
+  log "Код уже на месте в $APPDIR — использую его как есть (git не нужен)"
+elif ! git clone --quiet --depth 1 --branch "$BRANCH" "$REPO" "$APPDIR"; then
+  # Типичная причина — приватный репозиторий без токена на сервере.
+  die "не удалось склонировать $REPO (ветка $BRANCH).
+       Для приватного репозитория нужен токен:
+         read -rsp 'GitHub token: ' GH_TOKEN; echo
+         sudo GIT_ASKPASS=/bin/true git -c credential.helper= clone --depth 1 \
+              -b $BRANCH \"https://x-access-token:\$GH_TOKEN@github.com/squids911/CSL-VPN.git\" $APPDIR
+       Либо залейте исходники с ПК (docs/deploy-remote.md §5.1) и запустите скрипт снова."
 fi
 
 python3 -m venv "$APPDIR/.venv"
