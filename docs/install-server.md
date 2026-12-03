@@ -140,6 +140,26 @@ systemctl status xl2tpd strongswan-starter --no-pager
 journalctl -u xl2tpd -n 30 --no-pager
 ```
 
+## 5.1. SoftEther: сборка из исходников
+
+Готовых Linux-бинарников SoftEther не публикует, поэтому сервер собирается из tarball
+(нужен `cmake`, ~5–15 минут на 2 vCPU):
+
+```bash
+sudo ./scripts/install-server.sh              # ставит cmake, собирает SoftEther
+sudo ./scripts/install-server.sh --no-softether   # пропустить сборку
+```
+
+Что даёт SoftEther и что работает без него:
+
+| Без SoftEther | С SoftEther |
+|---|---|
+| WireGuard, нативный L2TP/IPsec, панель | + SSTP, OpenVPN, SoftEther-UDP, L2TP через SoftEther |
+
+Если сборка падает — в лог печатается хвост `configure`/`make`; типичные причины:
+нет `cmake` (ставится установщиком), нет места на диске (`df -h`), старый компилятор.
+Повторный запуск `install-server.sh` безопасен: уже собранный SoftEther пропускается.
+
 ## 6. PostgreSQL вместо SQLite (свыше ~500 устройств)
 
 ```bash

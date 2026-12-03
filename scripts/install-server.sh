@@ -2,6 +2,8 @@
 # Установка серверной части CSL-VPN на Ubuntu 26.04 LTS.
 #
 #   sudo ./scripts/install-server.sh --domain v.csl.by --email admin@csl.by
+#   # без SoftEther (быстрее; WireGuard и нативный L2TP/IPsec остаются)
+#   sudo ./scripts/install-server.sh --no-softether
 #   # NPM на отдельном сервере: порт панели открывается только для него
 #   sudo CSLVPN_NPM_IP=10.0.0.5 ./scripts/install-server.sh
 #
@@ -47,8 +49,8 @@ apt-get install -y -qq \
   python3 python3-venv python3-pip git curl ca-certificates \
   wireguard wireguard-tools iptables nftables iproute2 \
   strongswan strongswan-pki libstrongswan-extra-plugins xl2tpd ppp libcharon-extra-plugins \
-  build-essential libssl-dev libsodium-dev libreadline-dev zlib1g-dev \
-  chrony unattended-upgrades
+  build-essential cmake libssl-dev libsodium-dev libreadline-dev zlib1g-dev \
+  chrony unattended-upgrades xz-utils
 
 # ---------------------------------------------------------------- пользователь
 if ! id cslvpn >/dev/null 2>&1; then
@@ -134,22 +136,52 @@ log "Настройка нативного L2TP/IPsec (xl2tpd + strongSwan)"
 bash "$APPDIR/deploy/server/cslvpn-l2tp-setup.sh" || log "L2TP-настройка завершилась с замечаниями — см. вывод"
 
 # ---------------------------------------------------------------- SoftEther (опционально)
+# Свежих готовых бинарников под Linux SoftEther не публикует, поэтому сборка из
+# исходников — но с понятной диагностикой и правильными зависимостями (cmake).
 if [[ "$WITH_SOFTETHER" == "1" ]]; then
   if [[ ! -x /usr/local/vpnserver/vpnserver ]]; then
-    log "Сборка SoftEther VPN Server из исходников (это занимает несколько минут)"
+    log "Установка зависимостей сборки SoftEther (cmake, компилятор)"
+    apt-get install -y -qq build-essential cmake libssl-dev libsodium-dev libreadline-dev \
+      zlib1g-dev git || die "не удалось установить зависимости сборки SoftEther"
+
+    if ! command -v cmake >/dev/null; then
+      die "cmake не установился. Установите вручную: apt-get install -y cmake"
+    fi
+    log "cmake: $(cmake --version | head -1)"
+
+    log "Сборка SoftEther VPN Server из исходников (5-15 минут)"
     tmp="$(mktemp -d)"
-    git clone --quiet --depth 1 https://github.com/SoftEtherVPN/SoftEtherVPN.git "$tmp/src"
+    SE_URL="${CSLVPN_SE_TARBALL:-https://github.com/SoftEtherVPN/SoftEtherVPN/releases/download/5.2.5192/SoftEtherVPN-5.2.5192.tar.xz}"
+    if ! curl -fsSL --retry 3 -o "$tmp/se.tar.xz" "$SE_URL"; then
+      die "не удалось скачать исходники SoftEther: $SE_URL"
+    fi
+    mkdir -p "$tmp/src"
+    tar -xJf "$tmp/se.tar.xz" -C "$tmp/src" --strip-components=1 || die "архив SoftEther повреждён"
+
     pushd "$tmp/src" >/dev/null
-    ./configure --prefix=/usr/local >/dev/null
-    make -j"$(nproc)" >/dev/null
-    make install >/dev/null
+    if ! ./configure --prefix=/usr/local >"$tmp/configure.log" 2>&1; then
+      tail -30 "$tmp/configure.log"
+      die "configure SoftEther завершился ошибкой (лог выше)"
+    fi
+    if ! make -j"$(nproc)" >"$tmp/make.log" 2>&1; then
+      tail -40 "$tmp/make.log"
+      die "сборка SoftEther завершилась ошибкой (лог выше). Хост без SoftEther: WireGuard,
+нативный L2TP/IPsec и панель работают, а протоколы SSTP/OpenVPN/SE-UDP — нет."
+    fi
+    make install >"$tmp/install.log" 2>&1 || { tail -20 "$tmp/install.log"; die "make install SoftEther"; }
     popd >/dev/null
     rm -rf "$tmp"
-    # системный юнит для vpnserver
+
     install -m 644 "$APPDIR/deploy/server/softether-vpnserver.service" /etc/systemd/system/ || true
     systemctl daemon-reload
-    systemctl enable --now softether-vpnserver.service || true
-    log "SoftEther установлен. Хабы создаются автоматически при создании сети в панели."
+    systemctl enable --now softether-vpnserver.service 2>/dev/null || true
+    if [[ -x /usr/local/vpnserver/vpnserver ]] && [[ -x /usr/local/vpnserver/vpncmd ]]; then
+      log "SoftEther установлен: /usr/local/vpnserver/vpnserver (хабы создаются панелью)"
+    else
+      log "SoftEther собран, но бинарники не найдены в /usr/local/vpnserver — проверьте make install"
+    fi
+  else
+    log "SoftEther уже установлен: пропускаю сборку"
   fi
 fi
 
