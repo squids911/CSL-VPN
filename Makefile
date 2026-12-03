@@ -1,4 +1,4 @@
-.PHONY: help install dev test test-server test-client lint check-ps check-env run build-deb build-rpm clean
+.PHONY: help install dev test test-server test-client lint check-ps check-env check-wxs check-gui run build-deb build-rpm clean
 
 help:
 	@echo "CSL-VPN · цели:"
@@ -7,6 +7,8 @@ help:
 	@echo "  make test          все тесты"
 	@echo "  make check-ps      проверка PowerShell-скриптов (BOM/кавычки/скобки)"
 	@echo "  make check-env     server.env: пароли со спецсимволами читаются bash и systemd"
+	@echo "  make check-wxs     WiX-файл MSI: ссылки на файлы и компоненты"
+	@echo "  make check-gui     smoke-прогон GUI без дисплея"
 	@echo "  make build-deb     сборка .deb клиента"
 	@echo "  make build-rpm     сборка .rpm клиента"
 	@echo "  make clean         очистка артефактов"
@@ -23,6 +25,12 @@ check-ps:
 
 check-env:
 	python3 scripts/check-env-quoting.py
+
+check-wxs:
+	python3 scripts/check-wxs.py
+
+check-gui:
+	CSLVPN_DRY_RUN=1 python3 scripts/smoke_gui.py
 
 test: test-server test-client
 

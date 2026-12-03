@@ -84,16 +84,39 @@ $exe = Join-Path (Join-Path $root "client") "dist\CSL-VPN.exe"
 Copy-Item $exe (Join-Path $pkg "CSL-VPN.exe") -Force
 
 # ---------------------------------------------------------------- WiX MSI
-Write-Host "[cslvpn] Сборка MSI (WiX v4)"
-$wxs = Join-Path $pkg "cslvpn-client.wxs"
-wix build $wxs -d Version=$Version -d ServerUrl=$ServerUrl -o (Join-Path $dist "CSL-VPN-Client-$Version-x64.msi")
-if ($LASTEXITCODE -ne 0) { throw "wix build завершился с ошибкой" }
+$wix = Get-Command wix -ErrorAction SilentlyContinue
+if ($wix) {
+    Write-Host "[cslvpn] Сборка MSI (WiX v4)"
+    $wxs = Join-Path $pkg "cslvpn-client.wxs"
+    wix build $wxs -d Version=$Version -d ServerUrl=$ServerUrl -o (Join-Path $dist "CSL-VPN-Client-$Version-x64.msi")
+    if ($LASTEXITCODE -ne 0) { throw "wix build завершился с ошибкой" }
+} else {
+    Write-Host "[cslvpn] WiX не найден — MSI не собираю (Setup.exe сделает Inno Setup)" -ForegroundColor Yellow
+    Write-Host "         dotnet tool install --global wix"
+}
 
 # ---------------------------------------------------------------- Inno Setup (опционально)
-$iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
-if (Test-Path $iscc) {
-    Write-Host "[cslvpn] Сборка Setup.exe (Inno Setup)"
+# ISCC.exe лежит либо в Program Files (x86) (обычная установка), либо в
+# "Common Files" (так ставит choco innosetup) — проверяем оба места и PATH.
+$isccCandidates = @(
+    "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+    "${env:ProgramFiles}\Inno Setup 6\ISCC.exe",
+    "${env:CommonProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+    "${env:CommonProgramFiles}\Inno Setup 6\ISCC.exe",
+    (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe")
+)
+$iscc = $isccCandidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+if (-not $iscc) {
+    $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+    if ($cmd) { $iscc = $cmd.Source }
+}
+if ($iscc) {
+    Write-Host "[cslvpn] Сборка Setup.exe (Inno Setup): $iscc"
     & $iscc "/DMyAppVersion=$Version" "/DServerUrl=$ServerUrl" (Join-Path $pkg "setup.iss")
+    if ($LASTEXITCODE -ne 0) { throw "ISCC завершился с ошибкой ($LASTEXITCODE)" }
+} else {
+    Write-Host "[cslvpn] Inno Setup не найден — Setup.exe не собираю (останется MSI/портативный exe)" -ForegroundColor Yellow
+    Write-Host "         choco install innosetup"
 }
 
 Write-Host "[cslvpn] Готово: $dist" -ForegroundColor Green

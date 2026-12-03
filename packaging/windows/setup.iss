@@ -40,8 +40,9 @@ Name: "softether"; Description: "Установить SoftEther VPN Client (SSTP
 
 [Files]
 Source: "CSL-VPN.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "redist\wireguard-amd64.msi"; DestDir: "{tmp}"; Flags: deleteafterinstall; Tasks: wireguard
-Source: "redist\softether-client.zip"; DestDir: "{app}\softether"; Flags: onlyifdoesntexist; Tasks: softether
+; WireGuard: если MSI нет в redist — задача недоступна (см. deps.json), сборка не падает
+Source: "redist\wireguard-amd64.msi"; DestDir: "{tmp}"; Flags: deleteafterinstall skipifsourcedoesntexist; Tasks: wireguard
+Source: "redist\softether-client.zip"; DestDir: "{app}\softether"; Flags: onlyifdoesntexist skipifsourcedoesntexist; Tasks: softether
 
 [Icons]
 Name: "{group}\CSL-VPN"; Filename: "{app}\{#MyAppExeName}"

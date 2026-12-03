@@ -1,0 +1,196 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Сервер + клиент: тесты, проверки скриптов и кодировок.
+  # Клиентские тесты работают против живого сервера — поднимаем его здесь же
+  # (как на стенде: uvicorn с демо-данными на 127.0.0.1:8000).
+  # ---------------------------------------------------------------------------
+  test:
+    name: Тесты (сервер + клиент)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            server/requirements.txt
+
+      - name: Зависимости
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r server/requirements.txt
+          python -m pip install pytest
+
+      - name: Серверные тесты
+        working-directory: server
+        run: python -m pytest -q
+
+      - name: Поднять стенд для клиентских тестов
+        run: |
+          mkdir -p /tmp/cslvpn-ci
+          (cd server && CSLVPN_DATA=/tmp/cslvpn-ci CSLVPN_DEMO=1 \
+             python -m uvicorn cslvpn.main:app --host 127.0.0.1 --port 8000 \
+             > /tmp/cslvpn-ci/uvicorn.log 2>&1 &)
+          for i in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:8000/api/v1/health >/dev/null; then
+              echo "сервер поднялся за ${i} попыток"; exit 0
+            fi
+            sleep 0.5
+          done
+          echo "сервер не поднялся:"; tail -40 /tmp/cslvpn-ci/uvicorn.log; exit 1
+
+      - name: Клиентские тесты
+        working-directory: client
+        env:
+          CSLVPN_TEST_SERVER: http://127.0.0.1:8000
+          CSLVPN_TEST_PASSWORD: CSL-OFFICE-2026
+        run: python -m pytest -q
+
+      - name: Проверка PowerShell-скриптов (BOM/CRLF/кавычки)
+        run: python3 scripts/check-ps1.py
+
+      - name: Пароли в server.env (bash + systemd)
+        run: python3 scripts/check-env-quoting.py
+
+      - name: Синтаксис bash-скриптов
+        run: |
+          fail=0
+          for f in scripts/*.sh deploy/server/*.sh; do
+            bash -n "$f" || { echo "FAIL $f"; fail=1; }
+          done
+          exit $fail
+
+      - name: "WiX/MSI: ссылки на файлы и компоненты"
+        run: python3 scripts/check-wxs.py
+
+      - name: Smoke GUI (Tkinter-заглушки, без дисплея)
+        env:
+          CSLVPN_DRY_RUN: "1"
+          CSLVPN_CLIENT_DATA: /tmp/cslvpn-gui-smoke
+        run: python3 scripts/smoke_gui.py
+
+      - name: Логи стенда при падении
+        if: failure()
+        run: tail -60 /tmp/cslvpn-ci/uvicorn.log || true
+
+  # ---------------------------------------------------------------------------
+  # Windows-клиент: PyInstaller → Inno Setup (Setup.exe) → MSI (WiX v4).
+  # Артефакты: CSL-VPN.exe, CSL-VPN-Setup-*.exe, CSL-VPN-Client-*-x64.msi
+  # ---------------------------------------------------------------------------
+  windows:
+    name: Сборка Windows-клиента
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          architecture: x64
+
+      - name: Кэш зависимостей и redist
+        uses: actions/cache@v4
+        with:
+          path: |
+            packaging/windows/redist
+            ~\AppData\Local\pip\Cache
+          key: win-redist-${{ hashFiles('packaging/windows/deps.json', 'scripts/build-client-windows.ps1') }}
+
+      - name: Обновить версию в deps.json (если задана)
+        if: ${{ vars.CSLVPN_VERSION != '' }}
+        shell: pwsh
+        run: |
+          $f = "packaging/windows/cslvpn-client.wxs"
+          (Get-Content $f -Raw) -replace 'Version="0\.1\.0"', "Version=`"${{ vars.CSLVPN_VERSION }}`"" | Set-Content $f -NoNewline
+        continue-on-error: true
+
+      - name: Установить Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: Установить WiX v4
+        run: |
+          dotnet tool install --global wix
+          echo "$env:USERPROFILE\.dotnet\tools" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Сборка (PyInstaller + MSI + Setup.exe)
+        shell: pwsh
+        run: |
+          $version = if ("${{ vars.CSLVPN_VERSION }}") { "${{ vars.CSLVPN_VERSION }}" } else { "0.1.0" }
+          ./scripts/build-client-windows.ps1 -Version $version -ServerUrl "https://v.csl.by"
+
+      - name: Проверка содержимого сборки
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "packaging/windows/dist")) { throw "нет каталога dist" }
+          Get-ChildItem -Recurse packaging/windows/dist | Format-Table Name, Length
+          $exe = Get-Item "packaging/windows/CSL-VPN.exe"
+          if ($exe.Length -lt 1MB) { throw "CSL-VPN.exe подозрительно маленький: $($exe.Length) байт" }
+
+      - name: Артефакты
+        uses: actions/upload-artifact@v4
+        with:
+          name: cslvpn-windows-client
+          path: |
+            packaging/windows/dist/*.msi
+            packaging/windows/dist/*.exe
+            packaging/windows/CSL-VPN.exe
+          if-no-files-found: warn
+          retention-days: 30
+
+  # ---------------------------------------------------------------------------
+  # Пакеты Linux: .deb (Ubuntu) и .rpm (Rocky)
+  # ---------------------------------------------------------------------------
+  linux-packages:
+    name: Пакеты .deb и .rpm
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Зависимости сборки
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq rpm python3
+
+      - name: Сборка .deb
+        run: ./scripts/build-client-deb.sh "${CSLVPN_VERSION:-0.1.0}"
+
+      - name: Сборка .rpm
+        run: |
+          sudo apt-get install -y -qq rpm
+          ./scripts/build-client-rpm.sh "${CSLVPN_VERSION:-0.1.0}"
+
+      - name: Проверка пакетов
+        run: |
+          ls -l packaging/debian/dist packaging/rpm/dist
+          dpkg-deb -I packaging/debian/dist/*.deb | head -20
+          rpm -qip packaging/rpm/dist/*.rpm | head -20
+
+      - name: Артефакты
+        uses: actions/upload-artifact@v4
+        with:
+          name: cslvpn-linux-packages
+          path: |
+            packaging/debian/dist/*.deb
+            packaging/rpm/dist/*.rpm
+          if-no-files-found: warn
+          retention-days: 30

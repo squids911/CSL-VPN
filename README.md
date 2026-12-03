@@ -37,6 +37,7 @@ TLS панели — на внешнем **Nginx Proxy Manager**.
 | Режим сети: только связанность устройств внутри подсети, без NAT и транзита | ✅ (по умолчанию) |
 | TLS: внешний Nginx Proxy Manager (Let's Encrypt), панель на `:8080` | ✅ |
 | Тесты | ✅ 110 серверных + 34 клиентских |
+| Сборка установщиков в CI (Windows MSI/Setup.exe, .deb, .rpm) | ✅ `.github/workflows/ci.yml`, `release.yml` |
 | Документация | `docs/` — архитектура, адресация, API, установка, безопасность, roadmap |
 
 ## Быстрый старт (стенд, 2 минуты)
@@ -89,6 +90,9 @@ sudo ./scripts/install-server.sh --domain v.csl.by --email admin@csl.by
 ./scripts/build-client-rpm.sh 0.1.0     # Rocky 9/10
 powershell -File scripts\build-client-windows.ps1 -Version 0.1.0   # Windows MSI/Setup.exe
 ```
+
+Или **без своего ПК** — сборка в GitHub Actions, готовые файлы в Artifacts/Releases:
+[`docs/ci-cd.md`](docs/ci-cd.md).
 
 Подробности: [docs/install-server.md](docs/install-server.md), [docs/client-install.md](docs/client-install.md).
 

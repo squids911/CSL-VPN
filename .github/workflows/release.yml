@@ -1,0 +1,132 @@
+name: Release
+
+# Сборка релиза по тегу vX.Y.Z: Windows (MSI + Setup.exe) и Linux (.deb + .rpm)
+# прикрепляются к GitHub Release. Тег можно поставить с ПК:
+#   git tag v0.1.0 && git push origin v0.1.0
+# или руками в GitHub → Releases → Draft a new release.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Версия без префикса v (например 0.1.0)"
+        required: true
+        default: "0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  version:
+    name: Версия
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
+    steps:
+      - id: v
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            tag="${GITHUB_REF_NAME}"
+            version="${tag#v}"
+          else
+            version="${{ inputs.version }}"
+            tag="v${version}"
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "Версия: ${version} (тег ${tag})"
+
+  windows:
+    name: Windows
+    needs: version
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          architecture: x64
+      - name: Установить Inno Setup
+        run: choco install innosetup --no-progress -y
+      - name: Установить WiX v4
+        run: |
+          dotnet tool install --global wix
+          echo "$env:USERPROFILE\.dotnet\tools" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Сборка
+        shell: pwsh
+        run: ./scripts/build-client-windows.ps1 -Version "${{ needs.version.outputs.version }}" -ServerUrl "https://v.csl.by"
+      - name: Артефакты Windows
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            packaging/windows/dist/*.msi
+            packaging/windows/dist/*.exe
+            packaging/windows/CSL-VPN.exe
+          if-no-files-found: error
+
+  linux:
+    name: Linux-пакеты
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq rpm
+      - name: Сборка пакетов
+        run: |
+          ./scripts/build-client-deb.sh "${{ needs.version.outputs.version }}"
+          ./scripts/build-client-rpm.sh "${{ needs.version.outputs.version }}"
+      - name: Артефакты Linux
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            packaging/debian/dist/*.deb
+            packaging/rpm/dist/*.rpm
+          if-no-files-found: error
+
+  publish:
+    name: Публикация релиза
+    needs: [version, windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Скачать артефакты
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Список файлов
+        run: ls -lh dist
+
+      - name: Создать/обновить релиз
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.version.outputs.tag }}
+          name: CSL-VPN ${{ needs.version.outputs.version }}
+          draft: false
+          generate_release_notes: true
+          body: |
+            ## CSL-VPN ${{ needs.version.outputs.version }}
+
+            **Windows 10/11/Server 2016+**
+            * `CSL-VPN-Setup-<версия>.exe` — установщик (Inno Setup), рекомендован
+            * `CSL-VPN-Client-<версия>-x64.msi` — MSI для групповой установки
+            * `CSL-VPN.exe` — портативный вариант (без установки)
+
+            **Ubuntu 24.04/26.04** — `cslvpn-client_<версия>_amd64.deb`
+            **Rocky Linux 9/10** — `cslvpn-client-<версия>-*.rpm`
+
+            Клиент подключается к `https://v.csl.by`. При первом запуске: выбор сети из
+            списка, мастер-пароль сети, протокол (WireGuard / SSTP / L2TP/IPsec / OpenVPN).
+            Нативный L2TP/IPsec работает без установки дополнительного ПО.
+          files: |
+            dist/*
