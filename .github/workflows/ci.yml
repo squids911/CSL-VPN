@@ -24,9 +24,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
           cache: pip
@@ -107,28 +107,20 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
           architecture: x64
 
       - name: Кэш зависимостей и redist
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             packaging/windows/redist
             ~\AppData\Local\pip\Cache
           key: win-redist-${{ hashFiles('packaging/windows/deps.json', 'scripts/build-client-windows.ps1') }}
-
-      - name: Обновить версию в deps.json (если задана)
-        if: ${{ vars.CSLVPN_VERSION != '' }}
-        shell: pwsh
-        run: |
-          $f = "packaging/windows/cslvpn-client.wxs"
-          (Get-Content $f -Raw) -replace 'Version="0\.1\.0"', "Version=`"${{ vars.CSLVPN_VERSION }}`"" | Set-Content $f -NoNewline
-        continue-on-error: true
 
       - name: Диагностика окружения
         shell: pwsh
@@ -187,6 +179,8 @@ jobs:
             throw "Сборка Windows-клиента не удалась (см. аннотации)"
           }
 
+      # Состав сборки печатаем аннотациями: логи job'ов в этом репозитории
+      # через API не читаются, а артефакты посмотреть нужно.
       - name: Проверка содержимого сборки
         shell: pwsh
         run: |
@@ -194,9 +188,25 @@ jobs:
           Get-ChildItem -Recurse packaging/windows/dist | Format-Table Name, Length
           $exe = Get-Item "packaging/windows/CSL-VPN.exe"
           if ($exe.Length -lt 1MB) { throw "CSL-VPN.exe подозрительно маленький: $($exe.Length) байт" }
+          Write-Host ("::notice::CSL-VPN.exe: {0:N0} байт" -f $exe.Length)
+
+          $msi = Get-ChildItem "packaging/windows/dist/*.msi" -ErrorAction SilentlyContinue
+          $setup = Get-ChildItem "packaging/windows/dist/*.exe" -ErrorAction SilentlyContinue
+          foreach ($f in @($msi) + @($setup)) {
+            if ($f) { Write-Host ("::notice::{0}: {1:N0} байт" -f $f.Name, $f.Length) }
+          }
+          $deps = "packaging/windows/redist"
+          $wg = Test-Path "$deps/wireguard-amd64.msi"
+          $se = Test-Path "$deps/softether-client.zip"
+          Write-Host "::notice::redist: WireGuard=$wg SoftEther=$se"
+          if (-not $wg -or -not $se) {
+            Write-Host "::warning::Часть внешних компонентов не скачалась — они не попали в MSI/Setup (протоколы WireGuard/SoftEther доустанавливаются кнопкой в клиенте)"
+          }
+          if (-not $msi) { throw "MSI не собран" }
+          if (-not $setup) { Write-Host "::warning::Setup.exe (Inno) не собран — остаётся MSI" }
 
       - name: Артефакты
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: cslvpn-windows-client
           path: |
@@ -214,7 +224,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Зависимости сборки
         run: |
@@ -243,7 +253,7 @@ jobs:
           rpm -qip packaging/rpm/dist/*.rpm | head -20
 
       - name: Артефакты
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: cslvpn-linux-packages
           path: |
