@@ -1,0 +1,21 @@
+{
+  "_comment": "Внешние зависимости Windows-клиента: скачиваются при сборке и по кнопке в GUI.",
+  "dependencies": {
+    "WireGuard": {
+      "kind": "msi",
+      "url": "https://download.wireguard.com/windows-client/wireguard-amd64-0.5.3.msi",
+      "file": "wireguard-amd64.msi",
+      "required_for": ["wireguard"],
+      "note": "Официальный клиент WireGuard (wireguard.com/install). Нужен только для протокола WireGuard."
+    },
+    "SoftEther VPN Client": {
+      "kind": "zip",
+      "url": "https://www.softether-download.com/files/softether/v4.42-9798-rtm-2023.06.30-tree/Windows/SoftEther_VPN_Client/softether-vpnclient-v4.42-9798-rtm-2023.06.30-windows-x64_x86.zip",
+      "file": "softether-client.zip",
+      "required_for": ["softether-sstp", "softether-l2tp", "softether-openvpn", "softether-udp"],
+      "note": "Клиент SoftEther нужен для SSTP/OpenVPN/SE-UDP/L2TP-хаба. Нативный L2TP/IPsec и WireGuard работают без него."
+    }
+  },
+  "no_dependency_needed": ["l2tp-ipsec"],
+  "note": "Нативный L2TP/IPsec настраивается штатным стеком Windows (RAS) — стороннее ПО не требуется."
+}

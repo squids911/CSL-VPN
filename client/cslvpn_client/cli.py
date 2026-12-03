@@ -12,13 +12,17 @@ from __future__ import annotations
 import argparse
 import getpass
 import json
+import os
 import sys
 import time
+from pathlib import Path
 
 from .api import ApiError
 from .core import ClientCore
 from .settings import APP_NAME, ClientState, data_dir
-from .tunnel import platform_banner
+from .tunnel import WIREGUARD_WINDOWS_URL, platform_banner
+
+WIREGUARD_HINT = f"скачайте {WIREGUARD_WINDOWS_URL} (wireguard-amd64.msi)"
 
 
 def _print_json(data) -> None:
@@ -41,7 +45,10 @@ def build_parser() -> argparse.ArgumentParser:
     e.add_argument("--token", default="", help="код приглашения (альтернатива паролю)")
     e.add_argument("--email", default="")
     e.add_argument("--android", action="store_true", help="профиль для Android (сохраняет .conf)")
-    e.add_argument("--device-os", default="", help="переопределить тип ОС: android/windows/linux")
+    e.add_argument("--device-os", default="",
+                   help="переопределить тип ОС: android/windows/linux")
+    e.add_argument("--windows", action="store_true",
+                   help="то же, что --device-os windows (профили для Windows-клиента)")
 
     c = sub.add_parser("connect", help="подключить туннель")
     c.add_argument("--protocol", default=None)
@@ -61,6 +68,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--protocol", default="wireguard")
     s.add_argument("--password", default="")
     s.add_argument("--token", default="")
+
+    sub.add_parser("doctor", help="проверка окружения: права, WireGuard, сервер, профиль")
+
+    l = sub.add_parser("l2tp", help="параметры нативного L2TP/IPsec (можно без клиента)")
+    l.add_argument("--out", default=None, help="каталог для файла параметров")
 
     a = sub.add_parser("android", help="параметры подключения Android и QR (сохраняет файлы)")
     a.add_argument("--out", default=None, help="каталог для .conf и параметров")
@@ -117,6 +129,92 @@ def cmd_setup(core: ClientCore, args) -> int:
     return 0
 
 
+def cmd_doctor(core: ClientCore, args) -> int:
+    """Быстрая диагностика: что мешает подключению именно на этой машине."""
+    from .tunnel import dry_run, is_admin, platform_banner, wireguard_exe
+
+    checks: list[tuple[str, bool, str]] = []
+    checks.append(("Права администратора", is_admin(),
+                   "перезапустите от имени администратора" if not is_admin() else ""))
+    wg = wireguard_exe()
+    checks.append(("WireGuard установлен", bool(wg), wg or WIREGUARD_HINT))
+    try:
+        health = core.api.health()
+        checks.append(("Сервер доступен", health.get("status") == "ok", core.state.server))
+    except ApiError as exc:
+        checks.append(("Сервер доступен", False, str(exc)))
+    checks.append(("Устройство зарегистрировано", core.state.enrolled,
+                   f"{core.state.network_name} · {core.state.vpn_ip}" if core.state.enrolled else
+                   "выполните: cslvpn setup"))
+    checks.append(("DRY-RUN отключён", not dry_run(),
+                   "CSLVPN_DRY_RUN=1 — туннель не поднимается" if dry_run() else ""))
+
+    if args.json:
+        _print_json([{"check": n, "ok": ok, "detail": d} for n, ok, d in checks])
+    else:
+        print(f"{APP_NAME} · {platform_banner()}\n")
+        for name, ok, detail in checks:
+            mark = "✔" if ok else "✖"
+            print(f" {mark} {name:<26} {detail}")
+        print()
+        if core.state.enrolled:
+            for problem in core.preflight():
+                print(f" ! {problem}")
+    return 0 if all(ok for _, ok, _ in checks) else 1
+
+
+def cmd_l2tp(core: ClientCore, args) -> int:
+    """Параметры нативного L2TP/IPsec: сервер / логин / пароль / PSK.
+
+    Нужны, когда клиент не хочется ставить: набрать эти 4 поля в Windows/Android
+    можно вручную. В файл пишем с правами 0600.
+    """
+    from .core import _softether_params
+    from .settings import data_dir
+
+    if not core.state.enrolled:
+        print("Устройство не зарегистрировано. Сначала: cslvpn setup", file=sys.stderr)
+        return 1
+    if "l2tp-ipsec" not in core.state.configs:
+        core.refresh_config()
+    cfg = core.state.configs.get("l2tp-ipsec")
+    if not cfg:
+        print("Сервер не выдал профиль L2TP/IPsec: включён ли протокол в панели?", file=sys.stderr)
+        return 2
+    p = _softether_params(cfg["config"])
+    data = {
+        "server": p.get("host", ""),
+        "username": p.get("username", ""),
+        "password": p.get("password", ""),
+        "psk": p.get("presharedkey") or p.get("psk", ""),
+    }
+    if args.json:
+        _print_json(data)
+    else:
+        print("Нативный L2TP/IPsec (Windows: Параметры → Сеть → VPN → L2TP/IPsec PSK)\n")
+        print(f"  Сервер:        {data['server']}")
+        print(f"  Пользователь:  {data['username']}")
+        print(f"  Пароль:        {data['password']}")
+        print(f"  IPsec PSK:     {data['psk']}")
+        print("\nМаршрутизация: только подсеть сети (интернет через VPN не идёт).")
+    out_dir = Path(args.out) if args.out else data_dir()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    target = out_dir / "l2tp-ipsec.txt"
+    target.write_text(
+        "L2TP/IPsec PSK\n"
+        f"Сервер: {data['server']}\nПользователь: {data['username']}\n"
+        f"Пароль: {data['password']}\nPSK: {data['psk']}\n",
+        encoding="utf-8",
+    )
+    try:
+        os.chmod(target, 0o600)
+    except OSError:
+        pass
+    if not args.json:
+        print(f"\nСохранено: {target}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     state = ClientState.load()
@@ -151,6 +249,8 @@ def main(argv: list[str] | None = None) -> int:
                     password = getpass.getpass("Мастер-пароль сети: ")
                 except (EOFError, OSError):
                     password = ""
+            if args.windows and not args.device_os:
+                args.device_os = "windows"
             if args.device_os:
                 core.state.platform = "android" if args.device_os == "android" else "desktop"
             res = core.enroll(args.network, args.protocol, token=args.token, email=args.email,
@@ -170,6 +270,12 @@ def main(argv: list[str] | None = None) -> int:
                 for k, v in written.items():
                     print(f"  {k}: {v}")
             return 0
+
+        if args.cmd == "doctor":
+            return cmd_doctor(core, args)
+
+        if args.cmd == "l2tp":
+            return cmd_l2tp(core, args)
 
         if args.cmd == "android":
             written = core.export_android(args.out)

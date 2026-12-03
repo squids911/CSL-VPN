@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .api import ApiError, ServerApi
 from .settings import ClientState, data_dir, device_id, hostname, platform_arch, platform_os
-from .tunnel import make_tunnel
+from .tunnel import WIREGUARD_WINDOWS_URL, dry_run, is_admin, make_tunnel, wireguard_exe
 
 
 @dataclass
@@ -85,6 +85,10 @@ class ClientCore:
         self.state.protocol = result.get("active_protocol", protocol)
         self.state.configs = result.get("configs", {})
         self.state.protocol_info = result.get("protocol_info", {})
+        network = result.get("network") or {}
+        if network.get("cidr"):
+            self.state.protocol_info.setdefault("network_cidr", network["cidr"])
+            self.state.network_cidr = network["cidr"]
         if result.get("android"):
             self.state.platform = "android"
         self.state.email = email
@@ -152,23 +156,82 @@ class ClientCore:
         tunnel = make_tunnel(proto)
         self._tunnel = tunnel
         self._last_config = cfg
+        params = _softether_params(cfg["config"])
         if proto == "wireguard":
             tunnel.write_config(cfg["config"])
+        elif proto == "l2tp-ipsec":
+            # Нативный L2TP/IPsec: адрес сервера, логин/пароль и PSK отдаёт сервер.
+            if params.get("psk") or params.get("presharedkey"):
+                tunnel.configure(
+                    host=params.get("host", ""),
+                    username=params.get("username", ""),
+                    password=params.get("password", ""),
+                    psk=params.get("presharedkey") or params.get("psk", ""),
+                    routes=self.routes_for_network(),
+                )
         elif proto == "softether-l2tp":
-            params = _softether_params(cfg["config"])
             if params.get("psk"):
                 tunnel.configure(host=params["host"], username=params["username"],
                                  password=params["password"], psk=params["psk"])
         else:
-            params = _softether_params(cfg["config"])
             if params.get("host"):
                 tunnel.configure(host=params["host"], port=params.get("port", 443),
                                  hub=params.get("hub", "VPN"), username=params["username"],
                                  password=params["password"])
 
+    def routes_for_network(self) -> tuple[str, ...]:
+        """Маршруты, которые нужны туннелю: только подсеть сети + дополнительные
+        из профиля. Интернет-шлюз (0.0.0.0/0) намеренно НЕ добавляется."""
+        routes: list[str] = []
+        cidr = self.state.network_cidr or self._cidr_from_protocol_info()
+        if cidr:
+            routes.append(cidr)
+        for item in (self.state.extra_routes or "").split(","):
+            item = item.strip()
+            if item and item not in routes:
+                routes.append(item)
+        if not routes:
+            routes.append("10.255.0.0/16")
+        # страховка: маршрут по умолчанию через VPN не нужен ни при каких условиях
+        return tuple(r for r in dict.fromkeys(routes) if r != "0.0.0.0/0")
+
+    def _cidr_from_protocol_info(self) -> str:
+        for value in self.state.protocol_info.values():
+            if isinstance(value, dict) and value.get("network_cidr"):
+                return value["network_cidr"]
+        return ""
+
+    # ------------------------------------------------------------------ #
+    # Предварительные условия (что показать пользователю до подключения)
+    # ------------------------------------------------------------------ #
+    def preflight(self) -> list[str]:
+        """Список проблем, мешающих подключению (пусто — всё в порядке).
+
+        Проверки дешёвые и не меняют систему: права администратора, наличие
+        клиента WireGuard для выбранного протокола.
+        """
+        problems: list[str] = []
+        proto = self.state.protocol
+        if not dry_run() and not is_admin():
+            problems.append(
+                "Нужны права администратора: закройте клиент и запустите его "
+                "«от имени администратора» (туннель создаётся системной службой)."
+            )
+        if not dry_run() and proto == "wireguard" and not wireguard_exe():
+            problems.append(
+                f"Не установлен WireGuard for Windows — скачайте {WIREGUARD_WINDOWS_URL} "
+                "(wireguard-amd64.msi). Остальные протоколы работают без него."
+            )
+        return problems
+
     def connect(self) -> Status:
         if not self.state.enrolled:
             st = Status("error", "Сначала выберите сеть и зарегистрируйте устройство")
+            self._status(st)
+            return st
+        problems = self.preflight()
+        if problems:
+            st = Status("error", problems[0], detail="\n".join(problems))
             self._status(st)
             return st
         self._status(Status("connecting", "Подключение…"))
@@ -189,7 +252,8 @@ class ClientCore:
         else:
             res = self._tunnel.up()
         if not res.ok:
-            st = Status("error", f"Не удалось подключиться: {res.message}", detail=res.detail)
+            st = Status("error", f"Не удалось подключиться: {res.message}",
+                        detail=res.detail)
             self._status(st)
             return st
         st = Status("connected", f"Подключено · {self.state.network_name} · {self.state.vpn_ip}")
@@ -281,6 +345,9 @@ def _softether_params(config_text: str) -> dict:
         except ValueError:
             pass
     params["host"] = host
+    # профиль нативного L2TP: PreSharedKey=..., профиль SoftEther-L2TP: PSK=...
+    if "presharedkey" in params and "psk" not in params:
+        params["psk"] = params["presharedkey"]
     if "port" in params:
         try:
             params["port"] = int(params["port"])

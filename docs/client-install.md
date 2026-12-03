@@ -44,6 +44,45 @@ cslvpn enroll --network ofis-minsk --password CSL-OFFICE-2026 --device-os androi
 
 ## Windows 10 / 11 / Server 2016+
 
+### Что нужно по протоколам
+
+| Протокол | Что установить | Где взять |
+|---|---|---|
+| **L2TP/IPsec (нативный)** | ничего — штатный VPN Windows (RAS) | клиент сам создаёт подключение + маршруты |
+| **WireGuard** | WireGuard for Windows (MSI, ~10 МБ) | кнопка **«Установить»** в клиенте или [wireguard.com/install](https://www.wireguard.com/install/) |
+| **SSTP / OpenVPN / SE-UDP / L2TP (SoftEther)** | SoftEther VPN Client | `packaging\windows\deps.json` → `redist\softether-client.zip` |
+
+Клиент сам проверяет окружение при запуске и показывает, чего не хватает:
+«⚠ WireGuard for Windows не найден» с кнопкой установки и
+«⚠ Нужны права администратора» с кнопкой перезапуска через UAC (`Start-Process -Verb RunAs`).
+
+Ссылки и версии зависимостей лежат в одном месте — `packaging/windows/deps.json`
+(их использует и сборка: `build-client-windows.ps1` качает оттуда в `redist/`).
+
+### Маршрутизация: только сеть, без интернет-шлюза
+
+Клиент намеренно **не** добавляет `0.0.0.0/0`: в RAS-подключении включён
+split tunnel, а маршруты добавляются по `Add-VpnConnectionRoute` только для подсети
+сети (`10.255.x.0/24`, приходит с сервера в `protocol_info.network_cidr`).
+WireGuard-профиль содержит `AllowedIPs` с той же подсетью. Выход в интернет через
+VPN не используется по требованию заказчика.
+
+### Проверка и первое подключение (без GUI)
+
+```powershell
+# что мешает подключению на этой машине
+CSL-VPN.exe doctor            # или: python -m cslvpn_client --cli doctor
+
+# регистрация конкретно для Windows (профили WireGuard + L2TP/IPsec)
+python -m cslvpn_client --cli enroll --network ofis-minsk --windows --protocol l2tp-ipsec
+
+# параметры нативного L2TP, если нужен только системный VPN
+python -m cslvpn_client --cli l2tp
+```
+
+`doctor` проверяет: права администратора, наличие WireGuard, доступность сервера,
+регистрацию устройства и выключенный DRY-RUN. Код возврата 0 — всё в порядке.
+
 ### Установка
 
 1. Скачайте `CSL-VPN-Setup-0.1.0.exe` (Inno Setup) или `CSL-VPN-Client-0.1.0-x64.msi`.
@@ -128,6 +167,22 @@ sudo restorecon -Rv /etc/cslvpn-client
 | `CSLVPN_CLIENT_DATA` | каталог состояния |
 | `CSLVPN_DRY_RUN=1` | не поднимать туннель (демо/тесты) |
 | `CSLVPN_VPNCMD` | путь к `vpncmd` SoftEther |
+
+## Команды клиента
+
+| Команда | Что делает |
+|---|---|
+| `cslvpn` (без аргументов) | графический интерфейс |
+| `cslvpn --setup` | только мастер первого запуска |
+| `cslvpn --cli networks` | список сетей на сервере |
+| `cslvpn --cli doctor` | проверка окружения (права, WireGuard, сервер, профиль) |
+| `cslvpn --cli enroll --network <slug> --windows` | регистрация устройства как Windows |
+| `cslvpn --cli l2tp` | сервер/логин/пароль/PSK для нативного L2TP/IPsec |
+| `cslvpn --cli connect --foreground` | поднять туннель и держать heartbeat |
+| `cslvpn --cli android --out ./android` | `.conf` WireGuard и параметры для Android |
+| `cslvpn --cli status` / `config` / `disconnect` | состояние, профили, отключение |
+
+Флаг `--server https://v.csl.by` можно указать перед подкомандой — он сохраняется в профиле.
 
 ## Устранение неполадок
 

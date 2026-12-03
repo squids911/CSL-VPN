@@ -1,12 +1,17 @@
 """Управление туннелем на стороне клиента.
 
-Три реализации:
-  * WireGuardTunnel   — wg-quick / wireguard.exe (Windows) или wg-quick (Linux);
-  * SoftEtherTunnel   — vpncmd-аккаунт + vpnclient / vpncmd (кросс-платформенно);
-  * L2TPTunnel        — нативный L2TP/IPsec Windows (PowerShell) или strongSwan.
+Реализации:
+  * WireGuardTunnel     — wireguard.exe (Windows) / wg-quick (Linux);
+  * SoftEtherTunnel     — аккаунт SoftEther VPN Client через vpncmd;
+  * L2TPTunnel          — L2TP/IPsec SoftEther (учётка хаба);
+  * NativeL2tpTunnel    — нативный L2TP/IPsec: Windows RAS (Add-VpnConnection)
+                          или NetworkManager (nmcli) на Linux.
 
-Режим dry-run (CSLVPN_DRY_RUN=1) используется демо-стендом и тестами:
-конфигурации пишутся на диск, команды не выполняются.
+Важные правила:
+  * пароли и PSK никогда не попадают в текст ошибок/логов (см. `_redact`);
+  * режим «шлюз не нужен»: маршрутизируются только адреса сети (split tunnel),
+    никакого `0.0.0.0/0` через VPN;
+  * dry-run (CSLVPN_DRY_RUN=1) пишет профили на диск, команды не выполняет.
 """
 from __future__ import annotations
 
@@ -20,6 +25,16 @@ from pathlib import Path
 
 from .settings import data_dir, is_linux, is_windows
 
+# Ссылка на официальный клиент WireGuard для Windows (установщик показывает её,
+# если клиент не найден).
+WIREGUARD_WINDOWS_URL = "https://www.wireguard.com/install/"
+
+# Кандидаты расположения wireguard.exe (MSI ставит в Program Files).
+_WG_CANDIDATES = (
+    r"C:\Program Files\WireGuard\wireguard.exe",
+    r"C:\Program Files (x86)\WireGuard\wireguard.exe",
+)
+
 
 def dry_run() -> bool:
     return os.getenv("CSLVPN_DRY_RUN", "").strip().lower() in {"1", "true", "yes"}
@@ -32,19 +47,58 @@ class TunnelResult:
     detail: str = ""
 
 
-def _run(cmd: list[str], *, input_text: str | None = None, timeout: int = 60) -> TunnelResult:
+def _redact(text: str, secrets: tuple[str, ...] = ()) -> str:
+    """Убрать секреты из диагностического текста перед показом пользователю."""
+    out = text or ""
+    for secret in secrets:
+        if secret and len(secret) >= 3:
+            out = out.replace(secret, "***")
+    return out
+
+
+def _run(cmd: list[str], *, input_text: str | None = None, timeout: int = 60,
+         secrets: tuple[str, ...] = ()) -> TunnelResult:
     if dry_run():
-        return TunnelResult(True, "dry-run: команда не выполнялась", " ".join(cmd))
+        return TunnelResult(True, "dry-run: команда не выполнялась",
+                            _redact(" ".join(cmd), secrets))
     try:
         res = subprocess.run(cmd, input=input_text, capture_output=True, text=True,
                              timeout=timeout, check=False)
     except FileNotFoundError:
         return TunnelResult(False, f"Не найден исполняемый файл: {cmd[0]}")
     except subprocess.TimeoutExpired:
-        return TunnelResult(False, "Команда не завершилась вовремя", " ".join(cmd))
+        return TunnelResult(False, "Команда не завершилась вовремя",
+                            _redact(" ".join(cmd), secrets))
     ok = res.returncode == 0
-    return TunnelResult(ok, res.stdout.strip()[-500:] if ok else res.stderr.strip()[-500:],
-                        " ".join(cmd))
+    text = (res.stdout or "").strip() if ok else (res.stderr or res.stdout or "").strip()
+    return TunnelResult(ok, _redact(text[-500:], secrets), _redact(" ".join(cmd), secrets))
+
+
+def wireguard_exe() -> str | None:
+    """Путь к wireguard.exe, если он установлен (Windows)."""
+    if not is_windows():
+        return shutil.which("wg-quick")
+    found = shutil.which("wireguard") or shutil.which("wireguard.exe")
+    if found:
+        return found
+    for candidate in _WG_CANDIDATES:
+        if Path(candidate).exists():
+            return candidate
+    return None
+
+
+def is_admin() -> bool:
+    if is_windows():
+        try:
+            import ctypes  # noqa: PLC0415
+
+            return bool(ctypes.windll.shell32.IsUserAnAdmin())
+        except Exception:  # noqa: BLE001
+            return False
+    try:
+        return os.geteuid() == 0
+    except AttributeError:  # pragma: no cover - Windows без geteuid
+        return False
 
 
 # --------------------------------------------------------------------------- #
@@ -74,32 +128,50 @@ class WireGuardTunnel:
     def up(self, config_text: str) -> TunnelResult:
         path = self.write_config(config_text)
         if is_windows():
-            exe = shutil.which("wireguard") or r"C:\Program Files\WireGuard\wireguard.exe"
-            if not dry_run() and not Path(exe).exists():
+            exe = wireguard_exe()
+            if not exe:
                 return TunnelResult(
                     False,
                     "Не установлен клиент WireGuard for Windows",
-                    "Установите пакет wireguard-amd64.msi (входит в дистрибутив CSL-VPN)",
+                    f"Скачайте и установите: {WIREGUARD_WINDOWS_URL} "
+                    "(файл wireguard-amd64.msi), затем нажмите «Подключиться» снова",
                 )
-            return _run([exe, "/installtunnelservice", str(path)])
+            if not is_admin():
+                return TunnelResult(
+                    False,
+                    "Нужны права администратора",
+                    "Туннель WireGuard ставится службой: закройте клиент и запустите "
+                    "CSL-VPN от имени администратора",
+                )
+            res = _run([exe, "/installtunnelservice", str(path)])
+            if not res.ok and "already" in (res.message or "").lower():
+                # Служба уже стоит с другим конфигом — переустановить.
+                _run([exe, "/uninstalltunnelservice", self.iface])
+                res = _run([exe, "/installtunnelservice", str(path)])
+            return res
         if not dry_run() and not shutil.which("wg-quick"):
-            if is_windows():
-                return TunnelResult(False, "Не установлен WireGuard for Windows")
             return TunnelResult(False, "Не установлен wireguard-tools",
                                 "sudo apt install wireguard-tools  |  sudo dnf install wireguard-tools")
         return _run(["wg-quick", "up", str(path)])
 
     def down(self) -> TunnelResult:
         if is_windows():
-            return _run(["sc", "stop", f"WireGuardTunnel${self.iface}"])
+            exe = wireguard_exe()
+            if not exe:
+                return TunnelResult(False, "Не установлен WireGuard for Windows")
+            return _run([exe, "/uninstalltunnelservice", self.iface])
         if not dry_run() and not shutil.which("wg-quick"):
             return TunnelResult(False, "Не установлен wireguard-tools")
         return _run(["wg-quick", "down", str(self.config_path)])
 
     def stats(self) -> dict:
-        if dry_run() or not shutil.which("wg"):
+        """Статистика: на Windows — через службу/реестр недоступно, пробуем `wg show`."""
+        if dry_run():
             return {}
-        res = subprocess.run(["wg", "show", self.iface, "dump"], capture_output=True, text=True)
+        cmd = ["wg", "show", self.iface, "dump"] if shutil.which("wg") else None
+        if not cmd:
+            return {}
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False)
         if res.returncode != 0:
             return {}
         rows = res.stdout.strip().splitlines()[1:]
@@ -117,7 +189,7 @@ class WireGuardTunnel:
 
 
 # --------------------------------------------------------------------------- #
-# SoftEther (SSTP / L2TP / родной протокол — всё через один хаб)
+# SoftEther (SSTP / L2TP / родной протокол / OpenVPN-совместимый вход)
 # --------------------------------------------------------------------------- #
 class SoftEtherTunnel:
     name = "softether"
@@ -140,30 +212,35 @@ class SoftEtherTunnel:
                 return c
         return shutil.which("vpncmd") or "vpncmd"
 
-    def configure(self, *, host: str, port: int, hub: str, username: str, password: str) -> TunnelResult:
+    def configure(self, *, host: str, port: int, hub: str, username: str, password: str,
+                  nicname: str = "CSL-VPN") -> TunnelResult:
         """Создаёт/обновляет аккаунт SoftEther VPN Client по профилю от сервера."""
         script = "\n".join([
-            "AccountDelete CSL-VPN",
-            f"AccountCreate CSL-VPN /SERVER:{host}:{port} /HUB:{hub} /USERNAME:{username} /NICNAME:CSL-VPN",
-            f"AccountPasswordSet CSL-VPN /PASSWORD:{password} /TYPE:standard",
-            "AccountEncryptDisable CSL-VPN",
-            "AccountStatusGet CSL-VPN",
+            f"AccountDelete {self.account}",
+            f"AccountCreate {self.account} /SERVER:{host}:{port} /HUB:{hub} "
+            f"/USERNAME:{username} /NICNAME:{nicname}",
+            f"AccountPasswordSet {self.account} /PASSWORD:{password} /TYPE:standard",
+            f"AccountEncryptDisable {self.account}",
+            f"AccountStatusGet {self.account}",
         ]) + "\n"
         (self.dir / "setup.txt").write_text(script, encoding="utf-8")
-        return _run([self._vpncmd(), "/CLIENT", "/CMD"], input_text=script, timeout=90)
+        return _run([self._vpncmd(), "/CLIENT", "/CMD"], input_text=script, timeout=90,
+                    secrets=(password,))
 
     def up(self) -> TunnelResult:
-        return _run([self._vpncmd(), "/CLIENT", "/CMD"], input_text="AccountConnect CSL-VPN\n", timeout=90)
+        return _run([self._vpncmd(), "/CLIENT", "/CMD"],
+                    input_text=f"AccountConnect {self.account}\n", timeout=90)
 
     def down(self) -> TunnelResult:
-        return _run([self._vpncmd(), "/CLIENT", "/CMD"], input_text="AccountDisconnect CSL-VPN\n", timeout=60)
+        return _run([self._vpncmd(), "/CLIENT", "/CMD"],
+                    input_text=f"AccountDisconnect {self.account}\n", timeout=60)
 
     def stats(self) -> dict:
         return {}
 
 
 # --------------------------------------------------------------------------- #
-# L2TP/IPsec — нативный Windows-стек (без стороннего ПО)
+# L2TP/IPsec через SoftEther-хаб
 # --------------------------------------------------------------------------- #
 class L2TPTunnel:
     name = "softether-l2tp"
@@ -172,11 +249,6 @@ class L2TPTunnel:
         self.conn = connection_name
 
     def configure(self, *, host: str, username: str, password: str, psk: str) -> TunnelResult:
-        if not is_windows() and not dry_run():
-            return TunnelResult(
-                False, "L2TP настраивается через NetworkManager / strongSwan",
-                "cmcli: nmcli connection add type vpn ... ; см. docs/client-linux.md",
-            )
         script = f"""
 $ErrorActionPreference = 'Stop'
 $name = '{self.conn}'
@@ -184,12 +256,15 @@ $existing = Get-VpnConnection -Name $name -ErrorAction SilentlyContinue
 if ($existing) {{ Remove-VpnConnection -Name $name -Force -ErrorAction SilentlyContinue }}
 Add-VpnConnection -Name $name -ServerAddress '{host}' -TunnelType L2tp `
   -L2tpPsk '{psk}' -EncryptionLevel Required -AuthenticationMethod MSChapv2 `
-  -RememberCredential -Force -SplitTunneling:$false
-Add-VpnConnectionTriggerTrustedNetwork -Name $name -DnsSuffix '{host}' -ErrorAction SilentlyContinue
+  -RememberCredential -Force -SplitTunneling:$true
 """
         if dry_run():
             return TunnelResult(True, "dry-run: PowerShell не выполнялся", script[:200])
-        return _run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], timeout=90)
+        if not is_windows():
+            return TunnelResult(False, "SoftEther L2TP настраивается клиентом SoftEther / nmcli",
+                                "см. docs/client-linux.md")
+        return _run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
+                    timeout=90, secrets=(psk, password))
 
     def up(self) -> TunnelResult:
         if not is_windows():
@@ -203,15 +278,134 @@ Add-VpnConnectionTriggerTrustedNetwork -Name $name -DnsSuffix '{host}' -ErrorAct
 
 
 # --------------------------------------------------------------------------- #
+# Нативный L2TP/IPsec (xl2tpd + strongSwan на сервере)
+# --------------------------------------------------------------------------- #
+class NativeL2tpTunnel:
+    """Системный VPN Windows (RAS) — без стороннего ПО.
+
+    Пароль передаётся в `rasdial` аргументом, поэтому он вырезается из любого
+    текста результата (см. secrets). Маршрутизация — только подсеть сети
+    (`-SplitTunneling:$true` + Add-VpnConnectionRoute), интернет-шлюз не нужен.
+    """
+
+    name = "l2tp-ipsec"
+
+    def __init__(self, connection_name: str = "CSL-VPN",
+                 routes: tuple[str, ...] = ("10.255.0.0/16",)):
+        self.conn = connection_name
+        self.routes = routes
+        self._creds: tuple[str, str] = ("", "")
+
+    def configure(self, *, host: str, username: str, password: str, psk: str,
+                  routes: tuple[str, ...] | None = None) -> TunnelResult:
+        self.routes = routes or self.routes
+        self._creds = (username, password)
+        if not is_windows():
+            return self._configure_nmcli(host=host, username=username, password=password,
+                                         psk=psk)
+        if not is_admin():
+            return TunnelResult(False, "Нужны права администратора",
+                                "Создание VPN-подключения в Windows требует прав "
+                                "администратора — перезапустите клиент от имени администратора")
+        route_lines = "\n".join(
+            f"Add-VpnConnectionRoute -ConnectionName $name -DestinationPrefix '{cidr}' "
+            f"-PassThru -ErrorAction SilentlyContinue | Out-Null"
+            for cidr in self.routes
+        )
+        script = f"""
+$ErrorActionPreference = 'Stop'
+$name = '{self.conn}'
+$existing = Get-VpnConnection -Name $name -ErrorAction SilentlyContinue
+if ($existing) {{ Remove-VpnConnection -Name $name -Force -ErrorAction SilentlyContinue }}
+Add-VpnConnection -Name $name -ServerAddress '{host}' -TunnelType L2tp `
+  -L2tpPsk '{psk}' -EncryptionLevel Required -AuthenticationMethod MSChapv2 `
+  -RememberCredential -Force -SplitTunneling:$true
+{route_lines}
+Write-Output "vpn-profile-created"
+"""
+        res = _run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
+                   timeout=120, secrets=(psk, password))
+        if res.ok and "vpn-profile-created" not in res.message:
+            # PowerShell мог вернуть предупреждения вместо нашего маркера.
+            pass
+        return res
+
+    def _configure_nmcli(self, *, host: str, username: str, password: str, psk: str) -> TunnelResult:
+        """Linux: NetworkManager + network-manager-l2tp."""
+        if not shutil.which("nmcli"):
+            return TunnelResult(False, "Не найден nmcli (NetworkManager)",
+                                "sudo apt install network-manager-l2tp-gnome")
+        cmd = [
+            "nmcli", "connection", "add", "type", "vpn",
+            "vpn-type", "org.freedesktop.NetworkManager.l2tp",
+            "con-name", self.conn, "ifname", "--",
+            "vpn.data",
+            f"gateway={host}, user={username}, password-flags=0,"
+            f" ipsec-enabled=yes, ipsec-psk={psk}, ipsec-ikev1-method=3des-sha1-modp1024",
+            "vpn.secrets", f"password={password}, ipsec-psk={psk}",
+        ]
+        return _run(cmd, timeout=90, secrets=(psk, password))
+
+    def up(self) -> TunnelResult:
+        if not is_windows():
+            return _run(["nmcli", "connection", "up", self.conn], timeout=120)
+        if not is_admin():
+            return TunnelResult(False, "Нужны права администратора",
+                                "Подключение RAS требует прав администратора")
+        username, password = self._creds
+        if username and password:
+            res = _run(["rasdial", self.conn, username, password], timeout=120,
+                       secrets=(password,))
+            if res.ok:
+                return res
+            # Часто первая попытка падает из-за «занятого» соединения — повторяем.
+            _run(["rasdial", self.conn, "/disconnect"], timeout=30)
+            return _run(["rasdial", self.conn, username, password], timeout=120,
+                        secrets=(password,))
+        return _run(["rasdial", self.conn], timeout=120)
+
+    def down(self) -> TunnelResult:
+        if not is_windows():
+            return _run(["nmcli", "connection", "down", self.conn], timeout=60)
+        return _run(["rasdial", self.conn, "/disconnect"], timeout=60)
+
+    def stats(self) -> dict:
+        """Статистика RAS-подключения (Windows): байты берём из `rasdial` не получится,
+        поэтому используем Get-VpnConnection/Get-NetAdapterStatistics."""
+        if not is_windows() or dry_run():
+            return {}
+        script = (f"$n = '{self.conn}'; "
+                  "$c = Get-VpnConnection -Name $n -ErrorAction SilentlyContinue; "
+                  "if (-not $c) { '' } else { "
+                  "$a = Get-NetAdapter | Where-Object { $_.InterfaceDescription -like '*VPN*' -or "
+                  "$_.Name -like '*CSL*' } | Select-Object -First 1; "
+                  "if ($a) { $s = Get-NetAdapterStatistics -Name $a.Name; "
+                  "\"$($s.ReceivedBytes)|$($s.SentBytes)\" } }")
+        res = subprocess.run(["powershell", "-NoProfile", "-Command", script],
+                             capture_output=True, text=True, check=False)
+        raw = (res.stdout or "").strip()
+        if "|" not in raw:
+            return {}
+        rx, _, tx = raw.partition("|")
+        try:
+            return {"rx": int(rx), "tx": int(tx)}
+        except ValueError:
+            return {}
+
+
+# --------------------------------------------------------------------------- #
 # Фабрика
 # --------------------------------------------------------------------------- #
 def make_tunnel(protocol: str):
+    """Создать объект туннеля по имени протокола."""
     if protocol == "wireguard":
         return WireGuardTunnel()
     if protocol in {"softether-sstp", "softether-udp", "softether-openvpn"}:
         return SoftEtherTunnel()
     if protocol == "softether-l2tp":
         return L2TPTunnel()
+    if protocol == "l2tp-ipsec":
+        return NativeL2tpTunnel()
     raise ValueError(f"Неизвестный протокол: {protocol}")
 
 

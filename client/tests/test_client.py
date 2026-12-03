@@ -232,3 +232,97 @@ class TestProtocolList:
         keys = {k for k, _ in PROTOCOLS}
         assert keys == {"wireguard", "softether-sstp", "softether-l2tp",
                         "l2tp-ipsec", "softether-openvpn", "softether-udp"}
+
+
+# --------------------------------------------------------------------------- #
+# Windows-клиент: протоколы, маршруты, скрытие секретов
+# --------------------------------------------------------------------------- #
+class TestWindowsTunnels:
+    def test_every_protocol_has_tunnel(self):
+        """Все 6 протоколов должны иметь реализацию (раньше l2tp-ipsec падал)."""
+        from cslvpn_client.settings import PROTOCOLS
+        from cslvpn_client.tunnel import make_tunnel
+
+        for key, _label in PROTOCOLS:
+            assert make_tunnel(key) is not None, key
+
+    def test_unknown_protocol_raises(self):
+        import pytest as _pytest
+
+        from cslvpn_client.tunnel import make_tunnel
+
+        with _pytest.raises(ValueError):
+            make_tunnel("ipx")
+
+    def test_l2tp_profile_parsing(self):
+        """Профиль нативного L2TP от сервера разбирается в поля для RAS."""
+        from cslvpn_client.core import _softether_params
+
+        text = (
+            "# CSL-VPN · L2TP/IPsec · сеть «Офис»\n[L2TP]\nServer=v.csl.by\n"
+            "Username=u123\nPassword=p@ss\nPreSharedKey=PSK-XYZ\nAuthType=MSCHAPv2\n"
+        )
+        p = _softether_params(text)
+        assert p["host"] == "v.csl.by"
+        assert p["username"] == "u123"
+        assert p["password"] == "p@ss"
+        assert p["psk"] == "PSK-XYZ"      # ключ приводится к общему имени
+
+    def test_wireguard_profile_parsing(self):
+        from cslvpn_client.core import _softether_params
+
+        text = "[Interface]\nAddress = 10.255.0.5/32\n\n[Peer]\nEndpoint = v.csl.by:51821\n"
+        # адрес сервера из WG-профиля не вытаскиваем: шлюз берётся из Endpoint-профиля
+        assert _softether_params(text).get("host", "") == ""
+
+    def test_routes_never_default_route(self, core):
+        """Маршруты — только подсеть сети: никакого 0.0.0.0/0 («шлюз не нужен»)."""
+        core.state.network_cidr = "10.255.7.0/24"
+        core.state.extra_routes = "10.255.8.0/24, 0.0.0.0/0"
+        routes = core.routes_for_network()
+        assert "10.255.7.0/24" in routes
+        assert "10.255.8.0/24" in routes
+        assert "0.0.0.0/0" not in routes
+
+    def test_routes_fallback(self, core):
+        core.state.network_cidr = ""
+        core.state.extra_routes = ""
+        assert core.routes_for_network() == ("10.255.0.0/16",)
+
+    def test_preflight_silent_in_dry_run(self, core):
+        core.state.protocol = "wireguard"
+        assert core.preflight() == []
+
+    def test_secrets_redacted_from_command_detail(self):
+        """Пароль/PSK не должны попадать в текст ошибки (он уходит в GUI и логи)."""
+        import os
+
+        from cslvpn_client import tunnel as tn
+
+        prev = os.environ.get("CSLVPN_DRY_RUN")
+        os.environ["CSLVPN_DRY_RUN"] = "1"
+        try:
+            t = tn.make_tunnel("l2tp-ipsec")
+            res = t.configure(host="v.csl.by", username="u1", password="SECRET-PW",
+                              psk="SECRET-PSK")
+            assert "SECRET-PW" not in res.detail and "SECRET-PSK" not in res.detail
+        finally:
+            if prev is None:
+                os.environ.pop("CSLVPN_DRY_RUN", None)
+            else:
+                os.environ["CSLVPN_DRY_RUN"] = prev
+
+    def test_protocol_info_has_real_ports(self, api):
+        """Сервер обязан отдавать порты этой сети (SSTP 4443, WG 518xx), а не константы."""
+        nets = api.networks()
+        if not nets:
+            return
+        res = api.enroll(network_slug=nets[0]["slug"], hostname="ports-test",
+                         device_os="windows", device_arch="x64",
+                         device_id="ports-test-1", protocol="wireguard",
+                         master_password=MASTER_PW)
+        info = res["protocol_info"]
+        assert info["wireguard"]["port"] >= 51820
+        if "softether-sstp" in info:
+            assert info["softether-sstp"]["port"] != 443  # 443 занят NPM
+        assert info["wireguard"]["network_cidr"] == nets[0]["cidr"]

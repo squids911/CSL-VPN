@@ -26,6 +26,8 @@ TLS панели — на внешнем **Nginx Proxy Manager**.
 | Мастер-пароль сети (нормализация регистра/дефисов, смена и генерация в панели) | ✅ |
 | Android: WireGuard (QR/.conf), L2TP/IPsec PSK, OpenVPN, SSTP | ✅ onboarding-страница и API |
 | Клиент: GUI (Tkinter) + CLI, Win/Ubuntu/Rocky, dry-run | ✅ (GUI требует графической сессии) |
+| Windows-клиент: автоустановка WireGuard, `doctor`, права через UAC, нативный L2TP в один клик | ✅ |
+| Маршруты только внутрь сети (split tunnel, без `0.0.0.0/0`) | ✅ клиент + сервер |
 | Удалённое развёртывание с ПК по SSH (PowerShell) | ✅ `scripts/Deploy-CslVpn.ps1`, `Connect-CslServer.ps1` |
 | Развёртывание «одной командой» с ключом и паролем панели | ✅ `scripts/Bootstrap-CslVpn.ps1` |
 | Установка прямо по SSH (git по deploy key/токену, архив, `--update`) | ✅ `scripts/bootstrap-ssh.sh`, `scripts/install-server.sh` |
@@ -34,7 +36,7 @@ TLS панели — на внешнем **Nginx Proxy Manager**.
 | Пакеты: MSI/Inno Setup, .deb, .rpm, systemd, polkit | ✅ сборочные скрипты |
 | Режим сети: только связанность устройств внутри подсети, без NAT и транзита | ✅ (по умолчанию) |
 | TLS: внешний Nginx Proxy Manager (Let's Encrypt), панель на `:8080` | ✅ |
-| Тесты | ✅ 97 серверных + 25 клиентских |
+| Тесты | ✅ 110 серверных + 34 клиентских |
 | Документация | `docs/` — архитектура, адресация, API, установка, безопасность, roadmap |
 
 ## Быстрый старт (стенд, 2 минуты)

@@ -253,18 +253,38 @@ def enroll(req: EnrollRequest, db: Session = Depends(get_db)) -> dict:
         "agent_token": agent_token,
         "configs": bundle["configs"],
         "active_protocol": bundle["active"],
-        "protocol_info": {
-            name: {
-                "label": PROTOCOL_LABELS.get(name, name),
-                "transport": ALL_PROTOCOLS.get(name, {}).get("transport", ""),
-                "port": ALL_PROTOCOLS.get(name, {}).get("port"),
-            }
-            for name in bundle["configs"]
-        },
+        "protocol_info": _protocol_info(db, net, bundle["configs"]),
     }
     if req.platform == "android":
         response["android"] = android_provisioning(db, member)
     return response
+
+
+def _protocol_info(db: Session, net, configs: dict) -> dict:
+    """Реальные порты протоколов этой сети (а не значения «по умолчанию»).
+
+    Важно для клиента: SSTP по умолчанию слушает 4443 (443 занят Nginx Proxy
+    Manager), WireGuard — свой порт на сеть. Если отдавать константы из
+    ALL_PROTOCOLS, клиент подключится не туда.
+    """
+    from .models import Listener
+
+    ports = {
+        lst.protocol: lst.port
+        for lst in db.scalars(select(Listener).where(Listener.network_id == net.id))
+    }
+    info: dict[str, dict] = {}
+    for name in configs:
+        meta = ALL_PROTOCOLS.get(name, {})
+        info[name] = {
+            "label": PROTOCOL_LABELS.get(name, name),
+            "transport": meta.get("transport", ""),
+            "port": ports.get(name) or meta.get("port"),
+            # подсеть сети нужна клиенту для маршрутов (только связанность,
+            # интернет через VPN не идёт — 0.0.0.0/0 не добавляется)
+            "network_cidr": net.cidr,
+        }
+    return info
 
 
 def _agent_token(member: Member) -> str:

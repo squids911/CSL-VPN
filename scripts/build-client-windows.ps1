@@ -36,6 +36,7 @@ try {
     & cmd.exe /c chcp 65001 > $null
 } catch { }
 $root = Split-Path -Parent $PSScriptRoot
+$depsFile = Join-Path $root "packaging\windows\deps.json"
 $pkg  = Join-Path $root "packaging\windows"
 $dist = Join-Path $pkg "dist"
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
@@ -47,16 +48,23 @@ if (-not $SkipDeps) {
     Write-Host "[cslvpn] Установка PyInstaller"
     python -m pip install --upgrade pip pyinstaller | Out-Null
 
-    $wgMsi = Join-Path $pkg "redist\wireguard-amd64.msi"
-    if (-not (Test-Path $wgMsi)) {
-        Write-Host "[cslvpn] Загрузка WireGuard for Windows"
-        New-Item -ItemType Directory -Force -Path (Split-Path $wgMsi) | Out-Null
-        Invoke-WebRequest -Uri "https://download.wireguard.com/windows-client/wireguard-amd64-0.5.3.msi" -OutFile $wgMsi
-    }
-    $seZip = Join-Path $pkg "redist\softether-client.zip"
-    if (-not (Test-Path $seZip)) {
-        Write-Host "[cslvpn] Загрузка SoftEther VPN Client"
-        Invoke-WebRequest -Uri "https://www.softether-download.com/files/softether/v4.42-9798-rtm-2023.06.30-tree/Windows/SoftEther_VPN_Client/softether-vpnclient-v4.42-9798-rtm-2023.06.30-windows-x64_x86.zip" -OutFile $seZip
+    # Версии и ссылки — в packaging\windows\deps.json (один источник правды)
+    if (-not (Test-Path $depsFile)) { throw "Нет $depsFile" }
+    $deps = Get-Content $depsFile -Raw | ConvertFrom-Json
+    $redist = Join-Path $pkg "redist"
+    New-Item -ItemType Directory -Force -Path $redist | Out-Null
+    foreach ($dep in $deps.dependencies.PSObject.Properties) {
+        $name = $dep.Name
+        $info = $dep.Value
+        $target = Join-Path $redist $info.file
+        if (Test-Path $target) { continue }
+        Write-Host "[cslvpn] Загрузка $name ($($info.file))"
+        try {
+            Invoke-WebRequest -Uri $info.url -OutFile $target -UseBasicParsing
+        } catch {
+            Write-Host "[cslvpn] Не удалось скачать $name — клиент соберётся без него" -ForegroundColor Yellow
+            Write-Host "         $($info.note)"
+        }
     }
 }
 
@@ -89,4 +97,7 @@ if (Test-Path $iscc) {
 }
 
 Write-Host "[cslvpn] Готово: $dist" -ForegroundColor Green
+Write-Host "  Протоколы без зависимостей: L2TP/IPsec (нативный) — штатный стек Windows"
+Write-Host "  WireGuard: нужен wireguard-amd64.msi (кнопка «Установить» в клиенте или redist)"
+Write-Host "  SSTP/OpenVPN/SE-UDP: нужен SoftEther VPN Client (redist\softether-client.zip)"
 Get-ChildItem $dist | Format-Table Name, Length

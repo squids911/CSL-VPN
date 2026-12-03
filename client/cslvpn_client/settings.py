@@ -112,6 +112,8 @@ class ClientState:
     network_name: str = ""
     vpn_ip: str = ""
     protocol: str = "wireguard"
+    network_cidr: str = ""          # подсеть сети: единственный маршрут по умолчанию
+    extra_routes: str = ""          # доп. маршруты через VPN (через запятую), без 0.0.0.0/0
     configs: dict = field(default_factory=dict)
     email: str = ""
     protocol_info: dict = field(default_factory=dict)

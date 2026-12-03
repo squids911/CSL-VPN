@@ -20,10 +20,18 @@ server.env
 # Сборки клиента
 packaging/**/dist/
 packaging/**/build/
+client/build/
+client/dist/
+client/*.spec
 *.msi
 *.exe
 *.deb
 *.rpm
+
+# Внешние зависимости Windows-клиента (скачиваются при сборке, см.
+# packaging/windows/deps.json) — в git не кладём: это чужие бинарники.
+packaging/windows/redist/
+*.msi.part
 
 # IDE / ОС
 .idea/

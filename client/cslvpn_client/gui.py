@@ -14,14 +14,18 @@ Tkinter выбран намеренно: он входит в стандартн
 """
 from __future__ import annotations
 
+import os
 import queue
+import subprocess
 import threading
 import tkinter as tk
+from pathlib import Path
 from tkinter import messagebox, ttk
 
-from .core import ClientCore, Status
-from .settings import APP_NAME, PROTOCOLS, ClientState, data_dir
-from .tunnel import dry_run, platform_banner
+from .core import ClientCore, Status, _softether_params
+from .settings import APP_NAME, PROTOCOLS, ClientState, data_dir, is_windows
+from .tunnel import (WIREGUARD_WINDOWS_URL, dry_run, is_admin, platform_banner,
+                     wireguard_exe)
 
 BG = "#0f151c"
 BG2 = "#151d26"
@@ -142,6 +146,11 @@ class CslVpnApp(tk.Tk):
         ttk.Entry(card, textvariable=self.email_var, width=44).grid(row=12, column=0, sticky="ew", pady=(2, 0))
         card.columnconfigure(0, weight=1)
 
+        # Что нужно доустановить: WireGuard for Windows и права администратора.
+        self.env_notice = ttk.Frame(self.setup)
+        self.env_notice.pack(fill="x", pady=(14, 0))
+        self._refresh_env_notice()
+
         actions = ttk.Frame(self.setup)
         actions.pack(fill="x", pady=(20, 0))
         self.enroll_btn = ttk.Button(actions, text="Зарегистрировать и подключиться",
@@ -153,6 +162,85 @@ class CslVpnApp(tk.Tk):
         self.setup_status.pack(anchor="w", pady=(14, 0))
         ttk.Label(self.setup, text=platform_banner() + f" · профили: {data_dir()}",
                   style="Muted.TLabel").pack(anchor="w", side="bottom")
+
+    def _refresh_env_notice(self) -> None:
+        """Показать, чего не хватает для подключения (права, WireGuard)."""
+        if not hasattr(self, "env_notice"):
+            return
+        for child in self.env_notice.winfo_children():
+            child.destroy()
+        if dry_run():
+            ttk.Label(self.env_notice, text="Режим проверки (CSLVPN_DRY_RUN=1): туннель не поднимается.",
+                      style="Muted.TLabel").pack(anchor="w")
+            return
+        if not is_admin():
+            row = ttk.Frame(self.env_notice)
+            row.pack(fill="x")
+            ttk.Label(row, text="⚠  Нужны права администратора — иначе туннель не создастся.",
+                      foreground="#e8b339").pack(side="left")
+            ttk.Button(row, text="Перезапустить от администратора",
+                       command=self._relaunch_as_admin).pack(side="left", padx=(8, 0))
+        if is_windows() and not wireguard_exe():
+            row = ttk.Frame(self.env_notice)
+            row.pack(fill="x", pady=(4, 0))
+            ttk.Label(row, text="⚠  WireGuard for Windows не найден (нужен для протокола WireGuard).",
+                      foreground="#e8b339").pack(side="left")
+            ttk.Button(row, text="Установить", command=self._download_wireguard).pack(
+                side="left", padx=(8, 0))
+            ttk.Button(row, text="Открыть сайт",
+                       command=lambda: self._open_url(WIREGUARD_WINDOWS_URL)).pack(
+                side="left", padx=(6, 0))
+
+    def _open_url(self, url: str) -> None:
+        import webbrowser
+
+        webbrowser.open(url)
+
+    def _relaunch_as_admin(self) -> None:
+        """Перезапуск клиента с правами администратора (UAC)."""
+        if not is_windows():
+            messagebox.showinfo(APP_NAME, "Запустите клиент через sudo.")
+            return
+        import subprocess
+        import sys
+
+        exe = sys.executable
+        params = " ".join(sys.argv[1:]) if getattr(sys, "frozen", False) else ""
+        target = exe if getattr(sys, "frozen", False) else f'"{exe}"'
+        if not getattr(sys, "frozen", False):
+            target = f'"{exe}" -m cslvpn_client'
+        try:
+            subprocess.Popen(["powershell", "-NoProfile", "-Command",
+                              f"Start-Process -Verb RunAs -FilePath {target}"
+                              + (f" -ArgumentList '{params}'" if params else "")])
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showerror(APP_NAME, f"Не удалось перезапустить: {exc}")
+            return
+        self.destroy()
+
+    def _download_wireguard(self) -> None:
+        """Скачать и установить WireGuard for Windows (MSI) с прогрессом."""
+        if not is_windows():
+            messagebox.showinfo(APP_NAME, "Откройте https://www.wireguard.com/install/")
+            return
+        url = "https://download.wireguard.com/windows-client/wireguard-amd64-0.5.3.msi"
+        target = Path(os.getenv("TEMP", ".")) / "wireguard-amd64.msi"
+
+        def worker():
+            try:
+                import urllib.request
+
+                urllib.request.urlretrieve(url, target)
+                subprocess.run(["msiexec", "/i", str(target), "/qn", "/norestart"],
+                               check=True, timeout=600)
+                self._queue.put(("info", "WireGuard установлен. Нажмите «Подключиться»."))
+            except Exception as exc:  # noqa: BLE001
+                self._queue.put(("error", f"Не удалось установить WireGuard: {exc}"))
+            finally:
+                self._queue.put(("refresh_env", None))
+
+        threading.Thread(target=worker, daemon=True).start()
+        self._set_setup_status("Скачиваю WireGuard (около 10 МБ) и устанавливаю…")
 
     def _reload_networks(self) -> None:
         self.core.set_server(self.server_var.get())
@@ -299,6 +387,9 @@ class CslVpnApp(tk.Tk):
         ttk.Button(head, text="Сменить сеть", command=self._switch_network).pack(side="right")
         ttk.Button(head, text="Настройки", command=self._show_settings).pack(side="right", padx=(0, 8))
         ttk.Button(head, text="Android (QR)", command=self._show_android).pack(side="right", padx=(0, 8))
+        if is_windows():
+            ttk.Button(head, text="L2TP для Windows", command=self._show_native_l2tp).pack(
+                side="right", padx=(0, 8))
 
         card = self._card(root)
         card.pack(fill="x", pady=(16, 12))
@@ -370,6 +461,13 @@ class CslVpnApp(tk.Tk):
             self.connect_btn.configure(text="Подключиться")
             self.status_label.configure(text="Не подключено", foreground=FG)
             return
+        problems = self.core.preflight()
+        if problems:
+            if messagebox.askyesno(APP_NAME, "Перед подключением:\n\n" + "\n".join(problems)
+                                   + "\n\nПродолжить всё равно?" ):
+                pass
+            else:
+                return
         self.connect_btn.configure(state="disabled")
         self.progress.start(12)
         self.status_label.configure(text="Подключение…", foreground=ACCENT)
@@ -458,6 +556,64 @@ class CslVpnApp(tk.Tk):
         ttk.Button(btn, text="Закрыть", command=win.destroy).pack(side="right")
         fill()
 
+    def _show_native_l2tp(self) -> None:
+        """Параметры нативного L2TP/IPsec: «подключиться без установки клиента».
+
+        Показывает поля (сервер/логин/пароль/PSK) и копирует их одной кнопкой,
+        плюс кнопку «Подключить системным VPN Windows».
+        """
+        win = tk.Toplevel(self)
+        win.title("L2TP/IPsec для Windows")
+        win.configure(bg=BG)
+        win.geometry("620x460")
+        frame = ttk.Frame(win, padding=18)
+        frame.pack(fill="both", expand=True)
+        ttk.Label(frame, text="Нативный L2TP/IPsec (без установки клиента)", style="H2.TLabel").pack(anchor="w")
+        ttk.Label(frame, text="Windows 10/11/Server: Параметры → Сеть → VPN → Добавить → "
+                              "L2TP/IPsec с предварительным ключом (PSK). Или нажмите «Подключить» — клиент создаст "
+                              "подключение сам (нужны права администратора).",
+                  style="Muted.TLabel", wraplength=560).pack(anchor="w", pady=(4, 10))
+
+        params = _softether_params(
+            (self.core.state.configs.get("l2tp-ipsec") or {}).get("config", "")
+        )
+        rows = [
+            ("Сервер", params.get("host", "")),
+            ("Пользователь", params.get("username", "")),
+            ("Пароль", params.get("password", "")),
+            ("IPsec PSK", params.get("presharedkey") or params.get("psk", "")),
+            ("Подсеть сети", self.core.state.network_cidr or "10.255.0.0/16"),
+        ]
+        text = tk.Text(frame, bg="#0b1016", fg=FG, relief="flat", font=("Consolas", 10),
+                       height=8, wrap="word", insertbackground=FG)
+        text.pack(fill="both", expand=True)
+        text.insert("1.0", "\n".join(f"{k}: {v or '—'}" for k, v in rows))
+
+        def copy_all() -> None:
+            self.clipboard_clear()
+            self.clipboard_append("\n".join(f"{k}: {v}" for k, v in rows if v))
+            messagebox.showinfo(APP_NAME, "Параметры скопированы в буфер обмена.")
+
+        def connect_native() -> None:
+            try:
+                cfg = self.core.state.configs.get("l2tp-ipsec")
+                if not cfg:
+                    self.core.refresh_config("l2tp-ipsec")
+                self.core.state.protocol = "l2tp-ipsec"
+                self.core.state.save()
+            except Exception as exc:  # noqa: BLE001
+                messagebox.showerror(APP_NAME, str(exc))
+                return
+            st = self.core.connect()
+            messagebox.showinfo(APP_NAME, st.text + (("\n" + st.detail) if st.detail else ""))
+
+        btn = ttk.Frame(frame)
+        btn.pack(fill="x", pady=(10, 0))
+        ttk.Button(btn, text="Скопировать", command=copy_all).pack(side="left")
+        ttk.Button(btn, text="Подключить системным VPN", style="Accent.TButton",
+                   command=connect_native).pack(side="left", padx=(8, 0))
+        ttk.Button(btn, text="Закрыть", command=win.destroy).pack(side="right")
+
     def _switch_network(self) -> None:
         self.core.disconnect()
         self.connected = False
@@ -492,6 +648,11 @@ class CslVpnApp(tk.Tk):
                 elif kind == "enable_enroll":
                     if hasattr(self, "enroll_btn"):
                         self.enroll_btn.configure(state="normal", text="Зарегистрировать и подключиться")
+                elif kind == "info":
+                    messagebox.showinfo(APP_NAME, payload)
+                    self._set_setup_status(str(payload))
+                elif kind == "refresh_env":
+                    self._refresh_env_notice()
                 elif kind == "connect_done":
                     if hasattr(self, "progress"):
                         self.progress.stop()
@@ -507,6 +668,11 @@ class CslVpnApp(tk.Tk):
             return
         color = {"connected": GREEN, "error": RED, "connecting": ACCENT}.get(st.state, FG)
         self.status_label.configure(text=st.text, foreground=color)
+        if st.detail and hasattr(self, "info_text"):
+            self.info_text.configure(state="normal")
+            self.info_text.insert("end", "\n" + st.detail)
+            self.info_text.see("end")
+            self.info_text.configure(state="disabled")
         if st.state == "connected":
             self.connected = True
             self.connect_btn.configure(text="Отключиться", state="normal")
