@@ -21,11 +21,16 @@
 #          -H 37.17.55.196 -p 55777 -u root -k ~/.ssh/cslvpn --domain v.csl.by \
 #          --branch arena/4ce070d3-csl-vpn
 #
-#   B) НА САМОМ сервере — файлы уже там, только разложить в каталог выгрузки
-#      (для этого нужен флаг --local; сервер не подключается сам к себе):
-#      curl -fsSL -o /tmp/upload.sh \
-#        https://raw.githubusercontent.com/squids911/CSL-VPN/<ветка>/scripts/upload-client-artifacts.sh
-#      bash /tmp/upload.sh --local --from-dir /root/artifacts --domain v.csl.by
+#   B) НА САМОМ VPN-УЗЛЕ (srv-vpn) — скрипт скачает артефакты из GitHub API и
+#      разложит их в каталог выгрузки. Без -H режим локальный (--local) сам:
+#        bash /tmp/upload-client-artifacts.sh --branch arena/4ce070d3-csl-vpn \
+#             --token-file ~/.cslvpn-gh-token --domain v.csl.by
+#
+#      посмотреть, что есть:  ... --list --run <id>
+#      если GitHub-хранилище артефактов недоступно (302 на blob → обрыв),
+#      скачайте zip в браузере и разложите с узла:
+#        bash /tmp/upload-client-artifacts.sh --from-file /root/cslvpn-windows-client.zip
+#        bash /tmp/upload-client-artifacts.sh --from-dir /root/artifacts
 #
 # Пароль SSH не поддерживается намеренно: используйте ключ (ssh-copy-id).
 # Токен GitHub нужен только для приватного репозитория; он не передаётся на сервер.
@@ -33,6 +38,7 @@ set -Eeuo pipefail
 
 HOST=""; PORT=22; USER_NAME="root"; KEY=""; DOMAIN="v.csl.by"
 BRANCH=""; REPO="squids911/CSL-VPN"; FROM_DIR=""; VERSION=""; DRY=0; LOCAL=0
+RUN_ID_ARG=""; TOKEN_FILE=""; AUTO_LOCAL=0; LIST=0; FROM_FILE=""
 DEST=""   # узнаём на сервере (может быть /var/lib/cslvpn/downloads или иной)
 
 usage() {
@@ -52,20 +58,38 @@ while [[ $# -gt 0 ]]; do
         --from-dir) FROM_DIR="$2"; shift 2 ;;
         --version) VERSION="$2"; shift 2 ;;
         --local) LOCAL=1; shift ;;
+        --run) RUN_ID_ARG="$2"; shift 2 ;;
+        --list) LIST=1; shift ;;
+        --from-file) FROM_FILE="$2"; shift 2 ;;
+        --token-file) TOKEN_FILE="$2"; shift 2 ;;
         --dry-run) DRY=1; shift ;;
         -h|--help) usage 0 ;;
         *) echo "Неизвестный параметр: $1" >&2; usage 1 ;;
     esac
 done
 
+# без -H работаем локально: чаще всего скрипт запускают уже НА сервере
+if [[ $LOCAL -eq 0 && -z "$HOST" ]]; then
+    LOCAL=1; AUTO_LOCAL=1
+fi
 if [[ $LOCAL -eq 0 ]]; then
-    [[ -n "$HOST" ]] || { echo "нужен -H <сервер> (или --local, если запускаете на самом сервере)"; usage 1; }
     [[ "$HOST" =~ ^[A-Za-z0-9_.:-]+$ ]] || { echo "подозрительный адрес сервера: $HOST" >&2; exit 1; }
     [[ "$PORT" =~ ^[0-9]+$ ]] || { echo "порт должен быть числом" >&2; exit 1; }
     [[ "$USER_NAME" =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo "подозрительный пользователь: $USER_NAME" >&2; exit 1; }
 fi
 
 TARGET="${USER_NAME}@${HOST}"
+
+blob_hint() {
+    log "ВАЖНО: файл артефакта качается с productionresultssa*.blob.core.windows.net,"
+    log "       и этот адрес из вашей сети недоступен (302 → обрыв). Варианты:"
+    log "       1) скачать $1 на машине с доступом к GitHub (браузер → Actions →"
+    log "          запуск $RUN_ID → Artifacts), скопировать на узел и выполнить:"
+    log "            $0 --from-dir <каталог>"
+    log "       2) скачать zip на другой машине, перенести на узел и указать:"
+    log "            $0 --from-file <архив.zip>"
+    exit 3
+}
 
 log() { printf '[upload] %s\n' "$*"; }
 die() { printf '[upload] ОШИБКА: %s\n' "$*" >&2; exit 1; }
@@ -87,34 +111,111 @@ run_remote() {
 WORK="$(mktemp -d -t cslvpn-artifacts-XXXXXX)"
 trap 'rm -rf "$WORK"' EXIT
 
-if [[ -n "$FROM_DIR" ]]; then
+if [[ -n "$FROM_FILE" ]]; then
+    [[ -f "$FROM_FILE" ]] || die "нет файла $FROM_FILE"
+    log "артефакт из архива: $FROM_FILE"
+    command -v unzip >/dev/null || die "нужен unzip (apt install unzip)"
+    unzip -q -o "$FROM_FILE" -d "$WORK" || die "архив $FROM_FILE повреждён"
+elif [[ -n "$FROM_DIR" ]]; then
     [[ -d "$FROM_DIR" ]] || die "нет каталога $FROM_DIR"
     log "артефакты из каталога: $FROM_DIR"
     find "$FROM_DIR" -maxdepth 2 -type f \( -name '*.msi' -o -name '*.exe' -o \
         -name '*.deb' -o -name '*.rpm' \) -exec cp -v {} "$WORK/" \;
 else
-    command -v gh >/dev/null || die "нужен gh CLI (или используйте --from-dir)"
-    [[ -n "$BRANCH" ]] || die "нужна ветка: --branch <ветка>"
-    log "последний успешный запуск CI: $REPO @ $BRANCH"
-    RUN_ID="$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?branch=${BRANCH//\//%2F}&status=success&per_page=1" \
-        --jq '.workflow_runs[0].id // empty')"
-    [[ -n "$RUN_ID" ]] || die "не нашёл успешных запусков CI для ветки $BRANCH"
-    SHA="$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq '.head_sha[0:7]')"
-    log "запуск $RUN_ID (коммит $SHA)"
+    [[ -n "$BRANCH" ]] || die "нужна ветка: --branch <ветка> (или --from-dir <каталог>)"
+    command -v curl >/dev/null || die "нужен curl"
+    command -v unzip >/dev/null || die "нужен unzip (apt install unzip)"
 
+    # Токен: GH_TOKEN / GITHUB_TOKEN, либо файл --token-file (на сервере удобнее:
+    # не остаётся в истории команд). Репозиторий приватный — без токена никак.
+    token="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
+    if [[ -z "$token" && -n "$TOKEN_FILE" ]]; then
+        [[ -r "$TOKEN_FILE" ]] || die "нет доступа к $TOKEN_FILE"
+        token="$(tr -d '\r\n' < "$TOKEN_FILE")"
+    fi
+    [[ -n "$token" ]] || die "нужен токен GitHub: export GH_TOKEN=... или --token-file ~/.cslvpn-gh-token"
+    AUTH=(-H "Authorization: Bearer $token"
+          -H "Accept: application/vnd.github+json"
+          -H "X-GitHub-Api-Version: 2022-11-28")
+    api() { curl -fsS -m 60 "${AUTH[@]}" "$1"; }
+    # небольшая замена jq: значение по пути ("a.b.0.c") из stdin
+    json_get() {
+        python3 -c '
+import json, sys
+path = [p for p in sys.argv[1].split(".") if p]
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+for key in path:
+    try:
+        data = data[int(key)] if isinstance(data, list) else data[key]
+    except Exception:
+        sys.exit(0)
+print("" if data is None else data)
+' "$1"
+    }
+
+    if [[ $LIST -eq 1 ]]; then
+        echo "Последние успешные запуски CI ($REPO @ $BRANCH):"
+        api "https://api.github.com/repos/$REPO/actions/workflows/ci.yml/runs?branch=${BRANCH//\//%2F}&status=success&per_page=5" \
+          | python3 -c "
+import json, sys
+for r in json.load(sys.stdin).get('workflow_runs', []):
+    print('  run {}  коммит {}  {}'.format(r['id'], r['head_sha'][:7], r['created_at']))
+"
+        if [[ -n "$RUN_ID_ARG" ]]; then
+            echo "Артефакты запуска $RUN_ID_ARG:"
+            api "https://api.github.com/repos/$REPO/actions/runs/$RUN_ID_ARG/artifacts" \
+              | python3 -c "
+import json, sys
+for a in json.load(sys.stdin).get('artifacts', []):
+    print('  {:<24} id={}  {:.1f} МБ  expired={}'.format(
+        a['name'], a['id'], a['size_in_bytes'] / 1048576, a['expired']))
+"
+        fi
+        exit 0
+    fi
+
+    if [[ -n "$RUN_ID_ARG" ]]; then
+        RUN_ID="$RUN_ID_ARG"
+        log "запуск CI задан вручную: $RUN_ID"
+    else
+        log "последний успешный запуск CI: $REPO @ $BRANCH"
+        RUN_ID="$(api "https://api.github.com/repos/$REPO/actions/workflows/ci.yml/runs?branch=${BRANCH//\//%2F}&status=success&per_page=1" \
+            | json_get 'workflow_runs.0.id')"
+        [[ -n "$RUN_ID" ]] || die "не нашёл успешных запусков CI для ветки $BRANCH (или токен без прав)"
+    fi
+    SHA="$(api "https://api.github.com/repos/$REPO/actions/runs/$RUN_ID" | json_get 'head_sha' | cut -c1-7)"
+    log "запуск $RUN_ID (коммит ${SHA:-?})"
+
+    artifacts_json="$(api "https://api.github.com/repos/$REPO/actions/runs/$RUN_ID/artifacts")"
     for artifact in cslvpn-windows-client cslvpn-linux-packages; do
-        url="$(gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts" \
-            --jq ".artifacts[] | select(.name==\"$artifact\") | .archive_download_url" || true)"
-        if [[ -z "$url" ]]; then
+        aid="$(printf '%s' "$artifacts_json" | python3 -c '
+import json, sys
+name = sys.argv[1]
+for a in json.load(sys.stdin).get("artifacts", []):
+    if a.get("name") == name and not a.get("expired"):
+        print(a["id"]); break
+' "$artifact")"
+        if [[ -z "$aid" ]]; then
             log "артефакта $artifact в запуске нет — пропускаю"
             continue
         fi
         log "скачиваю $artifact"
-        gh api "$url" > "$WORK/$artifact.zip" || die "не удалось скачать $artifact"
-        unzip -q -o "$WORK/$artifact.zip" -d "$WORK" || die "архив $artifact повреждён"
+        # archive_download_url отдаёт 302 на блоб-хранилище — curl проходит по редиректу
+        if ! api "https://api.github.com/repos/$REPO/actions/artifacts/$aid/zip" > "$WORK/$artifact.zip"; then
+            blob_hint "$artifact"
+            die "артефакт $artifact не скачался"
+        fi
+        if ! unzip -q -o "$WORK/$artifact.zip" -d "$WORK" 2>/dev/null; then
+            blob_hint "$artifact"
+            die "артефакт $artifact: скачался не zip (302 на blob.core.windows.net недоступен)"
+        fi
         rm -f "$WORK/$artifact.zip"
     done
 fi
+
 
 # --------------------------------------------------------------------------- #
 # 2. Проверка состава

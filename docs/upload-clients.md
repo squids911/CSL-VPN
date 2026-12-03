@@ -55,24 +55,50 @@ bash scripts/upload-client-artifacts.sh `
 bash scripts/upload-client-artifacts.sh -H 37.17.55.196 -p 55777 -u root -k ~/.ssh/cslvpn --from-dir C:\Temp\artifacts
 ```
 
-## 2б. Если вы уже на сервере (без репозитория)
+## 2б. Запуск на самом VPN-узле (srv-vpn)
 
-На самом VPN-узле репозитория может не быть — тогда скрипт скачивается напрямую
-и работает в режиме `--local` (не подключается сам к себе):
+Репозитория на узле может не быть — это нормально: скрипту нужен только он сам.
+Перенесите его с ПК (репозиторий приватный, `raw.githubusercontent.com` без токена
+не отдаст файл):
 
-```bash
-curl -fsSL -o /tmp/upload.sh \
-  https://raw.githubusercontent.com/squids911/CSL-VPN/arena/4ce070d3-csl-vpn/scripts/upload-client-artifacts.sh
-
-# артефакты уже на узле (scp/панель/что угодно) — разложить их в каталог выгрузки:
-bash /tmp/upload.sh --local --from-dir /root/artifacts --domain v.csl.by
+```powershell
+scp -P 22 scripts/upload-client-artifacts.sh root@<IP srv-vpn>:/tmp/upload.sh
 ```
 
-> Репозиторий **приватный**, поэтому `raw.githubusercontent.com` для анонимного
-> запроса вернёт 404. Варианты:
-> * запускать с ПК (режим А) — так и задумано;
-> * на сервере: `gh release download` / `curl -H "Authorization: Bearer $GH_TOKEN"` по API;
-> * или просто перенести файл скрипта вместе с артефактами (`scp`), репозиторий не нужен.
+Дальше на **srv-vpn** (без `-H` скрипт сам работает в локальном режиме):
+
+```bash
+# 1. токен GitHub (репозиторий приватный) — один раз, в файл с правами 600
+install -m 600 /dev/null ~/.cslvpn-gh-token
+read -rsp "GitHub token: " t && printf '%s' "$t" > ~/.cslvpn-gh-token; echo; unset t
+
+# 2. посмотреть, что есть (необязательно)
+GH_TOKEN=$(cat ~/.cslvpn-gh-token) bash /tmp/upload.sh \
+  --list --branch arena/4ce070d3-csl-vpn --run 47124959717
+
+# 3. скачать последний зелёный CI и разложить в каталог выгрузки
+GH_TOKEN=$(cat ~/.cslvpn-gh-token) bash /tmp/upload.sh \
+  --branch arena/4ce070d3-csl-vpn --domain v.csl.by
+```
+
+Скрипт сам определит каталог выгрузки по юниту `cslvpn-server.service`
+(`/var/lib/cslvpn/downloads`), выставит `root:cslvpn 0644` и проверит раздачу
+через `curl http://127.0.0.1:8080/download/<файл>`.
+
+**Если артефакт не скачивается.** Файлы артефактов GitHub отдаёт не с `api.github.com`,
+а с `productionresultssa*.blob.core.windows.net` (302). Если из вашей сети этот адрес
+закрыт, скрипт скажет об этом и выйдет с кодом 3. Тогда:
+
+```bash
+# на машине с доступом к GitHub: Actions → запуск → Artifacts → скачать zip
+scp -P 22 CSL-VPN-Artifacts.zip root@<IP srv-vpn>:/root/
+
+# на srv-vpn — разложить из архива (или из распакованного каталога):
+bash /tmp/upload.sh --from-file /root/CSL-VPN-Artifacts.zip
+bash /tmp/upload.sh --from-dir /root/artifacts
+```
+
+**Нужен `unzip`** (на минимальных серверах его нет): `apt install -y unzip`.
 
 ## 2в. Сборки: Windows собирается в Actions, Linux — локально
 
