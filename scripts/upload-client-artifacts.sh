@@ -130,6 +130,7 @@ else
     # не остаётся в истории команд). Репозиторий приватный — без токена никак.
     token="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
     if [[ -z "$token" && -n "$TOKEN_FILE" ]]; then
+        TOKEN_FILE="${TOKEN_FILE/#\~/$HOME}"   # ~ из PowerShell-кавычек не раскрывается
         [[ -r "$TOKEN_FILE" ]] || die "нет доступа к $TOKEN_FILE"
         token="$(tr -d '\r\n' < "$TOKEN_FILE")"
     fi

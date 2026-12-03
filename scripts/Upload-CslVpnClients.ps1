@@ -1,0 +1,155 @@
+﻿<#
+.SYNOPSIS
+    Выгрузка установщиков CSL-VPN на VPN-узел (srv-vpn) одной командой.
+
+.DESCRIPTION
+    Зачем: установщики собирает GitHub Actions, а раздаёт их сам VPN-узел
+    (/var/lib/cslvpn/downloads -> https://<домен>/install).
+    Скрипт:
+      1. копирует scripts/upload-client-artifacts.sh на узел как /tmp/upload.sh;
+      2. если задан -ArtifactsZip или -ArtifactsDir — копирует и их;
+      3. запускает upload.sh на узле в локальном режиме: раскладывает файлы в
+         каталог выгрузки, ставит права и проверяет раздачу через curl.
+
+    Токен GitHub (если качать артефакты прямо на узле) не передаётся этим скриптом:
+    он должен лежать на узле в файле, см. docs/upload-clients.md.
+
+.EXAMPLE
+    # файлы уже скачаны в браузере (Actions -> Artifacts)
+    .\scripts\Upload-CslVpnClients.ps1 -Server 10.254.100.252 `
+        -ArtifactsZip "$env:USERPROFILE\Downloads\cslvpn-windows-client.zip"
+
+.EXAMPLE
+    # узел сам скачает последний зелёный CI (токен уже в ~/.cslvpn-gh-token)
+    .\scripts\Upload-CslVpnClients.ps1 -Server 10.254.100.252 `
+        -Branch arena/4ce070d3-csl-vpn -UseServerToken
+
+.EXAMPLE
+    # только проверить, что получится (ничего не меняет на узле)
+    .\scripts\Upload-CslVpnClients.ps1 -Server 10.254.100.252 -DryRun
+#>
+param(
+    [Parameter(Mandatory = $true)][string]$Server,
+    [int]$Port = 22,
+    [string]$User = "root",
+    [string]$Key = "",
+    [string]$Domain = "v.csl.by",
+    [string]$ArtifactsZip = "",
+    [string]$ArtifactsDir = "",
+    [string]$Branch = "",
+    [switch]$UseServerToken,
+    [switch]$DryRun
+)
+
+$ErrorActionPreference = "Stop"
+
+# --- консоль в UTF-8 (Windows PowerShell 5.1 иначе показывает кириллицу как мусор)
+try {
+    [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+    $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+    & cmd.exe /c chcp 65001 > $null
+} catch { }
+
+# ssh/scp пишут прогресс и предупреждения в stderr: при $ErrorActionPreference = "Stop"
+# PowerShell 5.1 превращает их в фатальную NativeCommandError. Поэтому все внешние
+# команды идут через Invoke-Native, а решение принимаем по коду возврата.
+function Invoke-Native([string[]]$argv) {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $exe = $argv[0]
+        $rest = @()
+        if ($argv.Length -gt 1) { $rest = $argv[1..($argv.Length - 1)] }
+        & $exe @rest 2>&1 | ForEach-Object { Write-Host "  $_" }
+    } catch {
+        Write-Host "  $_" -ForegroundColor DarkYellow
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+    return $LASTEXITCODE
+}
+
+function Write-Step($m) { Write-Host "[cslvpn] $m" -ForegroundColor Cyan }
+function Write-Warn($m) { Write-Host "[cslvpn] $m" -ForegroundColor Yellow }
+function Fail($m) { Write-Host "[cslvpn] ОШИБКА: $m" -ForegroundColor Red; exit 1 }
+
+# --- проверки -----------------------------------------------------------------
+if ($Server -notmatch '^[A-Za-z0-9_.:-]+$') { Fail "недопустимый адрес сервера: $Server" }
+if ($User -notmatch '^[a-z_][a-z0-9_-]*$') { Fail "недопустимый пользователь: $User" }
+
+$root = Split-Path -Parent $PSScriptRoot
+$uploadLocal = Join-Path $PSScriptRoot "upload-client-artifacts.sh"
+if (-not (Test-Path $uploadLocal)) { Fail "нет файла scripts/upload-client-artifacts.sh (запустите из репозитория)" }
+
+foreach ($cmd in @("ssh", "scp")) {
+    if (-not (Get-Command $cmd -ErrorAction SilentlyContinue)) {
+        Fail "не найден $cmd (нужен OpenSSH: Параметры -> Приложения -> Дополнительные компоненты)"
+    }
+}
+
+if ($ArtifactsZip -and -not (Test-Path $ArtifactsZip)) { Fail "нет файла $ArtifactsZip" }
+if ($ArtifactsDir -and -not (Test-Path $ArtifactsDir)) { Fail "нет каталога $ArtifactsDir" }
+
+$sshBase = @("-p", "$Port", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new")
+$scpBase = @("-P", "$Port", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new")
+if ($Key) {
+    if (-not (Test-Path $Key)) { Fail "нет файла ключа $Key" }
+    $sshBase += @("-i", $Key)
+    $scpBase += @("-i", $Key)
+}
+$target = "$User@$Server"
+
+Write-Step "Узел: $target:$Port, домен: $Domain"
+
+# --- 1. проверить связь -------------------------------------------------------
+$rc = Invoke-Native (@("ssh") + $sshBase + @($target, "echo ok"))
+if ($rc -ne 0) { Fail "ssh не подключается к $target (ключ? порт? доступность?)" }
+
+# --- 2. скопировать сам скрипт выгрузки ---------------------------------------
+Write-Step "Копирую upload.sh на узел"
+$rc = Invoke-Native (@("scp", "-q") + $scpBase + @($uploadLocal, "${target}:/tmp/upload.sh"))
+if ($rc -ne 0) { Fail "не удалось скопировать upload-client-artifacts.sh" }
+
+# --- 3. артефакты (если заданы) ----------------------------------------------
+$remoteArgs = @("--domain", $Domain)   # без -Server на узле режим локальный сам
+
+if ($ArtifactsZip) {
+    Write-Step "Копирую архив артефактов: $(Split-Path -Leaf $ArtifactsZip)"
+    $remoteZip = "/tmp/cslvpn-artifacts.zip"
+    $rc = Invoke-Native (@("scp", "-q") + $scpBase + @($ArtifactsZip, "${target}:$remoteZip"))
+    if ($rc -ne 0) { Fail "не удалось скопировать архив артефактов" }
+    $remoteArgs += @("--from-file", $remoteZip)
+} elseif ($ArtifactsDir) {
+    Write-Step "Копирую каталог артефактов: $ArtifactsDir"
+    $rc = Invoke-Native (@("ssh") + $sshBase + @($target, "mkdir -p /tmp/cslvpn-artifacts"))
+    if ($rc -ne 0) { Fail "не удалось создать /tmp/cslvpn-artifacts на узле" }
+    $rc = Invoke-Native (@("scp", "-q") + $scpBase + @("$ArtifactsDir/*", "${target}:/tmp/cslvpn-artifacts/"))
+    if ($rc -ne 0) { Fail "не удалось скопировать файлы из $ArtifactsDir" }
+    $remoteArgs += @("--from-dir", "/tmp/cslvpn-artifacts")
+} elseif ($Branch) {
+    if (-not $UseServerToken) {
+        Write-Warn "Токен не передаю. Убедитесь, что на узле есть ~/.cslvpn-gh-token,"
+        Write-Warn "либо добавьте -ArtifactsZip <zip из Actions> и повторите."
+    }
+    $remoteArgs += @("--branch", $Branch)
+    if ($UseServerToken) {
+        # bash-переменные: TOKEN_FILE — файл с токеном на узле, иначе --token-file;
+        # GH_TOKEN=$() подставляет его содержимое только для этого процесса.
+        $remoteArgs += @("--token-file", "~/.cslvpn-gh-token")
+    }
+} else {
+    Fail "нечего выкладывать: укажите -ArtifactsZip, -ArtifactsDir или -Branch"
+}
+
+if ($DryRun) { $remoteArgs += @("--dry-run") }
+
+# --- 4. выполнить на узле -----------------------------------------------------
+$remoteCmd = "bash /tmp/upload.sh " + ($remoteArgs -join " ")
+Write-Step "Запускаю на узле: $remoteCmd"
+$rc = Invoke-Native (@("ssh") + $sshBase + @($target, $remoteCmd))
+if ($rc -ne 0) {
+    Write-Warn "код возврата $rc (см. сообщения выше; 3 = GitHub-хранилище артефактов недоступно)"
+    exit $rc
+}
+
+Write-Step "Готово. Проверьте: https://$Domain/install"

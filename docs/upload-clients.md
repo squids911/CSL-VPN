@@ -55,6 +55,37 @@ bash scripts/upload-client-artifacts.sh `
 bash scripts/upload-client-artifacts.sh -H 37.17.55.196 -p 55777 -u root -k ~/.ssh/cslvpn --from-dir C:\Temp\artifacts
 ```
 
+## 2а. Одной командой из PowerShell (рекомендуется)
+
+В репозитории есть обёртка: сама копирует скрипт на узел, артефакты — тоже, и
+запускает их там.
+
+```powershell
+cd E:\!Github\CSL-VPN-repo
+
+# ВАРИАНТ 1: узел сам скачает последний зелёный CI (токен уже в ~/.cslvpn-gh-token)
+.\scripts\Upload-CslVpnClients.ps1 -Server 10.254.100.252 `
+    -Branch arena/4ce070d3-csl-vpn -UseServerToken
+
+# ВАРИАНТ 2: вы скачали zip в браузере (Actions -> запуск -> Artifacts)
+.\scripts\Upload-CslVpnClients.ps1 -Server 10.254.100.252 `
+    -ArtifactsZip "$env:USERPROFILE\Downloads\cslvpn-windows-client.zip"
+
+# ВАРИАНТ 3: несколько zip/файлов распакованы в каталог
+.\scripts\Upload-CslVpnClients.ps1 -Server 10.254.100.252 -ArtifactsDir C:\Temp\artifacts
+
+# посмотреть без изменений на узле
+.\scripts\Upload-CslVpnClients.ps1 -Server 10.254.100.252 -ArtifactsDir C:\Temp\artifacts -DryRun
+```
+
+Параметры: `-Server` (обязателен), `-Port` (по умолчанию 22), `-User` (root),
+`-Key ~\.ssh\cslvpn`, `-Domain v.csl.by`.
+
+> **Совет про копирование команд из чата.** Ссылки из ответов вставляются в
+> терминал как `[файл](http://файл)` — Windows ищет файл со скобками в имени и
+> пишет `No such file or directory`. Копируйте текст из блока кода (кнопка
+> «копировать») или набирайте имя файла вручную.
+
 ## 2б. Запуск на самом VPN-узле (srv-vpn)
 
 Репозитория на узле может не быть — это нормально: скрипту нужен только он сам.
