@@ -9,7 +9,10 @@ User=cslvpn
 Group=cslvpn
 WorkingDirectory=/opt/cslvpn
 EnvironmentFile=-/etc/cslvpn/server.env
-ExecStart=/opt/cslvpn/.venv/bin/uvicorn cslvpn.main:app --host 0.0.0.0 --port 8080 --proxy-headers --forwarded-allow-ips=127.0.0.1
+# TLS-терминация — внешний Nginx Proxy Manager на ДРУГОМ сервере, запросы приходят
+# с его IP, поэтому доверяем X-Forwarded-* от любого источника (порт 8080 держим
+# закрытым для интернета, доступен только прокси по сети/через firewall).
+ExecStart=/opt/cslvpn/.venv/bin/uvicorn cslvpn.main:app --host 0.0.0.0 --port 8080 --proxy-headers --forwarded-allow-ips=*
 Restart=always
 RestartSec=3
 NoNewPrivileges=false

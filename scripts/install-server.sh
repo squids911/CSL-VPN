@@ -2,6 +2,8 @@
 # Установка серверной части CSL-VPN на Ubuntu 26.04 LTS.
 #
 #   sudo ./scripts/install-server.sh --domain v.csl.by --email admin@csl.by
+#   # NPM на отдельном сервере: порт панели открывается только для него
+#   sudo CSLVPN_NPM_IP=10.0.0.5 ./scripts/install-server.sh
 #
 # Скрипт идемпотентен: повторный запуск обновляет код и перезапускает сервис.
 set -Eeuo pipefail
@@ -162,8 +164,15 @@ fi
 log "Настройка ufw"
 if command -v ufw >/dev/null; then
   ufw allow 22/tcp >/dev/null || true
-  # 8080 — панель (её проксирует Nginx Proxy Manager), 80/443 — для будущего DNS-01/ACME
-  ufw allow 8080/tcp >/dev/null || true
+  # 8080 — панель. Если задан IP Nginx Proxy Manager (CSLVPN_NPM_IP), открываем
+  # порт только для него; иначе — на всё (стенд/тест).
+  if [[ -n "${CSLVPN_NPM_IP:-}" ]]; then
+    ufw allow from "$CSLVPN_NPM_IP" to any port 8080 proto tcp >/dev/null || true
+    log "8080/tcp открыт только для Nginx Proxy Manager ($CSLVPN_NPM_IP)"
+  else
+    ufw allow 8080/tcp >/dev/null || true
+    log "8080/tcp открыт для всех — ограничьте: CSLVPN_NPM_IP=<IP NPM-сервера>"
+  fi
   ufw allow 80/tcp >/dev/null || true
   ufw allow 443/tcp >/dev/null || true
   ufw allow 443/udp >/dev/null || true

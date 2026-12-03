@@ -79,15 +79,17 @@ TLS: на узле nginx/certbot не требуются — сертифика�
                                                                                      └── WireGuard / SoftEther / L2TP/IPsec
 ```
 
-1. Поддомен (например `v.csl.by`) должен указывать A-записью на узел — **заведён**.
+1. Поддомен `v.csl.by` заведён (A-запись → **IP NPM-сервера**, NPM стоит отдельно от VPN-узла).
 2. В NPM: **Hosts → Proxy Hosts → Add Proxy Host**
    * Domain Names: `v.csl.by`
-   * Scheme: `http`, Forward Hostname: IP узла (внутренний), Forward Port: `8080`
+   * Scheme: `http`, Forward Hostname: **IP VPN-узла** (доступный с NPM-сервера), Forward Port: `8080`
    * ✅ **Block Common Exploits**, ✅ **Websockets Support**
    * SSL: Request a new certificate (Let's Encrypt), Force SSL, HTTP/2
    * Advanced: `client_max_body_size 20m;`
 3. На узле панель слушает `0.0.0.0:8080` (юнит `cslvpn-server.service`), ufw открывает `8080/tcp`.
-4. Проверка: `curl -sI https://v.csl.by/login` → `200`, `curl -s https://v.csl.by/api/v1/health`.
+4. Доступ к порту 8080 — только с NPM-сервера:
+   `ufw allow from <IP NPM-сервера> to any port 8080 proto tcp` (и не открывать 8080 в интернет).
+5. Проверка: `curl -sI https://v.csl.by/login` → `200`, `curl -s https://v.csl.by/api/v1/health`.
 
 Адрес панели для клиентов и endpoint протоколов — `v.csl.by`; при недоступности DNS
 конфиги используют IP узла.

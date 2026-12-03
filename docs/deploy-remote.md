@@ -46,9 +46,16 @@
                              cslvpn-server (узел)  ──▶ WireGuard / SoftEther / L2TP
 ```
 
-В NPM создаётся один **Proxy Host**: `v.csl.by` → `http` → `<IP узла>:8080`,
-✅ Websockets, ✅ Block Common Exploits, SSL → Request new certificate + Force SSL.
-На узле панель слушает `0.0.0.0:8080`, `CSLVPN_TRUSTED_HOSTS=*` (уже в `server.env`).
+NPM стоит на **отдельном сервере** и уже настроен; на VPN-узле nginx/certbot нет вообще.
+
+В NPM — один **Proxy Host**: `v.csl.by` → `http` → `<IP VPN-узла>:8080`,
+✅ Websockets, ✅ Block Common Exploits, SSL → сертификат + Force SSL.
+На узле панель слушает `0.0.0.0:8080`, `CSLVPN_TRUSTED_HOSTS=*`, а uvicorn запускается
+с `--forwarded-allow-ips=*` (прокси приходит с другого IP, не с 127.0.0.1).
+
+⚠️ `CSLVPN_COOKIE_SECURE=1` требует именно **HTTPS** в браузере. Если вы откроете
+`http://<IP узла>:8080` напрямую для проверки, вход не сработает — смотрите панель через
+домен `https://v.csl.by` или временно поставьте `CSLVPN_COOKIE_SECURE=0`.
 Скрипты развёртывания вызывают `install-server.sh --no-certbot`: nginx и certbot на узле
 не устанавливаются. SSTP по умолчанию `4443/tcp` (443 занят NPM); в панели протокол
 можно включить/выключить, а порт меняется через `CSLVPN_SSTP_PORT` при установке.

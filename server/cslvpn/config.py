@@ -44,6 +44,8 @@ class Settings:
     session_ttl: int = _env_int("CSLVPN_SESSION_TTL", 8 * 3600)
     access_token_ttl: int = _env_int("CSLVPN_TOKEN_TTL", 3600)
     enroll_token_ttl: int = _env_int("CSLVPN_ENROLL_TTL", 30 * 24 * 3600)
+    # За Nginx Proxy Manager (HTTPS) — 1. На прямом http://<IP>:8080 оставьте 0,
+    # иначе браузер не пришлёт cookie и вход «не сработает».
     cookie_secure: bool = _env_bool("CSLVPN_COOKIE_SECURE", False)
     login_max_attempts: int = _env_int("CSLVPN_LOGIN_ATTEMPTS", 8)
     login_lock_seconds: int = _env_int("CSLVPN_LOGIN_LOCK", 900)
