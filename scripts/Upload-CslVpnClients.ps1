@@ -289,7 +289,6 @@ if ($ArtifactsZip.Count -gt 0) {
     # разбор одинаков: Split-InputList выше уже разложил оба случая.
     $resolved = @()
     foreach ($z in $ArtifactsZip) {
-        $r = ""
         $r = Resolve-InputPath $z $downloads
         if ($r) { $resolved += $r }
         else { Write-Warn "не нашёл $z — подставлю свежие cslvpn-*.zip из Downloads" }
