@@ -101,6 +101,9 @@ def wireguard_exe() -> str | None:
 
 def softether_vpncmd() -> str | None:
     """Путь к vpncmd.exe клиента SoftEther (Windows) — признак, что он установлен."""
+    override = os.getenv("CSLVPN_VPNCMD", "")
+    if override and Path(override).exists():
+        return override
     found = shutil.which("vpncmd") or shutil.which("vpncmd.exe")
     if found:
         return found

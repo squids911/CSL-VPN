@@ -171,6 +171,49 @@ class TestTunnel:
             make_tunnel("ipsec-ikev1")
 
 
+class TestWindowsDeps:
+    """Проверки окружения Windows-клиента — без сервера и без Windows."""
+
+    def test_softether_vpncmd_env_override(self, tmp_path, monkeypatch):
+        from cslvpn_client.tunnel import softether_vpncmd
+
+        fake = tmp_path / "vpncmd.exe"
+        fake.write_text("", encoding="utf-8")
+        monkeypatch.setenv("CSLVPN_VPNCMD", str(fake))
+        assert softether_vpncmd() == str(fake)
+
+        monkeypatch.setenv("CSLVPN_VPNCMD", str(tmp_path / "нет-такого.exe"))
+        # несуществующий override игнорируется, дальше — поиск по стандартным путям
+        assert softether_vpncmd() != str(tmp_path / "нет-такого.exe")
+
+    def test_softether_installer_url_is_official(self):
+        from cslvpn_client.tunnel import SOFTETHER_WINDOWS_URL
+
+        assert SOFTETHER_WINDOWS_URL.startswith(
+            "https://github.com/SoftEtherVPN/SoftEtherVPN_Stable/releases/download/"
+        )
+        assert SOFTETHER_WINDOWS_URL.endswith(".exe")
+
+    def test_deps_json_matches_client_url(self):
+        import json
+        from pathlib import Path
+
+        from cslvpn_client.tunnel import SOFTETHER_WINDOWS_URL
+
+        deps = json.loads(
+            (Path(__file__).resolve().parents[2] / "packaging/windows/deps.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        se = deps["dependencies"]["SoftEther VPN Client"]
+        assert se["url"] == SOFTETHER_WINDOWS_URL, "ссылка в deps.json и в клиенте разошлась"
+        assert se["file"].endswith(".exe")
+        assert se["kind"] == "exe"
+
+    # GUI (кнопка установки SoftEther, баннер проверки окружения) проверяется
+    # скриптом scripts/smoke_gui.py: здесь tkinter может отсутствовать.
+
+
 class TestCli:
     def test_networks_output(self, capsys, server_url):
         from cslvpn_client.cli import main
