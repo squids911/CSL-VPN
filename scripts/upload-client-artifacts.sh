@@ -143,10 +143,14 @@ if [[ $STATUS -eq 1 ]]; then
 fi
 
 if [[ -n "$FROM_FILE" ]]; then
-    [[ -f "$FROM_FILE" ]] || die "нет файла $FROM_FILE"
-    log "артефакт из архива: $FROM_FILE"
     command -v unzip >/dev/null || die "нужен unzip (apt install unzip)"
-    unzip -q -o "$FROM_FILE" -d "$WORK" || die "архив $FROM_FILE повреждён"
+    # допускаем несколько архивов через запятую: --from-file a.zip,b.zip
+    IFS=',' read -r -a zips <<< "$FROM_FILE"
+    for z in "${zips[@]}"; do
+        [[ -f "$z" ]] || die "нет файла $z"
+        log "артефакт из архива: $z"
+        unzip -q -o "$z" -d "$WORK" || die "архив $z повреждён"
+    done
 elif [[ -n "$FROM_DIR" ]]; then
     [[ -d "$FROM_DIR" ]] || die "нет каталога $FROM_DIR"
     log "артефакты из каталога: $FROM_DIR"

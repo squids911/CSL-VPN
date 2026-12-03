@@ -34,7 +34,7 @@ param(
     [string]$User = "root",
     [string]$Key = "",
     [string]$Domain = "v.csl.by",
-    [string]$ArtifactsZip = "",
+    [string[]]$ArtifactsZip = @(),
     [string]$ArtifactsDir = "",
     [string]$Branch = "",
     [switch]$UseServerToken,
@@ -241,8 +241,20 @@ foreach ($cmd in @("ssh", "scp")) {
     }
 }
 
-if ($ArtifactsZip) {
-    $ArtifactsZip = Resolve-InputPath $ArtifactsZip "cslvpn-*.zip" (Join-Path $env:USERPROFILE "Downloads")
+if ($ArtifactsZip.Count -gt 0) {
+    $resolved = @()
+    foreach ($z in $ArtifactsZip) {
+        $r = Resolve-InputPath $z "cslvpn-*.zip" (Join-Path $env:USERPROFILE "Downloads")
+        if ($r) { $resolved += $r }
+    }
+    if ($resolved.Count -eq 0) {
+        # не указали конкретный — берём все cslvpn-*.zip из Downloads
+        Write-Warn "имена не указаны — беру все cslvpn-*.zip из Downloads"
+        $resolved = @(Get-ChildItem (Join-Path $env:USERPROFILE "Downloads") -Filter "cslvpn-*.zip" -File -ErrorAction SilentlyContinue |
+                      Sort-Object LastWriteTime -Descending | Select-Object -First 5 | ForEach-Object { $_.FullName })
+        if ($resolved.Count -eq 0) { Fail "в Downloads нет ни одного cslvpn-*.zip" }
+    }
+    $ArtifactsZip = $resolved
 }
 if ($ArtifactsDir) {
     $ArtifactsDir = Resolve-InputPath $ArtifactsDir "" ""
@@ -328,12 +340,14 @@ if ($rc -ne 0) { Fail "не удалось скопировать upload-client-
 # --- 3. артефакты (если заданы) ----------------------------------------------
 $remoteArgs = @("--domain", $Domain)   # без -Server на узле режим локальный сам
 
-if ($ArtifactsZip) {
-    Write-Step "Копирую архив артефактов: $(Split-Path -Leaf $ArtifactsZip)"
-    $remoteZip = "/tmp/cslvpn-artifacts.zip"
-    $rc = Invoke-Native (@("scp", "-q") + $scpBase + @($ArtifactsZip, "${target}:$remoteZip"))
-    if ($rc -ne 0) { Fail "не удалось скопировать архив артефактов" }
-    $remoteArgs += @("--from-file", $remoteZip)
+if ($ArtifactsZip.Count -gt 0) {
+    $remoteArgs += @("--from-file", (($ArtifactsZip | ForEach-Object { "/tmp/" + (Split-Path -Leaf $_) }) -join ","))
+    foreach ($zip in $ArtifactsZip) {
+        $remoteZip = "/tmp/" + (Split-Path -Leaf $zip)
+        Write-Step "Копирую архив: $(Split-Path -Leaf $zip)"
+        $rc = Invoke-Native (@("scp", "-q") + $scpBase + @($zip, "${target}:$remoteZip"))
+        if ($rc -ne 0) { Fail "не удалось скопировать $zip" }
+    }
 } elseif ($ArtifactsDir) {
     Write-Step "Копирую каталог артефактов: $ArtifactsDir"
     $rc = Invoke-Native (@("ssh") + $sshBase + @($target, "mkdir -p /tmp/cslvpn-artifacts"))
