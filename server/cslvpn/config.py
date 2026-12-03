@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -101,9 +102,61 @@ class Settings:
     def resolved_db_url(self) -> str:
         return self.database_url or f"sqlite:///{(self.data_dir / 'cslvpn.db').as_posix()}"
 
+    def _path_writable(self, path: Path) -> bool:
+        """Можно ли писать в каталог (или создать его), не меняя мир вокруг."""
+        probe = path
+        while not probe.exists():
+            parent = probe.parent
+            if parent == probe:  # дошли до /
+                return False
+            probe = parent
+        return os.access(str(probe), os.W_OK)
+
+    def _fallback_data_dir(self) -> Path:
+        """Куда писать, если настроенный каталог недоступен.
+
+        1) CSLVPN_DATA из server.env — боевой вариант;
+        2) если окружение не пришло (sudo без сохранения env, ручной запуск из
+           чужого каталога) — /var/lib/cslvpn, а не data/ внутри кода;
+        3) последний шанс — каталог пользователя.
+        """
+        candidates = [Path("/var/lib/cslvpn"), Path.home() / ".cslvpn", Path.cwd() / ".cslvpn"]
+        for candidate in candidates:
+            try:
+                resolved = candidate.resolve()
+            except OSError:
+                continue
+            if self._path_writable(resolved):
+                return resolved
+        return self.data_dir
+
     def prepare(self) -> None:
-        for path in (self.data_dir, self.downloads_dir):
-            path.mkdir(parents=True, exist_ok=True)
+        """Создать каталоги данных, не падая на правах.
+
+        Каталог кода (/opt/cslvpn) принадлежит root, поэтому попытка сделать
+        «data» рядом с кодом — это всегда ошибка конфигурации. Раньше она роняла
+        импорт приложения с PermissionError и ломала всю установку; теперь
+        выбирается реально доступный каталог, а причина печатается в stderr.
+        """
+        data_dir, downloads_dir = self.data_dir, self.downloads_dir
+        try:
+            for path in (data_dir, downloads_dir):
+                path.mkdir(parents=True, exist_ok=True)
+            return
+        except (PermissionError, OSError) as exc:
+            fallback = self._fallback_data_dir()
+            if fallback == data_dir:
+                raise
+            print(
+                f"[cslvpn] каталог данных {data_dir} недоступен ({exc}); "
+                f"использую {fallback}. Задайте CSLVPN_DATA в /etc/cslvpn/server.env.",
+                file=sys.stderr,
+            )
+            # dataclass frozen — меняем поля через object.__setattr__
+            object.__setattr__(self, "data_dir", fallback)
+            object.__setattr__(self, "downloads_dir", fallback / "downloads")
+            self.data_dir.mkdir(parents=True, exist_ok=True)
+            self.downloads_dir.mkdir(parents=True, exist_ok=True)
 
 
 settings = Settings()

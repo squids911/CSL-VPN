@@ -74,10 +74,13 @@ fi
 python3 -m venv "$APPDIR/.venv"
 "$APPDIR/.venv/bin/pip" install --quiet --upgrade pip wheel
 "$APPDIR/.venv/bin/pip" install --quiet -r "$APPDIR/server/requirements.txt"
-# Код и venv принадлежат root (служба работает под cslvpn: чтение достаточно, а
-# писать в свой код процесс не должен). Данные — только cslvpn.
+# Код принадлежит root (служба работает под cslvpn: чтение достаточно, а писать в
+# свой код процесс не должен). venv — отдельно: интерпретатор должен уметь
+# запускаться пользователем cslvpn, поэтому /opt/cslvpn/.venv остаётся 755.
+# Данные — только в /var/lib/cslvpn.
 chown -R root:root "$APPDIR"
 chmod -R go-w "$APPDIR" 2>/dev/null || true
+chmod -R u+rwX,go+rX,go-w "$APPDIR/.venv" 2>/dev/null || true
 mkdir -p /var/lib/cslvpn /etc/cslvpn /var/lib/cslvpn/downloads
 chown -R cslvpn:cslvpn /var/lib/cslvpn
 
@@ -124,8 +127,16 @@ systemctl daemon-reload
 # Проверяем, что приложение вообще импортируется с боевыми переменными окружения:
 # иначе служба будет молча перезапускаться, а причина останется в журнале.
 log "Проверка приложения (import cslvpn.main от пользователя cslvpn)"
-if ! ( set -a; . /etc/cslvpn/server.env; set +a; \
-       cd "$APPDIR/server" && sudo -u cslvpn -E "$APPDIR/.venv/bin/python" -c 'import cslvpn.main' ) \
+# Окружение передаём явно: sudo по умолчанию вычищает его ("-E" игнорируется и
+# предупреждает), из-за чего приложение видело пустой CSLVPN_DATA, пыталось
+# создать data/ рядом с кодом (root-only) и падало с PermissionError.
+# Проверяем теми же переменными, с которыми его запустит systemd (EnvironmentFile).
+if ! ( cd "$APPDIR/server" && \
+       sudo -u cslvpn env -i \
+            HOME=/var/lib/cslvpn PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 \
+            PYTHONPATH="$APPDIR/server" \
+            $(grep -vE '^\s*(#|$)' /etc/cslvpn/server.env) \
+            "$APPDIR/.venv/bin/python" -c 'import cslvpn.main' ) \
        2>/tmp/cslvpn-import.log; then
   tail -20 /tmp/cslvpn-import.log
   die "приложение не стартует (см. traceback выше). Исправьте и запустите установку снова."

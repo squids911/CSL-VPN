@@ -209,12 +209,42 @@ SoftEther (`vpnserver`/`vpncmd`), WireGuard, IPsec, NAT/`ip_forward`, место
 запрос реально пришёл по HTTPS (за Nginx Proxy Manager). Проверка в браузере:
 DevTools → Application → Cookies → `cslvpn_session` содержит `Secure`?
 
+### `PermissionError: ... /opt/cslvpn/server/data`
+
+Симптом (установка падает на предстартовой проверке):
+
+```
+File "/opt/cslvpn/server/cslvpn/db.py", line 16, in <module>
+    settings.prepare()
+PermissionError: [Errno 13] Permission denied: '/opt/cslvpn/server/data'
+[ошибка] приложение не стартует (см. traceback выше).
+```
+
+Причина: проверка шла через `sudo -u cslvpn -E …`, а `sudo` **вычищает окружение**
+(`-E` при `env_reset` игнорируется и печатает «preserving the entire environment is not
+supported»). Без `CSLVPN_DATA` приложение брало `data/` рядом с кодом, а `/opt/cslvpn`
+принадлежит root → `PermissionError`.
+
+Исправлено с двух сторон (версия `f…` от 2026-12-03):
+
+* установщик и `cslvpn-diagnose.sh` передают переменные явно
+  (`sudo -u cslvpn env -i … $(grep -vE '^\s*(#|$)' /etc/cslvpn/server.env)`) — ровно как
+  это делает systemd через `EnvironmentFile`;
+* `Settings.prepare()` больше не роняет импорт: если каталог данных недоступен,
+  выбирается `/var/lib/cslvpn` → `~/.cslvpn` → `./.cslvpn` и в stderr пишется причина.
+
 Быстрая проверка вручную:
 
 ```bash
 journalctl -u cslvpn-server -n 40 --no-pager      # traceback
-sudo -u cslvpn bash -c 'set -a; . /etc/cslvpn/server.env; set +a; cd /opt/cslvpn/server && /opt/cslvpn/.venv/bin/python -c "import cslvpn.main"'
+sudo -u cslvpn env -i HOME=/var/lib/cslvpn PATH=/usr/local/bin:/usr/bin:/bin \
+  LANG=C.UTF-8 PYTHONPATH=/opt/cslvpn/server \
+  $(grep -vE '^\s*(#|$)' /etc/cslvpn/server.env) \
+  /opt/cslvpn/.venv/bin/python -c "import cslvpn.main; print('OK')"
 ```
+
+Если `Permission denied` осталось на `/var/lib/cslvpn` — проверьте владельца:
+`chown -R cslvpn:cslvpn /var/lib/cslvpn`.
 
 Права: каталог кода `/opt/cslvpn` принадлежит **root**, служба работает под `cslvpn`
 (ей достаточно чтения), данные — `/var/lib/cslvpn` (владелец `cslvpn`).

@@ -73,3 +73,37 @@ class TestCrypto:
     def test_invalid_pubkey_rejected(self):
         assert not wg_validate_pubkey("not-a-key")
         assert not wg_validate_pubkey(base64.b64encode(b"x" * 31).decode())
+
+
+class TestDataDirFallback:
+    """Каталог данных недоступен (как /opt/cslvpn/server/data под root) — не падаем."""
+
+    def test_prepare_uses_writable_fallback(self, tmp_path, monkeypatch):
+        from cslvpn.config import Settings
+
+        ro_dir = tmp_path / "opt" / "server" / "data"
+        ro_dir.mkdir(parents=True)
+        ro_dir.chmod(0o500)  # только чтение
+        fallback = tmp_path / "varlib"
+        fallback.mkdir()
+
+        monkeypatch.setenv("CSLVPN_DATA", str(ro_dir / "sub"))
+        cfg = Settings()
+        assert cfg.data_dir == (ro_dir / "sub").resolve()
+        monkeypatch.setattr(
+            Settings, "_fallback_data_dir", lambda self: fallback.resolve()
+        )
+        cfg.prepare()
+        assert cfg.data_dir.exists()
+        assert cfg.downloads_dir.exists()
+        assert cfg.data_dir.parent == fallback.resolve() or cfg.data_dir == fallback.resolve()
+
+    def test_prepare_ok_when_writable(self, tmp_path, monkeypatch):
+        from cslvpn.config import Settings
+
+        monkeypatch.setenv("CSLVPN_DATA", str(tmp_path / "d"))
+        monkeypatch.setenv("CSLVPN_DOWNLOADS", str(tmp_path / "d" / "downloads"))
+        cfg = Settings()
+        cfg.prepare()
+        assert (tmp_path / "d").is_dir()
+        assert (tmp_path / "d" / "downloads").is_dir()

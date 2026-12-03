@@ -33,7 +33,7 @@ cd /opt/cslvpn/server 2>/dev/null || echo "нет /opt/cslvpn/server"
 echo "WorkingDirectory в юните: $(systemctl show -p WorkingDirectory --value cslvpn-server 2>/dev/null)"
 echo "PYTHONPATH: $(systemctl show -p Environment --value cslvpn-server 2>/dev/null)"
 (cd /opt/cslvpn/server && PYTHONPATH=/opt/cslvpn/server \
-  sudo -u cslvpn env $(grep -vE '^\s*(#|$)' "$ENV_FILE" 2>/dev/null | xargs -d '\n') \
+  sudo -u cslvpn env -i HOME=/var/lib/cslvpn PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 PYTHONPATH=/opt/cslvpn/server $(grep -vE '^\s*(#|$)' "$ENV_FILE" 2>/dev/null | xargs -d '\n') \
   /opt/cslvpn/.venv/bin/python -c "import cslvpn.main; print('import cslvpn.main: OK')" 2>&1 | tail -25)
 
 line "Файлы и права"
