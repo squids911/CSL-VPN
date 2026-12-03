@@ -7,7 +7,10 @@ Wants=network-online.target
 Type=simple
 User=cslvpn
 Group=cslvpn
-WorkingDirectory=/opt/cslvpn
+# Пакет cslvpn находится в /opt/cslvpn/server — uvicorn должен стартовать оттуда,
+# иначе ModuleNotFoundError: No module named 'cslvpn'.
+WorkingDirectory=/opt/cslvpn/server
+Environment=PYTHONPATH=/opt/cslvpn/server
 EnvironmentFile=-/etc/cslvpn/server.env
 # TLS-терминация — внешний Nginx Proxy Manager на ДРУГОМ сервере, запросы приходят
 # с его IP, поэтому доверяем X-Forwarded-* от любого источника (порт 8080 держим

@@ -29,9 +29,12 @@ else
   echo "НЕТ $ENV_FILE — служба стартует без конфигурации"
 fi
 
-cd /opt/cslvpn/server 2>/dev/null || { echo "нет /opt/cslvpn/server"; exit 1; }
-sudo -u cslvpn env $(grep -vE '^\s*(#|$)' "$ENV_FILE" 2>/dev/null | xargs -d '\n') \
-  /opt/cslvpn/.venv/bin/python -c "import cslvpn.main; print('import cslvpn.main: OK')" 2>&1 | tail -25
+cd /opt/cslvpn/server 2>/dev/null || echo "нет /opt/cslvpn/server"
+echo "WorkingDirectory в юните: $(systemctl show -p WorkingDirectory --value cslvpn-server 2>/dev/null)"
+echo "PYTHONPATH: $(systemctl show -p Environment --value cslvpn-server 2>/dev/null)"
+(cd /opt/cslvpn/server && PYTHONPATH=/opt/cslvpn/server \
+  sudo -u cslvpn env $(grep -vE '^\s*(#|$)' "$ENV_FILE" 2>/dev/null | xargs -d '\n') \
+  /opt/cslvpn/.venv/bin/python -c "import cslvpn.main; print('import cslvpn.main: OK')" 2>&1 | tail -25)
 
 line "Файлы и права"
 ls -ld /opt/cslvpn /opt/cslvpn/server /var/lib/cslvpn 2>/dev/null

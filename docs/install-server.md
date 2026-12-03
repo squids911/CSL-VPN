@@ -196,6 +196,12 @@ sudo bash /opt/cslvpn/deploy/server/cslvpn-diagnose.sh
 прямой запуск `import cslvpn.main` с боевыми переменными, права на файлы, порты,
 SoftEther (`vpnserver`/`vpncmd`), WireGuard, IPsec, NAT/`ip_forward`, место на диске.
 
+Самая частая причина — неверный рабочий каталог: пакет `cslvpn` лежит в
+`/opt/cslvpn/server`, поэтому в юните обязательно
+`WorkingDirectory=/opt/cslvpn/server` (и `Environment=PYTHONPATH=/opt/cslvpn/server`),
+иначе uvicorn падает с `ModuleNotFoundError: No module named 'cslvpn'`.
+Статические файлы и шаблоны находятся рядом с пакетом и подхватываются автоматически.
+
 Быстрая проверка вручную:
 
 ```bash

@@ -305,6 +305,20 @@ if command -v ufw >/dev/null; then
   ufw --force enable >/dev/null || true
 fi
 
+# ---------------------------------------------------------------- проверка живости
+for i in $(seq 1 20); do
+  if curl -fsS --max-time 2 http://127.0.0.1:8080/api/v1/health >/dev/null 2>&1; then
+    log "Панель отвечает: $(curl -fsS --max-time 2 http://127.0.0.1:8080/api/v1/health)"
+    break
+  fi
+  sleep 1
+  if [[ $i -eq 20 ]]; then
+    log "Панель не ответила за 20 с — последние строки журнала:"
+    journalctl -u cslvpn-server -n 30 --no-pager || true
+    log "Диагностика: sudo bash $APPDIR/deploy/server/cslvpn-diagnose.sh"
+  fi
+done
+
 log "Готово. Панель на узле: http://$(hostname -I | awk '{print $1}'):8080  (логин admin, пароль — в /etc/cslvpn/server.env)"
 log "Внешний адрес https://$DOMAIN настраивается в Nginx Proxy Manager: proxy_pass http://<IP узла>:8080"
 log "Проверка: curl -s http://127.0.0.1:8080/api/v1/health"
