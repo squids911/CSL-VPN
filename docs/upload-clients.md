@@ -196,6 +196,19 @@ bash /tmp/upload.sh --from-dir /root/artifacts
 
 **Нужен `unzip`** (на минимальных серверах его нет): `apt install -y unzip`.
 
+**Токен GitHub** (один раз, на узле). Создайте fine-grained токен: GitHub →
+Settings → Developer settings → Personal access tokens → Fine-grained tokens →
+Repository access: только `squids911/CSL-VPN` → Permissions: **Actions: Read-only**
+(+ обязательный Metadata). Затем на узле:
+
+```bash
+install -m 600 /dev/null ~/.cslvpn-gh-token
+read -rsp "GitHub token: " t && printf '%s' "$t" > ~/.cslvpn-gh-token; echo; unset t
+```
+
+Скрипт находит файл `~/.cslvpn-gh-token` автоматически — ни `GH_TOKEN`, ни
+`--token-file` указывать не нужно. Проверка: `bash /tmp/upload.sh --list --branch <ветка>`.
+
 ## 2в. Сборки: Windows собирается в Actions, Linux — локально
 
 * `CSL-VPN-Setup-*.exe`, `CSL-VPN-Client-*.msi`, `CSL-VPN.exe` — только из CI

@@ -26,6 +26,9 @@
 #        bash /tmp/upload-client-artifacts.sh --branch arena/4ce070d3-csl-vpn \
 #             --token-file ~/.cslvpn-gh-token --domain v.csl.by
 #
+#      токен: один раз создать файл ~/.cslvpn-gh-token (скрипт берёт его сам);
+#      без токена тоже можно: --from-file <zip> / --from-dir <каталог>
+#
 #      посмотреть, что есть:  ... --list --run <id>
 #      если GitHub-хранилище артефактов недоступно (302 на blob → обрыв),
 #      скачайте zip в браузере и разложите с узла:
@@ -129,12 +132,35 @@ else
     # Токен: GH_TOKEN / GITHUB_TOKEN, либо файл --token-file (на сервере удобнее:
     # не остаётся в истории команд). Репозиторий приватный — без токена никак.
     token="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
+    # файл токена по умолчанию — ~/.cslvpn-gh-token (его создаёт администратор
+    # один раз; в командную строку токен не попадает и в историю не пишется)
+    if [[ -z "$token" && -z "$TOKEN_FILE" && -r "$HOME/.cslvpn-gh-token" ]]; then
+        TOKEN_FILE="$HOME/.cslvpn-gh-token"
+        log "использую файл токена: $TOKEN_FILE"
+    fi
     if [[ -z "$token" && -n "$TOKEN_FILE" ]]; then
         TOKEN_FILE="${TOKEN_FILE/#\~/$HOME}"   # ~ из PowerShell-кавычек не раскрывается
         [[ -r "$TOKEN_FILE" ]] || die "нет доступа к $TOKEN_FILE"
         token="$(tr -d '\r\n' < "$TOKEN_FILE")"
     fi
-    [[ -n "$token" ]] || die "нужен токен GitHub: export GH_TOKEN=... или --token-file ~/.cslvpn-gh-token"
+    if [[ -z "$token" ]]; then
+        cat >&2 <<'MSG'
+[upload] нужен токен GitHub (репозиторий приватный). Создайте его один раз на этом узле:
+
+    install -m 600 /dev/null ~/.cslvpn-gh-token
+    read -rsp "GitHub token: " t && printf '%s' "$t" > ~/.cslvpn-gh-token; echo; unset t
+    chmod 600 ~/.cslvpn-gh-token
+
+Токен: GitHub → Settings → Developer settings → Personal access tokens → Fine-grained
+       → Repository access: только squids911/CSL-VPN
+       → Permissions: Actions = Read-only (и Metadata, она обязательна)
+
+Дальше скрипт возьмёт файл сам; либо разово:
+    GH_TOKEN=$(cat ~/.cslvpn-gh-token) bash /tmp/upload.sh --branch ...
+или вообще без токена — скачайте zip в браузере и передайте --from-file/--from-dir.
+MSG
+        die "нет токена GitHub"
+    fi
     AUTH=(-H "Authorization: Bearer $token"
           -H "Accept: application/vnd.github+json"
           -H "X-GitHub-Api-Version: 2022-11-28")
