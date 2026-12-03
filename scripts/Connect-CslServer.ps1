@@ -54,7 +54,7 @@ param(
     [Parameter(ParameterSetName = 'Deploy')][switch]$Deploy,
     [Parameter(ParameterSetName = 'Deploy')][string]$Domain = "v.csl.by",
     [Parameter(ParameterSetName = 'Deploy')][string]$Email = "admin@csl.by",
-    [Parameter(ParameterSetName = 'Deploy')][string]$Repo = "https://github.com/squids911/CSL-VPN.git",
+    [Parameter(ParameterSetName = 'Deploy')][string]$Branch = "arena/4ce070d3-csl-vpn",
 
     [Parameter(ParameterSetName = 'Command', Mandatory = $true)][string]$Command,
 
@@ -102,32 +102,45 @@ if ($LASTEXITCODE -ne 0) {
 # ------------------------------------------------------------------ удалённая команда
 if ($PSCmdlet.ParameterSetName -eq 'Command') {
     Write-Step "Выполняю команду на сервере"
-    & ssh @sshArgs $target $Command
+    # команда уходит через stdin: PowerShell 5.1 ломает многострочные аргументы
+    $Command | & ssh @sshArgs $target 'bash -s'
     exit $LASTEXITCODE
 }
 
 Write-Step "Установка/обновление CSL-VPN на сервере (домен $Domain)"
 
-$remote = @"
+$remote = @'
 set -Eeuo pipefail
-if [ "`$(id -u)" != "0" ]; then SUDO='sudo'; else SUDO=''; fi
-if [ -d /opt/cslvpn/.git ]; then
-  `$SUDO git -C /opt/cslvpn fetch --quiet origin main
-  `$SUDO git -C /opt/cslvpn checkout --quiet main
-  `$SUDO git -C /opt/cslvpn pull --quiet --ff-only origin main
+SUDO=""
+[ "$(id -u)" -ne 0 ] && SUDO="sudo"
+if [ -f /opt/cslvpn/.cslvpn-source ]; then
+  echo "[cslvpn] код залит с ПК ($(cat /opt/cslvpn/.cslvpn-source)) — обновление: Deploy-CslVpn.ps1"
+elif [ -d /opt/cslvpn/.git ]; then
+  $SUDO git -C /opt/cslvpn fetch --quiet origin __BRANCH__
+  $SUDO git -C /opt/cslvpn checkout --quiet __BRANCH__
+  $SUDO git -C /opt/cslvpn pull --quiet --ff-only origin __BRANCH__
 else
-  `$SUDO mkdir -p /opt
-  `$SUDO git clone --quiet --depth 1 $Repo /opt/cslvpn
+  echo "[cslvpn] код на сервере не найден — сначала выполните Deploy-CslVpn.ps1" >&2
+  exit 3
 fi
-`$SUDO bash /opt/cslvpn/scripts/install-server.sh --domain $Domain --email $Email
-`$SUDO grep -E '^CSLVPN_ADMIN_PASSWORD=' /etc/cslvpn/server.env || true
-curl -fsS https://$Domain/api/v1/health || curl -fsS http://127.0.0.1:8080/api/v1/health
-"@
+$SUDO bash /opt/cslvpn/scripts/install-server.sh --domain __DOMAIN__ --email __EMAIL__ --branch __BRANCH__ --no-certbot
+$SUDO grep -E '^CSLVPN_ADMIN_(USER|PASSWORD)=' /etc/cslvpn/server.env || true
+curl -fsS http://127.0.0.1:8080/api/v1/health || curl -fsS "https://__DOMAIN__/api/v1/health"
+'@
+$remote = $remote.Replace("__BRANCH__", $Branch).Replace("__DOMAIN__", $Domain).Replace("__EMAIL__", $Email)
 
-& ssh @sshArgs $target $remote
-if ($LASTEXITCODE -ne 0) {
-    Write-Err "Установка завершилась с ошибкой (код $LASTEXITCODE). Смотрите вывод выше."
-    exit $LASTEXITCODE
+$tmpRemote = Join-Path ([IO.Path]::GetTempPath()) ("cslvpn-deploy-" + [guid]::NewGuid().ToString("N").Substring(0, 8) + ".sh")
+try {
+    [System.IO.File]::WriteAllText($tmpRemote, $remote, (New-Object System.Text.UTF8Encoding($false)))
+    Get-Content -Raw -LiteralPath $tmpRemote | & ssh @sshArgs "$target" 'sudo bash -s'
+    $code = $LASTEXITCODE
+}
+finally {
+    Remove-Item -Force $tmpRemote -ErrorAction SilentlyContinue
+}
+if ($code -ne 0) {
+    Write-Err "Установка завершилась с ошибкой (код $code). Смотрите вывод выше."
+    exit $code
 }
 
 Write-Step "Готово. Панель: https://$Domain  (пароль администратора — в выводе выше)"

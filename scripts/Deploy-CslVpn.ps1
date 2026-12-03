@@ -103,41 +103,44 @@ if ($IdentityFile) {
 }
 
 $target = "$User@$Server"
-Write-Step "Проверка SSH: $target"
-& ssh @sshArgs $target "uname -sr && . /etc/os-release && echo `$PRETTY_NAME"
-if ($LASTEXITCODE -ne 0) { Write-Err "SSH недоступен"; exit 2 }
-
-Write-Step "Подготовка сервера (пакеты, каталоги)"
-$prep = @'
-set -Eeuo pipefail
-export DEBIAN_FRONTEND=noninteractive
-if ! command -v python3 >/dev/null || ! command -v tar >/dev/null; then
-  apt-get update -qq
-  apt-get install -y -qq python3 python3-venv ca-certificates curl tar
-fi
-mkdir -p /opt/cslvpn
-echo "prep-ok: $(. /etc/os-release && echo "$PRETTY_NAME")"
-'@
-& ssh @sshArgs $target $prep
-if ($LASTEXITCODE -ne 0) { Write-Err "Не удалось подготовить сервер (пакеты/каталоги)"; exit 3 }
 
 # ---------------------------------------------------------------------------
-# Исходники заливаются с этого ПК по SSH: репозиторий приватный, и это избавляет
-# от токенов/ключей на сервере. Нужна распакованная папка проекта (с server/).
+# Правила передачи на сервер (важно для Windows PowerShell 5.1):
+#   * многострочные команды НЕ передаются аргументом ssh — PowerShell 5.1
+#     ломает кавычки, и на сервере получается «: invalid option name pefail»;
+#   * скрипт передаётся через stdin: `ssh target 'sudo bash -s'` + файл в stdin;
+#   * бинарные данные — отдельно через scp (bash «съедает» payload, если смешать
+#     его со скриптом в одном stdin).
+# Итого: 2 запроса пароля (scp + ssh). С ключом (-IdentityFile) — ни одного.
+# ---------------------------------------------------------------------------
+$sshBase = @("-p", "$Port", "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=30", "-o", "StrictHostKeyChecking=accept-new")
+$scpBase = @("-P", "$Port", "-o", "ConnectTimeout=20", "-o", "StrictHostKeyChecking=accept-new")
+if ($IdentityFile) {
+    $sshBase += @("-i", $identity, "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=accept-new")
+    $scpBase += @("-i", $identity, "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=accept-new")
+}
+
+function Invoke-Remote {
+    param([Parameter(Mandatory = $true)][string]$Script)
+    $file = Join-Path ([IO.Path]::GetTempPath()) ("cslvpn-remote-" + [guid]::NewGuid().ToString("N").Substring(0, 8) + ".sh")
+    try {
+        [System.IO.File]::WriteAllText($file, $Script, (New-Object System.Text.UTF8Encoding($false)))
+        Get-Content -Raw -LiteralPath $file | & ssh @sshBase $target 'sudo bash -s'
+        return $LASTEXITCODE
+    }
+    finally {
+        Remove-Item -Force $file -ErrorAction SilentlyContinue
+    }
+}
+
+# ---------------------------------------------------------------------------
+# 1. Корень проекта
 # ---------------------------------------------------------------------------
 function Test-ProjectRoot([string]$dir) {
     return (Test-Path (Join-Path $dir "server\cslvpn\main.py")) -and
            (Test-Path (Join-Path $dir "scripts\install-server.sh"))
 }
-
 function Find-ProjectRoot([string]$start) {
-    # 1) скрипт лежит в <проект>\scripts\
-    $parent = Split-Path -Parent (Split-Path -Parent $start)
-    if ($parent -and (Test-ProjectRoot $parent)) { return $parent }
-    # 2) скрипт лежит в корне проекта
-    $parent = Split-Path -Parent $start
-    if ($parent -and (Test-ProjectRoot $parent)) { return $parent }
-    # 3) поиск вверх по дереву каталогов
     $cur = Split-Path -Parent $start
     while ($cur) {
         if (Test-ProjectRoot $cur) { return $cur }
@@ -147,61 +150,88 @@ function Find-ProjectRoot([string]$start) {
     }
     return $null
 }
-
 $__here = if ($MyInvocation.MyCommand.Path) { $MyInvocation.MyCommand.Path } else { $PSCommandPath }
 $root = Find-ProjectRoot $__here
 if (-not $root) {
-    Write-Err "Не найден корень проекта (папка с server\cslvpn\main.py)."
-    Write-Err "Распакуйте архив проекта целиком (или клонируйте репозиторий) и запустите скрипт из него."
+    Write-Err "Не найден корень проекта (нужна папка с server\cslvpn\main.py)."
+    Write-Err "Распакуйте/клонируйте проект целиком и запустите scripts\Deploy-CslVpn.ps1 из него."
     exit 4
 }
-Write-Step "Исходники: $root"
+Write-Step "Проект: $root"
 
-$tmpDir = Join-Path ([IO.Path]::GetTempPath()) ("cslvpn-" + [guid]::NewGuid().ToString("N").Substring(0,8))
+# ---------------------------------------------------------------------------
+# 2. Упаковка и загрузка исходников (репозиторий приватный — git на сервере не нужен)
+# ---------------------------------------------------------------------------
+$tmpDir = Join-Path ([IO.Path]::GetTempPath()) ("cslvpn-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
 $tarPath = Join-Path $tmpDir "cslvpn-src.tgz"
-$tmpRemote = "/tmp/cslvpn-src-$(Get-Random).tgz"
 New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
 try {
-    # каталог проекта без «тяжёлых» артефактов
-    if (-not (Get-Command tar.exe -ErrorAction SilentlyContinue)) {
-        Write-Err "Не найден tar.exe (Windows 10 1803+ его содержит). Обновите Windows или используйте ssh+scp вручную."
-        exit 4
-    }
     Write-Step "Упаковка проекта"
     & tar.exe -czf $tarPath -C $root `
         --exclude=.git --exclude=__pycache__ --exclude=.venv --exclude=node_modules `
         --exclude=dist --exclude=build --exclude=.pytest_cache --exclude=data .
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path $tarPath)) { Write-Err "Ошибка упаковки проекта"; exit 4 }
+    $sizeMb = [math]::Round((Get-Item $tarPath).Length / 1MB, 2)
 
-    Write-Step "Загрузка исходников на сервер ($([math]::Round((Get-Item $tarPath).Length/1MB,2)) МБ)"
-    & scp @scpArgs $tarPath "${target}:$tmpRemote"
-    if ($LASTEXITCODE -ne 0) { Write-Err "Не удалось загрузить архив (scp). Проверьте порт/пароль SSH."; exit 4 }
+    Write-Step "Загрузка исходников на сервер ($sizeMb МБ) — 1/2, запрос пароля SSH"
+    & scp @scpBase $tarPath "${target}:/tmp/cslvpn-src.tgz"
+    if ($LASTEXITCODE -ne 0) {
+        Write-Err "Не удалось загрузить архив. Проверьте порт $Port, пользователя $User и пароль."
+        Write-Err "Если SSH вообще недоступен: ssh -p $Port $target 'echo ok'"
+        exit 2
+    }
 
-    # одинарный here-string: ничего не подставляет сам PowerShell
-    $unpack = @'
+    # -----------------------------------------------------------------------
+    # 3. Распаковка + установка + проверка одной сессией
+    # -----------------------------------------------------------------------
+    Write-Step "Установка CSL-VPN на сервере (WireGuard, SoftEther, L2TP/IPsec) — 2/2"
+    $remote = @'
 set -Eeuo pipefail
-mkdir -p /opt/cslvpn
-tar -xzf __REMOTE__ -C /opt/cslvpn
-rm -f __REMOTE__
-echo "загружено с ПК: $(date -u +%FT%TZ), ветка: __BRANCH__" > /opt/cslvpn/.cslvpn-source
-cat /opt/cslvpn/.cslvpn-source
+SUDO=""
+[ "$(id -u)" -ne 0 ] && SUDO="sudo"
+export DEBIAN_FRONTEND=noninteractive
+
+echo "[cslvpn] сервер: $(uname -sr), $(. /etc/os-release && echo "$PRETTY_NAME")"
+
+if ! command -v python3 >/dev/null; then
+  echo "[cslvpn] установка python3"
+  $SUDO apt-get update -qq
+  $SUDO apt-get install -y -qq python3 python3-venv ca-certificates curl tar coreutils
+fi
+
+$SUDO mkdir -p /opt/cslvpn
+$SUDO tar -xzf /tmp/cslvpn-src.tgz -C /opt/cslvpn
+rm -f /tmp/cslvpn-src.tgz
+echo "[cslvpn] исходники: $(cd /opt/cslvpn && ls -1 | tr '\n' ' ')"
+printf 'загружено с ПК: %s, ветка: %s\n' "$(date -u +%FT%TZ)" "__BRANCH__" | $SUDO tee /opt/cslvpn/.cslvpn-source >/dev/null
+
+echo "[cslvpn] запуск install-server.sh"
+$SUDO bash /opt/cslvpn/scripts/install-server.sh --domain "__DOMAIN__" --email "__EMAIL__" --branch "__BRANCH__" --no-certbot
+
+echo
+echo "=======================  ПРОВЕРКА  ======================="
+set +e
+systemctl --no-pager --lines=0 status cslvpn-server
+echo "--- health"
+curl -fsS http://127.0.0.1:8080/api/v1/health; echo
+echo "--- вход в панель"
+$SUDO grep -E '^CSLVPN_ADMIN_(USER|PASSWORD)=' /etc/cslvpn/server.env
+echo "--- адреса узла"
+ip -4 -o addr show scope global | awk '{print $2, $4}'
+echo "--- слушающие порты"
+ss -lntup 2>/dev/null | grep -E ':(8080|443|4443|500|4500|1701|51820|1194|5555)\b' | head -14
+echo "=========================================================="
 '@
-    $unpack = $unpack.Replace("__REMOTE__", $tmpRemote).Replace("__BRANCH__", $Branch)
-    & ssh @sshArgs $target $unpack
-    if ($LASTEXITCODE -ne 0) { Write-Err "Не удалось распаковать исходники на сервере"; exit 4 }
+    $remote = $remote.Replace("__BRANCH__", $Branch).Replace("__DOMAIN__", $Domain).Replace("__EMAIL__", $Email)
+    if ((Invoke-Remote -Script $remote) -ne 0) {
+        Write-Err "Установка завершилась ошибкой — см. вывод выше."
+        Write-Err "Повторный запуск безопасен: скрипт идемпотентен."
+        exit 5
+    }
 }
 finally {
     Remove-Item -Recurse -Force $tmpDir -ErrorAction SilentlyContinue
 }
-
-Write-Step "Установка CSL-VPN (WireGuard, SoftEther, L2TP/IPsec, systemd)"
-# TLS обслуживает внешний Nginx Proxy Manager: на узле nginx/certbot не нужны.
-$install = "bash /opt/cslvpn/scripts/install-server.sh --domain $Domain --email $Email --branch $Branch --no-certbot"
-& ssh @sshArgs $target $install
-if ($LASTEXITCODE -ne 0) { Write-Err "Установка завершилась ошибкой"; exit 4 }
-
-Write-Step "Проверка сервиса"
-& ssh @sshArgs $target "systemctl --no-pager --lines=0 status cslvpn-server; curl -fsS http://127.0.0.1:8080/api/v1/health; echo; grep -E '^CSLVPN_ADMIN_(USER|PASSWORD)=' /etc/cslvpn/server.env; echo; ip -4 -o addr show scope global | awk '{print `$2, `$4}'"
 
 Write-Host ""
 Write-Step "Готово!"

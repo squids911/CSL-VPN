@@ -60,6 +60,31 @@ NPM стоит на **отдельном сервере** и уже настро
 не устанавливаются. SSTP по умолчанию `4443/tcp` (443 занят NPM); в панели протокол
 можно включить/выключить, а порт меняется через `CSLVPN_SSTP_PORT` при установке.
 
+## 0.5. Что делает Deploy-CslVpn.ps1 (и почему 2 запроса пароля)
+
+```
+1) tar.exe → %TEMP%\cslvpn-src.tgz          (проект без .git/data/__pycache__)
+2) scp → /tmp/cslvpn-src.tgz                ← запрос пароля SSH №1
+3) ssh 'sudo bash -s' < скрипт:              ← запрос пароля SSH №2
+   python3 при необходимости → /opt/cslvpn → install-server.sh → проверки
+```
+
+Все удалённые действия передаются **скриптом через stdin** (`ssh target 'sudo bash -s'`).
+Многострочную команду нельзя передавать аргументом: Windows PowerShell 5.1 ломает
+кавычки, и на сервере получается `: invalid option name pefail`. Архив передаётся
+отдельно через `scp` — если смешать двоичный payload со скриптом в одном stdin,
+`bash` съедает данные и `base64`/`tar` падают.
+
+Хотите один запрос пароля — поставьте ключ:
+
+```powershell
+ssh-keygen -t ed25519 -f $env:USERPROFILE\.ssh\cslvpn_ed25519
+type $env:USERPROFILE\.ssh\cslvpn_ed25519.pub | ssh -p 55777 root@37.17.55.196 "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys"
+.\scripts\Deploy-CslVpn.ps1 -Server 37.17.55.196 -Port 55777 -IdentityFile ~\.ssh\cslvpn_ed25519
+```
+
+Повторный запуск безопасен (идемпотентно): код перезаливается, сервис перезапускается.
+
 ## 0.4. Где запускать скрипт (важно)
 
 Скрипт должен запускаться **из распакованной папки проекта**, где рядом лежат `server/`
