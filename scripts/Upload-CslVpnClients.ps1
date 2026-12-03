@@ -83,17 +83,26 @@ function Fail($m) { Write-Host "[cslvpn] ОШИБКА: $m" -ForegroundColor Red;
 # сканируем ключ заново. Сообщаем, как проверить, что узел тот самый.
 function Update-NodeHostKey([string]$hostName, [int]$sshPort) {
     $known = Join-Path $env:USERPROFILE ".ssh\known_hosts"
-    $hasOld = $false
     if (Test-Path $known) {
-        $hasOld = [bool](Select-String -Path $known -Pattern ([regex]::Escape($hostName)) -Quiet)
-        if ($hasOld) {
-            Copy-Item $known "$known.bak-$(Get-Date -Format yyyyMMdd-HHmmss)" -Force
+        # ssh-keygen -R падает с «invalid line», если в файле есть битые строки —
+        # поэтому всегда работаем с бэкапом и чиним только повреждённые строки.
+        $backup = "$known.bak-$(Get-Date -Format yyyyMMdd-HHmmss)"
+        Copy-Item $known $backup -Force
+        $lines = [System.IO.File]::ReadAllLines($known)
+        $good = @($lines | Where-Object { Test-KnownHostsLine $_ })
+        if ($good.Count -ne $lines.Count) {
+            $bad = $lines.Count - $good.Count
+            Write-Warn "в known_hosts $bad повреждённых строк — они удалены (бэкап: $backup)"
+            [System.IO.File]::WriteAllLines($known, $good, (New-Object System.Text.UTF8Encoding($false)))
         }
+        foreach ($h in @($hostName, "[${hostName}]:$sshPort")) {
+            $rc = Invoke-Native @("ssh-keygen", "-R", $h)
+            if ($rc -ne 0) { Write-Warn "ssh-keygen -R $h вернул $rc" }
+        }
+        Write-Step "запись ключа для $hostName обновлена (бэкап known_hosts: $backup)"
+    } else {
+        Write-Step "known_hosts ещё нет — ключ узла будет принят при первом подключении"
     }
-    foreach ($h in @($hostName, "[${hostName}]:$sshPort")) {
-        & ssh-keygen -R $h 2>&1 | ForEach-Object { Write-Host "  $_" }
-    }
-    Write-Step "старая запись ключа для $hostName обновлена (бэкап known_hosts сохранён)"
 
     $scan = & ssh-keyscan -T 5 -p $sshPort -t rsa,ecdsa,ed25519 $hostName 2>$null
     if ($scan) {
@@ -105,6 +114,23 @@ function Update-NodeHostKey([string]$hostName, [int]$sshPort) {
         foreach ($f in $fps) { Write-Host "    $f" }
         Write-Host "  Сверьте отпечаток с узлом: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub" -ForegroundColor DarkYellow
     }
+}
+
+# Строка known_hosts: «хост[,хост] тип base64 [комментарий]».
+# Допускаются маркеры @cert-authority/@revoked и хешированные имена (|1|...).
+# Битые строки (частая причина «invalid line» в ssh-keygen -R) отбрасываются.
+function Test-KnownHostsLine([string]$line) {
+    $t = $line.Trim()
+    if ($t -eq "" -or $t.StartsWith("#")) { return $true }
+    if ($t -match '^@(cert-authority|revoked)\s+') {
+        $t = ($t -split '\s+', 2)[1]
+    }
+    $parts = $t -split '\s+'
+    if ($parts.Count -lt 3) { return $false }
+    if ($parts[0] -eq "") { return $false }
+    if ($parts[1] -notmatch '^(ssh-(rsa|dss|ed25519)|ecdsa-sha2-nistp(256|384|521)|sk-(ssh-ed25519|ecdsa-sha2-nistp256)(@openssh\.com)?|rsa-sha2-(256|512)|ssh-rsa-cert[^\s]*|ecdsa-sha2-nistp256-cert[^\s]*|ssh-ed25519-cert[^\s]*)(@openssh\.com)?$') { return $false }
+    if ($parts[2] -notmatch '^[A-Za-z0-9+/]+={0,2}$') { return $false }
+    return $true
 }
 
 # --- проверки -----------------------------------------------------------------
