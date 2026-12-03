@@ -41,7 +41,7 @@ set -Eeuo pipefail
 
 HOST=""; PORT=22; USER_NAME="root"; KEY=""; DOMAIN="v.csl.by"
 BRANCH=""; REPO="squids911/CSL-VPN"; FROM_DIR=""; VERSION=""; DRY=0; LOCAL=0
-RUN_ID_ARG=""; TOKEN_FILE=""; AUTO_LOCAL=0; LIST=0; FROM_FILE=""
+RUN_ID_ARG=""; TOKEN_FILE=""; AUTO_LOCAL=0; LIST=0; FROM_FILE=""; STATUS=0
 DEST=""   # узнаём на сервере (может быть /var/lib/cslvpn/downloads или иной)
 
 usage() {
@@ -63,6 +63,7 @@ while [[ $# -gt 0 ]]; do
         --local) LOCAL=1; shift ;;
         --run) RUN_ID_ARG="$2"; shift 2 ;;
         --list) LIST=1; shift ;;
+        --status) STATUS=1; shift ;;
         --from-file) FROM_FILE="$2"; shift 2 ;;
         --token-file) TOKEN_FILE="$2"; shift 2 ;;
         --dry-run) DRY=1; shift ;;
@@ -113,6 +114,33 @@ run_remote() {
 # --------------------------------------------------------------------------- #
 WORK="$(mktemp -d -t cslvpn-artifacts-XXXXXX)"
 trap 'rm -rf "$WORK"' EXIT
+
+# --- режим --status: что уже лежит на узле и отдаётся ли по HTTP -----------------
+if [[ $STATUS -eq 1 ]]; then
+    # без -H считаем, что запущено на самом узле (как и остальные режимы)
+    [[ -z "$HOST" ]] && LOCAL=1
+    if [[ $LOCAL -eq 1 ]]; then
+        # локально берём окружение юнита, иначе — CSLVPN_DATA, иначе значение по умолчанию
+        # || true: без systemd (контейнер) пайплайн завершится ошибкой — это не повод падать
+        data="$(systemctl show cslvpn-server.service -p Environment --value 2>/dev/null |
+                tr ' ' '\n' | awk -F= '/^CSLVPN_DATA=/{print $2}' || true)"
+        [[ -n "$data" ]] || data="${CSLVPN_DATA:-/var/lib/cslvpn}"
+    else
+        data="$(run_remote 'systemctl show cslvpn-server.service -p Environment --value 2>/dev/null |
+                tr " " "\n" | awk -F= "/^CSLVPN_DATA=/{print \$2}"' || true)"
+        [[ -n "$data" ]] || data=/var/lib/cslvpn
+    fi
+    dest="${data%/}/downloads"
+    log "каталог выгрузки: $dest"
+    run_remote "ls -l '$dest' 2>/dev/null || echo '  (каталога нет — выгрузок ещё не было)'"
+    log "проверка раздачи (curl 127.0.0.1:8080):"
+    run_remote "for f in \$(ls '$dest' 2>/dev/null); do
+          code=\$(curl -s -o /dev/null -w '%{http_code}' -m 5 \"http://127.0.0.1:8080/download/\$f\")
+          printf '    %-45s HTTP %s\n' \"\$f\" \"\$code\"
+        done"
+    log "сервис: $(run_remote 'systemctl is-active cslvpn-server.service 2>/dev/null || echo unknown')"
+    exit 0
+fi
 
 if [[ -n "$FROM_FILE" ]]; then
     [[ -f "$FROM_FILE" ]] || die "нет файла $FROM_FILE"

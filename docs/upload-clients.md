@@ -217,6 +217,16 @@ read -rsp "GitHub token: " t && printf '%s' "$t" > ~/.cslvpn-gh-token; echo; uns
   `bash scripts/build-client-deb.sh 0.1.0 && bash scripts/build-client-rpm.sh 0.1.0`
   (для этого на узле нужен репозиторий; пакеты появятся в `packaging/*/dist/`).
 
+## 2г. Проверить, что уже лежит на узле
+
+```powershell
+& (Get-ChildItem .\scripts\Invoke-CslVpnNodeScript.ps1).FullName -Server 10.254.100.252 `
+    -Script upload-client-artifacts.sh -ScriptArgs "--status"
+```
+
+Показывает каталог выгрузки, файлы с размерами, HTTP-код каждого файла через
+`http://127.0.0.1:8080/download/<файл>` и состояние сервиса. Ничего не меняет.
+
 ## 3. Проверка
 
 | Что | Где |
