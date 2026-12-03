@@ -4,7 +4,7 @@
 
 | Угроза | Контрмера |
 |---|---|
-| Кража пароля администратора | PBKDF2-SHA256 210k, лимит попыток (задел на fail2ban), журнал `auth.failed` |
+| Кража пароля администратора | PBKDF2-SHA256 210k, лимит попыток (задел на fail2ban), журнал `auth.failed`; смена своего пароля — «Настройки → Мой пароль», сброс забытого — `scripts/reset-admin-password.sh` |
 | Кража cookie панели | HttpOnly + SameSite=Lax + Secure, HMAC-подпись с TTL, отзыв = деактивация админа |
 | CSRF на формы панели | CSRF-cookie + скрытое поле в каждой форме, `hmac.compare_digest` |
 | Подмена клиентского токена | HMAC-подпись, scope `agent` vs `admin`, привязка к `member_id` |

@@ -331,3 +331,69 @@ class TestCookieSecurity:
         assert r.status_code in (200, 303)
         assert "cslvpn_session" in client.cookies
         assert client.get("/", follow_redirects=False).status_code == 200
+
+class TestPasswordChange:
+    """Смена пароля: своя в /settings и сброс другому админу главным админом."""
+
+    def test_change_own_password_flow(self, admin_client, csrf, db):
+        from cslvpn.crypto import verify_password
+        from cslvpn.models import AdminUser
+
+        user = db.scalar(select(AdminUser).where(AdminUser.username == "admin"))
+        before = user.password_hash
+
+        # неверный текущий пароль — отказ
+        r = admin_client.post("/settings/password", data={
+            "csrf": csrf, "current_password": "wrong-password",
+            "new_password": "N3w-Passw0rd!", "new_password2": "N3w-Passw0rd!"},
+            follow_redirects=False)
+        assert "err=" in r.headers["location"]
+
+        # пароли не совпадают — отказ
+        r = admin_client.post("/settings/password", data={
+            "csrf": csrf, "current_password": "Admin!2345",
+            "new_password": "N3w-Passw0rd!", "new_password2": "N3w-Passw0rd?!"},
+            follow_redirects=False)
+        assert "err=" in r.headers["location"]
+
+        # успешная смена
+        r = admin_client.post("/settings/password", data={
+            "csrf": csrf, "current_password": "Admin!2345",
+            "new_password": "N3w-Passw0rd!", "new_password2": "N3w-Passw0rd!"},
+            follow_redirects=False)
+        assert "ok=" in r.headers["location"]
+        db.expire_all()
+        user = db.scalar(select(AdminUser).where(AdminUser.username == "admin"))
+        assert user.password_hash != before
+        assert verify_password("N3w-Passw0rd!", user.password_hash)
+
+        # возвращаем как было, чтобы не ломать другие тесты сессии
+        admin_client.post("/settings/password", data={
+            "csrf": csrf, "current_password": "N3w-Passw0rd!",
+            "new_password": "Admin!2345", "new_password2": "Admin!2345"},
+            follow_redirects=False)
+
+    def test_change_page_available(self, admin_client):
+        page = admin_client.get("/settings").text
+        assert '/settings/password' in page and "Мой пароль" in page
+
+    def test_reset_other_admin_password(self, admin_client, csrf, db):
+        from cslvpn.crypto import verify_password
+        from cslvpn.models import AdminUser
+
+        other = db.scalar(select(AdminUser).where(AdminUser.username == "operator-test"))
+        if not other:
+            from cslvpn.crypto import hash_password
+
+            other = AdminUser(username="operator-test", password_hash=hash_password("Op!2345678"),
+                              role="operator")
+            db.add(other)
+            db.commit()
+            db.refresh(other)
+        r = admin_client.post(f"/settings/admins/{other.id}/password",
+                              data={"csrf": csrf, "new_password": "R3set-Pass!X"},
+                              follow_redirects=False)
+        assert "ok=" in r.headers["location"]
+        db.expire_all()
+        other = db.get(AdminUser, other.id)
+        assert verify_password("R3set-Pass!X", other.password_hash)

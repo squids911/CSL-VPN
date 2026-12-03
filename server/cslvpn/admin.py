@@ -1024,6 +1024,55 @@ def settings_page(request: Request, admin: AdminUser = Depends(current_admin), d
     )
 
 
+@web.post("/settings/password")
+def settings_change_own_password(
+    request: Request,
+    current_password: str = Form(""),
+    new_password: str = Form(""),
+    new_password2: str = Form(""),
+    csrf: str = Form(""),
+    admin: AdminUser = Depends(require_superadmin),
+    db: Session = Depends(get_db),
+):
+    """Смена собственного пароля. Логин не прерывается: сессия подписана отдельно."""
+    _check_csrf(request, csrf)
+    if not verify_password(current_password, admin.password_hash):
+        return _redirect("/settings", err="Текущий пароль указан неверно")
+    if len(new_password) < 10:
+        return _redirect("/settings", err="Новый пароль должен быть не короче 10 символов")
+    if new_password != new_password2:
+        return _redirect("/settings", err="Пароли не совпадают")
+    if new_password == current_password:
+        return _redirect("/settings", err="Новый пароль совпадает с текущим")
+    admin.password_hash = hash_password(new_password)
+    audit(db, actor=admin.username, action="admin.password", target=admin.username,
+          details="самостоятельно", source="web")
+    db.commit()
+    return _redirect("/settings", msg="Пароль изменён")
+
+
+@web.post("/settings/admins/{admin_id}/password")
+def settings_reset_admin_password(
+    admin_id: int,
+    request: Request,
+    new_password: str = Form(""),
+    csrf: str = Form(""),
+    admin: AdminUser = Depends(require_superadmin),
+    db: Session = Depends(get_db),
+):
+    """Сброс пароля другому администратору (только роль admin)."""
+    _check_csrf(request, csrf)
+    target = db.get(AdminUser, admin_id)
+    if not target:
+        raise HTTPException(404)
+    if len(new_password) < 10:
+        return _redirect("/settings", err="Пароль должен быть не короче 10 символов")
+    target.password_hash = hash_password(new_password)
+    audit(db, actor=admin.username, action="admin.password.reset", target=target.username)
+    db.commit()
+    return _redirect("/settings", msg=f"Пароль «{target.username}» изменён")
+
+
 @web.post("/settings/admins")
 def settings_admin_create(
     request: Request,

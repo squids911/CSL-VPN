@@ -218,6 +218,23 @@ sudo -u cslvpn bash -c 'set -a; . /etc/cslvpn/server.env; set +a; cd /opt/cslvpn
 Права: каталог кода `/opt/cslvpn` принадлежит **root**, служба работает под `cslvpn`
 (ей достаточно чтения), данные — `/var/lib/cslvpn` (владелец `cslvpn`).
 
+## 5.3. Пароль администратора панели
+
+* **Смена своего пароля** — панель → **Настройки → «Мой пароль»** (нужен текущий пароль,
+  минимум 10 символов). Действующая сессия сохраняется.
+* **Сброс другому администратору** — там же, в таблице администраторов, кнопка
+  «Сбросить пароль» (доступна роли `admin`).
+* **Забыли пароль (нет доступа)** — с сервера:
+
+```bash
+sudo bash /opt/cslvpn/scripts/reset-admin-password.sh            # admin + случайный пароль
+sudo bash /opt/cslvpn/scripts/reset-admin-password.sh admin 'МойНовыйПароль1'
+```
+
+Скрипт правит `password_hash` в БД, включает учётку, пишет событие `admin.password.reset`
+в журнал и обновляет `CSLVPN_ADMIN_PASSWORD` в `/etc/cslvpn/server.env`.
+Перезапуск службы не требуется.
+
 ## 6. PostgreSQL вместо SQLite (свыше ~500 устройств)
 
 ```bash

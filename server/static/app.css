@@ -140,7 +140,9 @@ input[type=checkbox] { width: auto; accent-color: var(--accent); }
 .hint { color: var(--muted); font-size: 12.5px; }
 .kv { display: grid; grid-template-columns: 190px 1fr; gap: 10px; align-items: baseline; margin: 6px 0; font-size: 13px; }
 .kv span { color: var(--muted); font-size: 12px; }
-.btn-row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.btn-row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; align-items: center; }
+.inline-form { display: flex; gap: 6px; align-items: center; margin: 0; }
+.inline-form input { padding: 5px 8px; font-size: 12px; }
 .btn-row form { margin: 0; }
 
 pre.mono {

@@ -17,8 +17,14 @@
           <td>{% if a.is_active %}<span class="tag green">активен</span>{% else %}<span class="tag red">отключён</span>{% endif %}</td>
           <td>
             {% if admin.is_admin and a.id != admin.id %}
-            <form method="post" action="/settings/admins/{{ a.id }}/toggle">{{ csrf_input(csrf) }}
-              <button class="btn small" type="submit">{{ 'Отключить' if a.is_active else 'Включить' }}</button></form>
+            <div class="btn-row">
+              <form method="post" action="/settings/admins/{{ a.id }}/toggle">{{ csrf_input(csrf) }}
+                <button class="btn small" type="submit">{{ 'Отключить' if a.is_active else 'Включить' }}</button></form>
+              <form method="post" action="/settings/admins/{{ a.id }}/password" class="inline-form">{{ csrf_input(csrf) }}
+                <input name="new_password" type="password" minlength="10" placeholder="новый пароль"
+                       autocomplete="new-password" style="width:150px">
+                <button class="btn small" type="submit">Сбросить пароль</button></form>
+            </div>
             {% endif %}
           </td>
         </tr>
@@ -45,7 +51,20 @@
   </div>
 
   <div class="card">
-    <h2>Параметры сервера</h2>
+    <h2>Мой пароль</h2>
+    <p class="hint">Вход в панель: <b>{{ admin.username }}</b>.
+      Минимум 10 символов; после смены текущая сессия остаётся активной.</p>
+    <form method="post" action="/settings/password" class="form">
+      {{ csrf_input(csrf) }}
+      <label>Текущий пароль <input name="current_password" type="password" required autocomplete="current-password"></label>
+      <label>Новый пароль <input name="new_password" type="password" minlength="10" required autocomplete="new-password"></label>
+      <label>Новый пароль ещё раз <input name="new_password2" type="password" minlength="10" required autocomplete="new-password"></label>
+      <button class="btn primary" type="submit">Сменить пароль</button>
+    </form>
+    <p class="hint">Забыли пароль? На сервере:
+      <code class="mono">sudo bash /opt/cslvpn/scripts/reset-admin-password.sh admin</code></p>
+
+    <h2 style="margin-top:22px">Параметры сервера</h2>
     <p class="kv"><span>Домен</span><code class="mono">{{ settings.domain }}</code></p>
     <p class="kv"><span>Публичный ключ WireGuard</span><code class="mono">{{ server_pubkey }}</code></p>
     <p class="kv"><span>Режим WireGuard</span><code class="mono">{{ settings.wg_mode }}</code></p>
