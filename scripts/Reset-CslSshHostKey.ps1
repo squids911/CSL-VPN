@@ -37,6 +37,43 @@ function Write-Step($m) { Write-Host "[known_hosts] $m" -ForegroundColor Cyan }
 function Write-Warn($m) { Write-Host "[known_hosts] $m" -ForegroundColor Yellow }
 function Fail($m) { Write-Host "[known_hosts] ОШИБКА: $m" -ForegroundColor Red; exit 1 }
 
+# ssh-keyscan/ssh-keygen: берём только stdout. Баннер «# host:22 SSH-2.0-…»
+# приходит в stderr, а при $ErrorActionPreference = "Stop" PowerShell 5.1
+# превращает его в фатальную NativeCommandError — поэтому вызываем здесь.
+
+# ssh/scp/ssh-keygen пишут служебные сообщения в stderr: при
+# $ErrorActionPreference = "Stop" PowerShell 5.1 делает из них фатальную ошибку.
+function Invoke-Native([string[]]$argv) {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $exe = $argv[0]
+        $rest = @()
+        if ($argv.Length -gt 1) { $rest = $argv[1..($argv.Length - 1)] }
+        & $exe @rest 2>&1 | ForEach-Object { Write-Host "  $_" }
+    } catch {
+        Write-Host "  $_" -ForegroundColor DarkYellow
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+    return $LASTEXITCODE
+}
+
+function Get-NativeStdout([string[]]$argv) {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $exe = $argv[0]
+        $rest = @()
+        if ($argv.Length -gt 1) { $rest = $argv[1..($argv.Length - 1)] }
+        return @(& $exe @rest 2>$null)
+    } catch {
+        return @()
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
 if ($Server -notmatch '^[A-Za-z0-9_.:-]+$') { Fail "недопустимый адрес: $Server" }
 
 $known = Join-Path $env:USERPROFILE ".ssh\known_hosts"
@@ -55,7 +92,7 @@ if (Test-Path $known) {
             if ($parts.Length -lt 2) { continue }
             $tmp = Join-Path $env:TEMP ("hk-" + [guid]::NewGuid().ToString("N"))
             Set-Content -Path $tmp -Value ($parts[0] + " " + $parts[1]) -NoNewline
-            $fp = & ssh-keygen -l -f $tmp 2>$null
+            $fp = (Get-NativeStdout @("ssh-keygen", "-l", "-f", $tmp)) -join " "
             Remove-Item $tmp -ErrorAction SilentlyContinue
             Write-Host ("    строка {0}: {1}" -f $l.LineNumber, $fp)
         }
@@ -64,13 +101,13 @@ if (Test-Path $known) {
 
 # --- 2. что отдаёт узел сейчас ------------------------------------------------
 Write-Step "узел $Server`:$Port отдаёт:"
-$scan = & ssh-keyscan -T 5 -p $Port -t rsa,ecdsa,ed25519 $Server 2>$null
+$scan = Get-NativeStdout @("ssh-keyscan", "-T", "5", "-p", "$Port", "-t", "rsa,ecdsa,ed25519", $Server)
 if (-not $scan) {
     Write-Warn "ssh-keyscan не получил ключей (узел недоступен или закрыт)"
 } else {
     $tmpAll = Join-Path $env:TEMP ("scan-" + [guid]::NewGuid().ToString("N"))
     Set-Content -Path $tmpAll -Value $scan
-    $fps = & ssh-keygen -lf $tmpAll 2>$null
+    $fps = Get-NativeStdout @("ssh-keygen", "-lf", $tmpAll)
     Remove-Item $tmpAll -ErrorAction SilentlyContinue
     foreach ($f in $fps) { Write-Host "    $f" }
 
@@ -95,7 +132,8 @@ if (Test-Path $known) {
     Write-Step "бэкап: $backup"
 }
 foreach ($h in @($Server, "[${Server}]:$Port")) {
-    & ssh-keygen -R $h 2>&1 | ForEach-Object { Write-Host "  $_" }
+    $rc = Invoke-Native @("ssh-keygen", "-R", $h)
+    if ($rc -ne 0) { Write-Warn "ssh-keygen -R $h вернул $rc" }
 }
 
 Write-Step "готово. Проверка:"

@@ -145,6 +145,36 @@ def check(path: Path) -> list[str]:
         problems.append(f"не закрыто {parens} круглых скобок")
 
     problems += check_callable_helpers(text)
+    problems += check_native_calls(text)
+    return problems
+
+
+# Внешние команды, которые пишут в stderr. При $ErrorActionPreference = "Stop"
+# PowerShell 5.1 превращает такие сообщения в фатальную NativeCommandError.
+# Разрешено только внутри Invoke-Native / Get-NativeStdout.
+# Ищем именно вызов: & ssh-keyscan …, (ssh-keyscan …), | ssh-keygen … —
+# упоминание имени в тексте сообщения (Write-Step "... ssh-keyscan ...") не считаем.
+_NATIVE_BAD = re.compile(r"(?:^|[;|(]|&)\s*&?\s*(ssh-keyscan|ssh-keygen|ssh-copy-id)\b")
+_NATIVE_ALLOW_HINT = "вызывайте через Invoke-Native или Get-NativeStdout"
+
+
+def check_native_calls(text: str) -> list[str]:
+    problems: list[str] = []
+    for no, line in enumerate(text.splitlines(), 1):
+        if line.lstrip().startswith("#"):
+            continue
+        # внутри функций-обёрток запрет не действует
+        if "& $exe @rest" in line or "$exe @rest" in line:
+            continue
+        # выкидываем содержимое строковых литералов ("..."/'...'), чтобы имя
+        # команды в тексте сообщения не считалось вызовом
+        code = re.sub(r"'[^']*'|\"[^\"]*\"", '""', line)
+        m = _NATIVE_BAD.search(code)
+        if m:
+            problems.append(
+                f"строка {no}: прямой вызов {m.group(1)} — {_NATIVE_ALLOW_HINT} "
+                f"(иначе stderr уронит скрипт на PowerShell 5.1)"
+            )
     return problems
 
 

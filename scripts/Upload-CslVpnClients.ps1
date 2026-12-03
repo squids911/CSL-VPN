@@ -72,6 +72,24 @@ function Invoke-Native([string[]]$argv) {
     return $LASTEXITCODE
 }
 
+# ssh-keyscan/ssh-keygen: берём только stdout. Баннер «# host:22 SSH-2.0-…»
+# приходит в stderr, а при $ErrorActionPreference = "Stop" PowerShell 5.1
+# превращает его в фатальную NativeCommandError — поэтому вызываем здесь.
+function Get-NativeStdout([string[]]$argv) {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $exe = $argv[0]
+        $rest = @()
+        if ($argv.Length -gt 1) { $rest = $argv[1..($argv.Length - 1)] }
+        return @(& $exe @rest 2>$null)
+    } catch {
+        return @()
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
 function Write-Step($m) { Write-Host "[cslvpn] $m" -ForegroundColor Cyan }
 function Write-Warn($m) { Write-Host "[cslvpn] $m" -ForegroundColor Yellow }
 function Fail($m) { Write-Host "[cslvpn] ОШИБКА: $m" -ForegroundColor Red; exit 1 }
@@ -104,11 +122,11 @@ function Update-NodeHostKey([string]$hostName, [int]$sshPort) {
         Write-Step "known_hosts ещё нет — ключ узла будет принят при первом подключении"
     }
 
-    $scan = & ssh-keyscan -T 5 -p $sshPort -t rsa,ecdsa,ed25519 $hostName 2>$null
+    $scan = Get-NativeStdout @("ssh-keyscan", "-T", "5", "-p", "$sshPort", "-t", "rsa,ecdsa,ed25519", $hostName)
     if ($scan) {
         $tmp = Join-Path $env:TEMP ("scan-" + [guid]::NewGuid().ToString("N"))
         Set-Content -Path $tmp -Value $scan
-        $fps = & ssh-keygen -lf $tmp 2>$null
+        $fps = Get-NativeStdout @("ssh-keygen", "-lf", $tmp)
         Remove-Item $tmp -ErrorAction SilentlyContinue
         Write-Step "узел ${hostName}:$sshPort отдаёт:"
         foreach ($f in $fps) { Write-Host "    $f" }
@@ -181,13 +199,13 @@ if (-not $StrictHostKey) {
 if ($ShowHostKeys -or $FixHostKey) {
     # явный запрос: показать ключи узла и/или сбросить запись (см. Update-NodeHostKey)
     Write-Step "Ключи, которые отдаёт узел ${Server}:$Port (ssh-keyscan):"
-    $scan = & ssh-keyscan -T 5 -p $Port -t rsa,ecdsa,ed25519 $Server 2>$null
+    $scan = Get-NativeStdout @("ssh-keyscan", "-T", "5", "-p", "$Port", "-t", "rsa,ecdsa,ed25519", $Server)
     if (-not $scan) {
         Write-Warn "ssh-keyscan ничего не вернул (узел недоступен или закрыт доступ)"
     } else {
         $tmpAll = Join-Path $env:TEMP ("scan-" + [guid]::NewGuid().ToString("N"))
         Set-Content -Path $tmpAll -Value $scan
-        $fps = & ssh-keygen -lf $tmpAll 2>$null
+        $fps = Get-NativeStdout @("ssh-keygen", "-lf", $tmpAll)
         Remove-Item $tmpAll -ErrorAction SilentlyContinue
         foreach ($f in $fps) { Write-Host "    $f" }
     }
