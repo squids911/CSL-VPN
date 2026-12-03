@@ -130,17 +130,63 @@ function Get-CandidateKeys([string]$explicit) {
     return $found
 }
 
-# Путь из чата/почты часто приезжает как markdown-ссылка:
+# Путь из чата/почты часто приезжает как markdown-ссылка, иногда с кириллическими
+# скобками и в кавычках целиком:
 #   "$env:USERPROFILE\Downloads\[cslvpn-windows-client.zip](http://cslvpn-windows-client.zip)"
-# Разбираем такую строку и при необходимости ищем свежий файл в Downloads.
-function Resolve-InputPath([string]$path, [string]$fallbackPattern, [string]$fallbackDir) {
+#   -ArtifactsZip "[cslvpn-windows-client.zip](http://...), [cslvpn-linux-packages.zip](http://...)"
+# Разбираем такую строку (запятая, точка с запятой, кавычки) и при необходимости
+# ищем свежий файл в Downloads. Список разбираем здесь, а не в -ArtifactsZip:
+# PowerShell режет массив по запятой только в аргументах, а строка из чата
+# остаётся одной строкой.
+# Символы, которые прилипают к путям из чата: кавычки (в т.ч. типографские),
+# неразрывные пробелы, невидимые ZWSP/BOM, юникод-скобки.
+$script:PathJunk = [char[]]@(
+    [char]0x0022, [char]0x0027, [char]0x2018, [char]0x2019, [char]0x201C, [char]0x201D,
+    [char]0x00AB, [char]0x00BB, [char]0x200B, [char]0xFEFF, [char]0x00A0, [char]0x202F,
+    [char]0xFF08, [char]0xFF09, [char]0xFF3B, [char]0xFF3D, [char]0x0432, [char]0x0020,
+    [char]0x0009, [char]0x000D, [char]0x000A)
+
+# Строка из чата может приехать с markdown-разметкой, типографскими кавычками,
+# неразрывными пробелами и юникод-скобками. Приводим её к одному виду.
+function ConvertTo-CleanPath([string]$raw) {
+    if (-not $raw) { return "" }
+    $t = $raw
+    $pairs = @(
+        @([char]0xFF08, "("), @([char]0xFF09, ")"), @([char]0xFF3B, "["), @([char]0xFF3D, "]"),
+        @([char]0x201C, [char]0x0022), @([char]0x201D, [char]0x0022),
+        @([char]0x00AB, [char]0x0022), @([char]0x00BB, [char]0x0022),
+        @([char]0x2018, [char]0x0027), @([char]0x2019, [char]0x0027))
+    foreach ($pair in $pairs) { $t = $t.Replace($pair[0], $pair[1]) }
+    return $t.Trim($script:PathJunk)
+}
+
+function Split-InputList([string]$raw) {
+    if (-not $raw) { return @() }
+    $text = ConvertTo-CleanPath $raw
+    $out = @()
+    foreach ($part in ($text -split '\s*[,;]\s*')) {
+        $t = ConvertTo-CleanPath $part
+        if ($t) { $out += $t }
+    }
+    return $out
+}
+
+function Resolve-InputPath([string]$path, [string]$fallbackDir) {
     if ($path) {
-        $clean = $path.Trim().Trim('"', "'")
-        if ($clean -match '^\[(?<name>[^\]]+)\]\((?<url>[^)]+)\)$') {
-            $clean = $Matches['name']
-            Write-Warn "путь был в виде markdown-ссылки — использую имя: $clean"
+        $clean = ConvertTo-CleanPath $path
+        # markdown-ссылка: берём подпись, иначе filename/title из URL
+        if ($clean -match '^\[(?<name>[^\]]*)\]\((?<url>[^)\s]+)[^)]*\)$') {
+            $label = $Matches['name'].Trim()
+            $url = $Matches['url'].Trim()
+            $leafUrl = ($url -split '[?#]')[0].TrimEnd('/')
+            $leafUrl = $leafUrl.Substring($leafUrl.LastIndexOf('/') + 1)
+            $candidate = if ($label -and $label -match '\.\w{2,5}$') { $label } else { $leafUrl }
+            if ($candidate -and $candidate -ne $clean) {
+                Write-Warn "путь был в виде markdown-ссылки — использую имя: $candidate"
+            }
+            $clean = $candidate
         }
-        if (Test-Path $clean) { return (Resolve-Path $clean).Path }
+        if (Test-Path $clean) { return (Resolve-Path $clean | Select-Object -First 1).Path }
 
         # файла нет: ищем по имени, затем — самый свежий подходящий
         $dir = if ($fallbackDir) { $fallbackDir } else { Split-Path -Parent $clean }
@@ -151,14 +197,6 @@ function Resolve-InputPath([string]$path, [string]$fallbackPattern, [string]$fal
             if ($byName) {
                 Write-Warn "файл найден по имени: $($byName.FullName)"
                 return $byName.FullName
-            }
-            if ($fallbackPattern) {
-                $newest = Get-ChildItem -Path $dir -Filter $fallbackPattern -File -ErrorAction SilentlyContinue |
-                    Sort-Object LastWriteTime -Descending | Select-Object -First 1
-                if ($newest) {
-                    Write-Warn "взял самый свежий подходящий файл: $($newest.FullName) ($($newest.LastWriteTime))"
-                    return $newest.FullName
-                }
             }
         }
         Fail "нет файла $path"
@@ -241,23 +279,36 @@ foreach ($cmd in @("ssh", "scp")) {
     }
 }
 
+$downloads = Join-Path $env:USERPROFILE "Downloads"
+$ArtifactsZip = @(foreach ($raw in $ArtifactsZip) { Split-InputList $raw } | Where-Object { $_ })
 if ($ArtifactsZip.Count -gt 0) {
+    # "-ArtifactsZip a.zip, b.zip" приходит массивом, а строка из чата — строкой;
+    # разбор одинаков: Split-InputList выше уже разложил оба случая.
     $resolved = @()
     foreach ($z in $ArtifactsZip) {
-        $r = Resolve-InputPath $z "cslvpn-*.zip" (Join-Path $env:USERPROFILE "Downloads")
+        $r = ""
+        $r = Resolve-InputPath $z $downloads
         if ($r) { $resolved += $r }
+        else { Write-Warn "не нашёл $z — подставлю свежие cslvpn-*.zip из Downloads" }
     }
-    if ($resolved.Count -eq 0) {
-        # не указали конкретный — берём все cslvpn-*.zip из Downloads
-        Write-Warn "имена не указаны — беру все cslvpn-*.zip из Downloads"
-        $resolved = @(Get-ChildItem (Join-Path $env:USERPROFILE "Downloads") -Filter "cslvpn-*.zip" -File -ErrorAction SilentlyContinue |
-                      Sort-Object LastWriteTime -Descending | Select-Object -First 5 | ForEach-Object { $_.FullName })
-        if ($resolved.Count -eq 0) { Fail "в Downloads нет ни одного cslvpn-*.zip" }
+    if ($resolved.Count -eq 0 -or $resolved.Count -lt $ArtifactsZip.Count) {
+        $pool = @(Get-ChildItem $downloads -Filter "cslvpn-*.zip" -File -ErrorAction SilentlyContinue |
+                  Sort-Object LastWriteTime -Descending | Select-Object -First 5 | ForEach-Object { $_.FullName })
+        if ($pool.Count -eq 0) {
+            Fail ("архивы не найдены. Скачайте их в браузере: Actions -> нужный запуск -> Artifacts " +
+                  "(cslvpn-windows-client.zip, cslvpn-linux-packages.zip) и повторите. " +
+                  "Либо укажите каталог: -ArtifactsDir <папка с распакованными файлами>")
+        }
+        if ($resolved.Count -eq 0) {
+            Write-Warn "беру свежие архивы из Downloads: $(($pool | ForEach-Object { Split-Path -Leaf $_ }) -join ', ')"
+        }
+        foreach ($p in $pool) { if ($resolved -notcontains $p) { $resolved += $p } }
     }
-    $ArtifactsZip = $resolved
+    $ArtifactsZip = @($resolved | Select-Object -Unique)
+    Write-Step ("найдены архивы: " + (($ArtifactsZip | ForEach-Object { Split-Path -Leaf $_ }) -join ", "))
 }
 if ($ArtifactsDir) {
-    $ArtifactsDir = Resolve-InputPath $ArtifactsDir "" ""
+    $ArtifactsDir = Resolve-InputPath $ArtifactsDir ""
     if (-not (Test-Path $ArtifactsDir -PathType Container)) { Fail "не каталог: $ArtifactsDir" }
 }
 
@@ -342,9 +393,11 @@ $remoteArgs = @("--domain", $Domain)   # без -Server на узле режим
 
 if ($ArtifactsZip.Count -gt 0) {
     $remoteArgs += @("--from-file", (($ArtifactsZip | ForEach-Object { "/tmp/" + (Split-Path -Leaf $_) }) -join ","))
+    $idx = 0
     foreach ($zip in $ArtifactsZip) {
+        $idx++
         $remoteZip = "/tmp/" + (Split-Path -Leaf $zip)
-        Write-Step "Копирую архив: $(Split-Path -Leaf $zip)"
+        Write-Step "Копирую архив $idx/$($ArtifactsZip.Count): $(Split-Path -Leaf $zip)"
         $rc = Invoke-Native (@("scp", "-q") + $scpBase + @($zip, "${target}:$remoteZip"))
         if ($rc -ne 0) { Fail "не удалось скопировать $zip" }
     }
