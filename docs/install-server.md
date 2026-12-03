@@ -143,7 +143,15 @@ journalctl -u xl2tpd -n 30 --no-pager
 ## 5.1. SoftEther: сборка из исходников
 
 Готовых Linux-бинарников SoftEther не публикует, поэтому сервер собирается из tarball
-(нужен `cmake`, ~5–15 минут на 2 vCPU):
+(~5–15 минут на 2 vCPU). Установщик сам ставит зависимости и **проверяет их до сборки**:
+
+```
+cmake, make, gcc, pkg-config, libssl-dev, libsodium-dev, libreadline-dev, zlib1g-dev, xz-utils
+```
+
+Если чего-то нет, установка останавливается сразу с текстом: `не хватает для сборки
+SoftEther: cmake pkg-config … Установите: apt-get install -y …` — без десятиминутного
+ожидания и разбора логов cmake.
 
 ```bash
 sudo ./scripts/install-server.sh              # ставит cmake, собирает SoftEther

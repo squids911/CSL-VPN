@@ -49,7 +49,7 @@ apt-get install -y -qq \
   python3 python3-venv python3-pip git curl ca-certificates \
   wireguard wireguard-tools iptables nftables iproute2 \
   strongswan strongswan-pki libstrongswan-extra-plugins xl2tpd ppp libcharon-extra-plugins \
-  build-essential cmake libssl-dev libsodium-dev libreadline-dev zlib1g-dev \
+  build-essential cmake pkg-config libssl-dev libsodium-dev libreadline-dev zlib1g-dev \
   chrony unattended-upgrades xz-utils
 
 # ---------------------------------------------------------------- пользователь
@@ -140,14 +140,26 @@ bash "$APPDIR/deploy/server/cslvpn-l2tp-setup.sh" || log "L2TP-настройк�
 # исходников — но с понятной диагностикой и правильными зависимостями (cmake).
 if [[ "$WITH_SOFTETHER" == "1" ]]; then
   if [[ ! -x /usr/local/vpnserver/vpnserver ]]; then
-    log "Установка зависимостей сборки SoftEther (cmake, компилятор)"
-    apt-get install -y -qq build-essential cmake libssl-dev libsodium-dev libreadline-dev \
-      zlib1g-dev git || die "не удалось установить зависимости сборки SoftEther"
+    log "Установка зависимостей сборки SoftEther (cmake, pkg-config, компилятор)"
+    apt-get install -y -qq build-essential cmake pkg-config libssl-dev libsodium-dev \
+      libreadline-dev zlib1g-dev git xz-utils pkgconf \
+      || die "не удалось установить зависимости сборки SoftEther"
 
-    if ! command -v cmake >/dev/null; then
-      die "cmake не установился. Установите вручную: apt-get install -y cmake"
+    # проверяем всё до старта сборки: экономит 10 минут на неудачном configure
+    missing=()
+    for tool in cmake make cc pkg-config; do
+      command -v "$tool" >/dev/null || missing+=("$tool")
+    done
+    # имена пакетов Debian/Ubuntu (не собираем из имён pkg-config: liblibsodium-dev)
+    declare -A se_pkg=([openssl]=libssl-dev [libsodium]=libsodium-dev [zlib]=zlib1g-dev
+                       [readline]=libreadline-dev)
+    for mod in "${!se_pkg[@]}"; do
+      pkg-config --exists "$mod" 2>/dev/null || missing+=("${se_pkg[$mod]}")
+    done
+    if [[ ${#missing[@]} -gt 0 ]]; then
+      die "не хватает для сборки SoftEther: ${missing[*]}. Установите: apt-get install -y ${missing[*]}"
     fi
-    log "cmake: $(cmake --version | head -1)"
+    log "инструменты сборки: $(cmake --version | head -1), $(pkg-config --version | head -1) (pkg-config)"
 
     log "Сборка SoftEther VPN Server из исходников (5-15 минут)"
     tmp="$(mktemp -d)"
@@ -156,7 +168,8 @@ if [[ "$WITH_SOFTETHER" == "1" ]]; then
       die "не удалось скачать исходники SoftEther: $SE_URL"
     fi
     mkdir -p "$tmp/src"
-    tar -xJf "$tmp/se.tar.xz" -C "$tmp/src" --strip-components=1 || die "архив SoftEther повреждён"
+    # -a: автоопределение сжатия (tar.xz по умолчанию, .tar.gz — через CSLVPN_SE_TARBALL)
+    tar -xaf "$tmp/se.tar.xz" -C "$tmp/src" --strip-components=1 || die "архив SoftEther повреждён"
 
     pushd "$tmp/src" >/dev/null
     if ! ./configure --prefix=/usr/local >"$tmp/configure.log" 2>&1; then
