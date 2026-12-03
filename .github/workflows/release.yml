@@ -46,8 +46,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           architecture: x64
@@ -61,7 +61,7 @@ jobs:
         shell: pwsh
         run: ./scripts/build-client-windows.ps1 -Version "${{ needs.version.outputs.version }}" -ServerUrl "https://v.csl.by"
       - name: Артефакты Windows
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: windows
           path: |
@@ -76,7 +76,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
       - run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq rpm
@@ -85,7 +85,7 @@ jobs:
           ./scripts/build-client-deb.sh "${{ needs.version.outputs.version }}"
           ./scripts/build-client-rpm.sh "${{ needs.version.outputs.version }}"
       - name: Артефакты Linux
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: linux
           path: |
@@ -99,7 +99,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Скачать артефакты
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@v6
         with:
           path: dist
           merge-multiple: true

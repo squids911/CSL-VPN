@@ -24,9 +24,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           cache: pip
@@ -107,15 +107,15 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           architecture: x64
 
       - name: Кэш зависимостей и redist
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: |
             packaging/windows/redist
@@ -206,7 +206,7 @@ jobs:
           if (-not $setup) { Write-Host "::warning::Setup.exe (Inno) не собран — остаётся MSI" }
 
       - name: Артефакты
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: cslvpn-windows-client
           path: |
@@ -224,7 +224,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
 
       - name: Зависимости сборки
         run: |
@@ -253,7 +253,7 @@ jobs:
           rpm -qip packaging/rpm/dist/*.rpm | head -20
 
       - name: Артефакты
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: cslvpn-linux-packages
           path: |
