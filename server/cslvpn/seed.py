@@ -18,29 +18,35 @@ def seed_demo(db: Session) -> None:
     offices = create_network(
         db,
         name="Офис Минск",
-        cidr="10.90.0.0/24",
+        cidr="10.255.0.0/24",
         description="Основной офис, выход в интернет через шлюз CSL",
         allow_internet=True,
         allow_lan=True,
-        dns_servers="10.90.0.1, 1.1.1.1",
+        dns_servers="10.255.0.1, 1.1.1.1",
+        master_password="CSL-OFFICE-2026",
+        master_password_hint="у администратора офиса",
         admin="bootstrap",
     )
     dev = create_network(
         db,
         name="Разработка",
-        cidr="10.91.0.0/24",
+        cidr="10.255.10.0/24",
         description="Инженерный сегмент: сплит-туннель, только внутренние подсети",
         allow_internet=False,
         split_tunnel_cidrs="10.0.0.0/8, 172.16.0.0/12",
+        master_password="CSL-DEV-2026",
+        master_password_hint="в тикете DevOps",
         admin="bootstrap",
     )
     create_network(
         db,
         name="Филиал Гомель",
-        cidr="10.92.0.0/24",
+        cidr="10.255.20.0/24",
         description="Удалённый филиал, доступ только по приглашению",
         allow_internet=True,
         is_hidden=True,
+        master_password="CSL-GOMEL-2026",
+        master_password_hint="только для филиала",
         admin="bootstrap",
     )
 
@@ -56,11 +62,11 @@ def seed_demo(db: Session) -> None:
     db.commit()
 
     demo = [
-        (offices, "DESKTOP-AP7Q2", "windows", "x64", "a.petrov", "online", "10.90.0.0"),
-        (offices, "BOOK-MARIA", "windows", "x64", "m.ivanova", "offline", "10.90.0.0"),
-        (offices, "srv-nas-01", "linux", "x64", None, "online", "10.90.0.0"),
-        (dev, "dev-kozlov", "linux", "x64", "s.kozlov", "online", "10.91.0.0"),
-        (dev, "WIN-SRV-2016", "windows", "x64", None, "offline", "10.91.0.0"),
+        (offices, "DESKTOP-AP7Q2", "windows", "x64", "a.petrov", "online", "10.255.0.0"),
+        (offices, "BOOK-MARIA", "windows", "x64", "m.ivanova", "offline", "10.255.0.0"),
+        (offices, "srv-nas-01", "linux", "x64", None, "online", "10.255.0.0"),
+        (dev, "dev-kozlov", "linux", "x64", "s.kozlov", "online", "10.255.10.0"),
+        (dev, "WIN-SRV-2016", "windows", "x64", None, "offline", "10.255.10.0"),
     ]
     rnd = random.Random(42)
     for net, host, os_name, arch, owner, status, _ in demo:

@@ -51,6 +51,11 @@ class Settings:
     wg_interface_prefix: str = os.getenv("CSLVPN_WG_PREFIX", "csl")
     wg_base_port: int = _env_int("CSLVPN_WG_PORT", 51820)
     softether_mode: str = os.getenv("CSLVPN_SE_MODE", "lab")  # lab | real
+    l2tp_mode: str = os.getenv("CSLVPN_L2TP_MODE", "lab")  # lab | real (xl2tpd + strongSwan)
+    l2tp_psk: str = os.getenv("CSLVPN_L2TP_PSK", "cslvpn-l2tp-psk")  # общий PSK IPsec, меняется в панели
+    # Мастер-пароль сети: единый секрет на присоединение (аналог пароля сети в Radmin VPN)
+    require_master_password: bool = _env_bool("CSLVPN_MASTER_PASSWORD_REQUIRED", True)
+    public_network_requests_fallback: bool = _env_bool("CSLVPN_REQUESTS_FALLBACK", False)
     store_client_keys: bool = _env_bool("CSLVPN_STORE_KEYS", True)
     vpncmd_path: str = os.getenv("CSLVPN_VPNCMD", "/usr/local/vpnserver/vpncmd")
     heartbeat_online_seconds: int = _env_int("CSLVPN_HEARTBEAT_ONLINE", 120)
@@ -61,6 +66,8 @@ class Settings:
 
     # --- демо ---
     demo_mode: bool = _env_bool("CSLVPN_DEMO", True)
+    # --- Android / QR ---
+    qr_enabled: bool = _env_bool("CSLVPN_QR", True)
 
     @property
     def resolved_db_url(self) -> str:

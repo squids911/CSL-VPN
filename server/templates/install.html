@@ -18,7 +18,8 @@
       <a href="#windows">Windows</a>
       <a href="#ubuntu">Ubuntu</a>
       <a href="#rocky">Rocky Linux</a>
-      <a href="#invite">Код приглашения</a>
+      <a href="#android">Android</a>
+      <a href="#invite">Пароль / код</a>
     </nav>
     <div class="sidebar-footer">
       <a href="/login">Вход для администратора</a>
@@ -35,8 +36,11 @@
         <select id="net-select" style="max-width:420px">
           <option value="">— загрузка списка сетей —</option>
         </select>
-        <input id="invite" placeholder="Код приглашения (если требуется)" style="max-width:340px">
+        <input id="password" type="password" placeholder="Мастер-пароль сети" style="max-width:280px">
+        <input id="invite" placeholder="Код приглашения (альтернатива)" style="max-width:280px">
       </div>
+      <p class="hint">Для присоединения к сети нужен <strong>мастер-пароль</strong> (выдаёт администратор)
+         либо персональный код приглашения. Android может подключиться и без установки ПО — по L2TP/IPsec.</p>
       <p id="net-hint" class="muted"></p>
     </section>
 
@@ -62,6 +66,20 @@ sudo cslvpn setup</pre>
       <pre class="mono">sudo dnf install ./cslvpn-client-{{ client_version }}-1.noarch.rpm
 sudo cslvpn setup</pre>
       <a class="btn small" href="/download/cslvpn-client-{{ client_version }}-1.noarch.rpm">Скачать .rpm</a>
+    </section>
+
+    <section class="card" id="android">
+      <h2>Шаг 2 · Android</h2>
+      <ol class="steps">
+        <li><strong>WireGuard</strong> (рекомендуется): приложение из Google Play, затем админ выдаёт
+            QR-код (панель → Сеть → «Android»).</li>
+        <li><strong>L2TP/IPsec PSK</strong> — без установки ПО: Настройки → Сеть и интернет → VPN → «＋»,
+            тип <em>L2TP/IPsec PSK</em>. Сервер, логин, пароль и PSK выдаёт администратор.</li>
+        <li><strong>OpenVPN</strong> — приложение «OpenVPN for Android», профиль из панели.</li>
+        <li><strong>SSTP</strong> — приложение-клиент SSTP (если UDP/1701 и 51820 блокируются).</li>
+      </ol>
+      <p class="hint">В клиенте CSL-VPN (Windows/Linux) кнопка «Android (QR)» выгружает .conf и текстовые
+         параметры для всех протоколов.</p>
     </section>
 
     <section class="card" id="invite">
@@ -90,7 +108,8 @@ fetch('/api/v1/networks').then(r => r.json()).then(data => {
   data.forEach((n, i) => {
     const o = document.createElement('option');
     o.value = n.slug;
-    o.textContent = `${n.name} · ${n.cidr} · устройств: ${n.members}, онлайн: ${n.online}`;
+    o.textContent = `${n.requires_password ? '🔒 ' : ''}${n.name} · ${n.cidr} · ` +
+                    `устройств: ${n.members}, онлайн: ${n.online}`;
     sel.appendChild(o);
   });
   show(0);
@@ -100,7 +119,8 @@ fetch('/api/v1/networks').then(r => r.json()).then(data => {
 function show(i) {
   const n = nets[i];
   if (!n) return;
-  hint.textContent = `${n.description} · протоколы: ${n.protocols.join(', ')}` +
+  hint.textContent = `${n.description} · протоколов: ${n.protocols.length}` +
+                     (n.requires_password ? ` · пароль сети: ${n.password_hint || 'у администратора'}` : '') +
                      (n.allow_internet ? ' · выход в интернет: да' : ' · только внутренние сети');
 }
 sel.addEventListener('change', () => show(sel.selectedIndex));

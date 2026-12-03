@@ -8,11 +8,26 @@ set -Eeuo pipefail
 
 DOMAIN="${CSLVPN_DOMAIN:-v.csl.by}"
 EMAIL="${CSLVPN_EMAIL:-admin@csl.by}"
+
+# Разбор аргументов: --domain, --email, --no-certbot, --no-softether
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --domain) DOMAIN="$2"; shift 2 ;;
+    --email) EMAIL="$2"; shift 2 ;;
+    --no-certbot) WITH_CERTBOT=0; shift ;;
+    --no-softether) WITH_SOFTETHER=0; shift ;;
+    -h|--help)
+      echo "usage: $0 [--domain v.csl.by] [--email admin@csl.by] [--no-certbot] [--no-softether]"
+      exit 0 ;;
+    *) echo "неизвестный аргумент: $1"; exit 2 ;;
+  esac
+done
 APPDIR="${CSLVPN_APPDIR:-/opt/cslvpn}"
 REPO="${CSLVPN_REPO:-https://github.com/squids911/CSL-VPN.git}"
 WG_PORT_BASE="${CSLVPN_WG_PORT:-51820}"
 WITH_SOFTETHER="${CSLVPN_SOFTETHER:-1}"
 WITH_CERTBOT="${CSLVPN_CERTBOT:-1}"
+
 
 log() { printf '\033[1;34m[cslvpn]\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31m[ошибка]\033[0m %s\n' "$*" >&2; exit 1; }
@@ -27,7 +42,7 @@ apt-get install -y -qq \
   python3 python3-venv python3-pip git curl ca-certificates \
   wireguard wireguard-tools iptables nftables iproute2 \
   nginx certbot python3-certbot-nginx \
-  strongswan strongswan-pki libstrongswan-extra-plugins \
+  strongswan strongswan-pki libstrongswan-extra-plugins xl2tpd ppp libcharon-extra-plugins \
   build-essential libssl-dev libsodium-dev libreadline-dev zlib1g-dev \
   chrony unattended-upgrades
 
@@ -70,6 +85,8 @@ CSLVPN_ADMIN_USER=admin
 CSLVPN_ADMIN_PASSWORD=$ADMIN_PASSWORD
 CSLVPN_WG_MODE=real
 CSLVPN_SE_MODE=$([[ "$WITH_SOFTETHER" == "1" ]] && echo real || echo lab)
+CSLVPN_L2TP_MODE=real
+CSLVPN_MASTER_PASSWORD_REQUIRED=1
 CSLVPN_COOKIE_SECURE=1
 CSLVPN_DEMO=0
 CSLVPN_WG_PORT=$WG_PORT_BASE
@@ -96,6 +113,10 @@ install -d -m 700 /etc/wireguard
 echo "net.ipv4.ip_forward=1" > /etc/sysctl.d/90-cslvpn.conf
 echo "net.ipv6.conf.all.forwarding=0" >> /etc/sysctl.d/90-cslvpn.conf
 sysctl --system >/dev/null
+
+# ---------------------------------------------------------------- Нативный L2TP/IPsec
+log "Настройка нативного L2TP/IPsec (xl2tpd + strongSwan)"
+bash "$APPDIR/deploy/server/cslvpn-l2tp-setup.sh" || log "L2TP-настройка завершилась с замечаниями — см. вывод"
 
 # ---------------------------------------------------------------- SoftEther (опционально)
 if [[ "$WITH_SOFTETHER" == "1" ]]; then
@@ -140,6 +161,10 @@ if command -v ufw >/dev/null; then
   ufw allow 443/udp >/dev/null || true
   ufw allow "${WG_PORT_BASE}:$((WG_PORT_BASE + 200))/udp" >/dev/null || true
   ufw allow 1701/udp >/dev/null || true
+  ufw allow 500/udp >/dev/null || true
+  ufw allow 4500/udp >/dev/null || true
+  ufw allow 1194/udp >/dev/null || true
+  ufw allow 5555/udp >/dev/null || true
   ufw --force enable >/dev/null || true
 fi
 

@@ -21,9 +21,11 @@ from sqlalchemy.orm import Session
 from .config import settings
 from .db import get_db
 from .models import EnrollmentToken, Member, Network, NetworkRequest, User, utcnow
-from .protocols import SOFTETHER_PROTOCOLS
+from .protocols import ALL_PROTOCOLS, NATIVE_PROTOCOLS, PROTOCOL_LABELS, SOFTETHER_PROTOCOLS
 from .security import client_agent_auth, verify_api_token
 from .service import (
+    android_provisioning,
+    check_master_password,
     client_bundle,
     create_member,
     enum_networks,
@@ -48,6 +50,8 @@ class NetworkOut(BaseModel):
     protocols: list[str]
     members: int
     online: int
+    requires_password: bool = True
+    password_hint: str = ""
 
     @classmethod
     def from_model(cls, net: Network, protocols: list[str], members: int, online: int):
@@ -60,6 +64,8 @@ class NetworkOut(BaseModel):
             protocols=protocols,
             members=members,
             online=online,
+            requires_password=bool(net.master_password_hash),
+            password_hint=net.master_password_hint,
         )
 
 
@@ -71,14 +77,17 @@ class EnrollRequest(BaseModel):
     device_id: str = Field(default="", max_length=64)
     protocol: str = Field(default="wireguard", max_length=32)
     token: str | None = Field(default=None, max_length=128)
+    # Мастер-пароль сети — основной способ присоединения (аналог пароля сети Radmin VPN).
+    master_password: str | None = Field(default=None, max_length=128)
     requested_ip: str | None = Field(default=None, max_length=32)
     email: str | None = Field(default=None, max_length=254)
     os_version: str = Field(default="", max_length=64)
+    platform: str = Field(default="desktop", max_length=16)  # desktop | android
 
     @field_validator("protocol")
     @classmethod
     def _proto(cls, v: str) -> str:
-        allowed = {"wireguard", *SOFTETHER_PROTOCOLS.keys()}
+        allowed = set(ALL_PROTOCOLS)
         if v not in allowed:
             raise ValueError(f"Неизвестный протокол: {v}")
         return v
@@ -119,11 +128,7 @@ def list_networks(db: Session = Depends(get_db)) -> list[NetworkOut]:
     """Список сетей для выпадающего меню установщика (аналог списка сетей Radmin VPN)."""
     out: list[NetworkOut] = []
     for net in enum_networks(db, only_active=True, include_hidden=False):
-        protocols = [
-            lst.protocol
-            for lst in net.listeners
-            if lst.enabled
-        ]
+        protocols = [lst.protocol for lst in net.listeners if lst.enabled]
         out.append(NetworkOut.from_model(net, protocols, member_count(db, net), members_online(db, net)))
     return out
 
@@ -177,15 +182,25 @@ def enroll(req: EnrollRequest, db: Session = Depends(get_db)) -> dict:
     if not net or not net.is_active:
         raise HTTPException(404, "Сеть не найдена")
 
+    tok = None
+    token_ok = False
     if req.token:
         tok = db.scalar(select(EnrollmentToken).where(EnrollmentToken.token == req.token))
         if not tok or tok.network_id != net.id:
-            raise HTTPException(403, "Токен недействителен для этой сети")
+            raise HTTPException(403, "Код приглашения недействителен для этой сети")
         ok, reason = token_valid(tok)
         if not ok:
             raise HTTPException(403, reason)
-    elif net.is_hidden:
-        raise HTTPException(403, "Сеть доступна только по приглашению (токен обязателен)")
+        token_ok = True
+
+    allowed_pw, reason = check_master_password(net, req.master_password or "", token_ok=token_ok)
+    if not allowed_pw:
+        raise HTTPException(
+            403,
+            reason if token_ok else f"{reason} (укажите master_password или код приглашения)",
+        )
+    if net.is_hidden and not token_ok and not allowed_pw:
+        raise HTTPException(403, "Сеть доступна только по приглашению или мастер-паролю")
 
     # идемпотентность: то же устройство в той же сети обновляет запись
     existing = None
@@ -220,9 +235,8 @@ def enroll(req: EnrollRequest, db: Session = Depends(get_db)) -> dict:
             user=user,
             admin="agent",
         )
-        if req.token:
-            tok = db.scalar(select(EnrollmentToken).where(EnrollmentToken.token == req.token))
-            if tok:
+        if tok:
+            if True:
                 tok.uses += 1
                 tok.used_at = utcnow()
                 tok.used_by_member_id = member.id
@@ -230,7 +244,7 @@ def enroll(req: EnrollRequest, db: Session = Depends(get_db)) -> dict:
 
     bundle = client_bundle(db, member, secrets_out, protocol=req.protocol)
     agent_token = _agent_token(member)
-    return {
+    response = {
         "member_id": member.id,
         "network": {"slug": net.slug, "name": net.name, "cidr": net.cidr},
         "vpn_ip": member.vpn_ip,
@@ -239,7 +253,18 @@ def enroll(req: EnrollRequest, db: Session = Depends(get_db)) -> dict:
         "agent_token": agent_token,
         "configs": bundle["configs"],
         "active_protocol": bundle["active"],
+        "protocol_info": {
+            name: {
+                "label": PROTOCOL_LABELS.get(name, name),
+                "transport": ALL_PROTOCOLS.get(name, {}).get("transport", ""),
+                "port": ALL_PROTOCOLS.get(name, {}).get("port"),
+            }
+            for name in bundle["configs"]
+        },
     }
+    if req.platform == "android":
+        response["android"] = android_provisioning(db, member)
+    return response
 
 
 def _agent_token(member: Member) -> str:
@@ -294,6 +319,19 @@ def me(subject: str = Depends(client_agent_auth), db: Session = Depends(get_db))
         "status": member.status,
         "expires_at": member.expires_at.isoformat() if member.expires_at else None,
     }
+
+
+@router.get("/android/provisioning")
+def android_provisioning_summary(
+    subject: str = Depends(client_agent_auth), db: Session = Depends(get_db)
+) -> dict:
+    """Данные для Android-мастера: параметры всех протоколов и QR для WireGuard.
+
+    Android-клиент вызывает после enroll/heartbeat; отдаём то, что реально поддерживает
+    официальное приложение WireGuard и системный VPN Android (L2TP/IPsec PSK, SSTP).
+    """
+    member = _member_from_subject(db, subject)
+    return android_provisioning(db, member)
 
 
 @router.post("/config")

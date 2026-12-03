@@ -1,0 +1,106 @@
+# Удалённое развёртывание CSL-VPN
+
+Два сценария, оба запускаются **с вашего ПК в PowerShell**:
+
+```
+Ваш ПК (Windows)  ──SSH(22)──▶  Ubuntu 26.04 (v.csl.by)  ──▶ WireGuard / SoftEther / L2TP
+```
+
+## 0. Что нужно от вас (одно сообщение)
+
+| Параметр | Пример | Зачем |
+|---|---|---|
+| `IP` или `домен` сервера | `185.10.20.30` | SSH-подключение |
+| `порт SSH` | `22` | если нестандартный |
+| `пользователь` | `root` или `ubuntu` + sudo | установка |
+| `способ входа` | пароль **или** публичный ключ | ключ предпочтительнее |
+| `домен сервиса` | `v.csl.by` | панель, endpoint клиентов, TLS |
+| `e-mail` | `admin@csl.by` | Let's Encrypt |
+| DNS | A-запись `v.csl.by` → IP сервера | обязательна для TLS |
+
+Пароль в переписке присылать не нужно: скрипт запросит его интерактивно,
+либо вы один раз ставите SSH-ключ (см. ниже). **Никогда не передавайте пароль в чат.**
+
+## 1. Вариант «уже есть SSH-доступ» (рекомендуется)
+
+```powershell
+# 1) однократно: ключ вместо пароля
+ssh-keygen -t ed25519 -f $env:USERPROFILE\.ssh\cslvpn_ed25519
+type $env:USERPROFILE\.ssh\cslvpn_ed25519.pub | ssh root@185.10.20.30 "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys"
+
+# 2) развёртывание
+cd CSL-VPN\scripts
+.\Deploy-CslVpn.ps1 -Server 185.10.20.30 -Domain v.csl.by -Email admin@csl.by `
+    -IdentityFile ~\.ssh\cslvpn_ed25519
+```
+
+Скрипт: проверит ОС → поставит git/python → склонирует репозиторий в `/opt/cslvpn`
+→ запустит `install-server.sh` (nginx, certbot, WireGuard, SoftEther, L2TP/IPsec, systemd, ufw)
+→ покажет пароль администратора и проверит `/api/v1/health`.
+
+Без ключа (`-IdentityFile` не указан) OpenSSH спросит пароль в консоли — он не сохраняется.
+
+## 2. Вариант «свежий сервер, только IP и пароль root»
+
+```powershell
+.\Deploy-CslVpn.ps1 -Server 185.10.20.30 -Domain v.csl.by -Email admin@csl.by
+```
+
+Тот же сценарий, пароль запрашивается при подключении. Для самоподписанного стенда без DNS:
+`-SkipTls` (панель будет по `http://IP:8080`, только для тестов).
+
+## 3. Повседневные операции
+
+```powershell
+# статус и туннели
+.\Connect-CslServer.ps1 -Server v.csl.by -Command "systemctl status cslvpn-server --no-pager; wg show; ipsec statusall"
+
+# обновление кода
+.\Connect-CslServer.ps1 -Server v.csl.by -Deploy -Domain v.csl.by -Email admin@csl.by
+
+# журнал приложения
+.\Connect-CslServer.ps1 -Server v.csl.by -Command "journalctl -u cslvpn-server -n 100 --no-pager"
+
+# перезапуск и проверка
+.\Connect-CslServer.ps1 -Server v.csl.by -Command "systemctl restart cslvpn-server; sleep 2; curl -s http://127.0.0.1:8080/api/v1/health"
+```
+
+## 4. Что скрипты НЕ делают
+
+* не сохраняют пароли и ключи в файлах репозитория;
+* не отключают SELinux/AppArmor и файрвол — только добавляют нужные разрешения (ufw);
+* не трогают чужие конфиги nginx/ipsec/xl2tpd — добавляют `include`-директивы с пометкой
+  `cslvpn managed`, перед изменением делают `.bak`.
+
+## 5. Ручной запуск (если PowerShell недоступен)
+
+```bash
+ssh root@185.10.20.30
+apt-get update && apt-get install -y git
+git clone --depth 1 https://github.com/squids911/CSL-VPN.git /opt/cslvpn
+bash /opt/cslvpn/scripts/install-server.sh --domain v.csl.by --email admin@csl.by
+grep CSLVPN_ADMIN_PASSWORD /etc/cslvpn/server.env
+```
+
+## 6. Проверка после развёртывания
+
+| Проверка | Команда | Ожидание |
+|---|---|---|
+| панель | `curl -sI https://v.csl.by/login` | `200` |
+| API | `curl -s https://v.csl.by/api/v1/health` | `{"status":"ok"}` |
+| WireGuard | `wg show` | интерфейсы `csl1…` после создания сетей |
+| SoftEther | `systemctl status softether-vpnserver` | `active (running)` |
+| L2TP | `ipsec statusall`, `systemctl status xl2tpd` | соединения и `active` |
+| порты | `ss -lunpt \| grep -E '518|1701|500|4500|443'` | слушают |
+| журнал | `journalctl -u cslvpn-server -n 50` | без ERROR |
+
+## 7. Типовые проблемы при удалённой установке
+
+| Симптом | Причина | Решение |
+|---|---|---|
+| `Permission denied (publickey)` | ключ не добавлен / другой пользователь | `ssh-copy-id`, проверить `-User` |
+| `Host key verification failed` | новый сервер | `-AcceptNewHostKey` или удалить запись из `known_hosts` |
+| certbot: `DNS problem` | A-запись ещё не обновилась | подождать TTL, `certbot --nginx -d v.csl.by` |
+| `address already in use :443` | занят другим сайтом | остановить чужой vhost или вынести SSTP на отдельный IP |
+| SoftEther не собрался | нет `build-essential`/памяти < 1 ГБ | `CSLVPN_SOFTETHER=0`, добавить swap |
+| L2TP не поднимается | нет `500/4500/1701 udp` | открыть порты, `systemctl restart strongswan-starter xl2tpd` |

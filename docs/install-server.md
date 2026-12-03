@@ -10,8 +10,9 @@
 | Сеть | публичный IPv4 | IPv4 + IPv6, 1 Гбит/с |
 | ОС | Ubuntu 24.04/26.04 | Ubuntu 26.04 LTS, kernel с WireGuard |
 
-Порты: `443/tcp` (панель + SSTP), `80/tcp` (ACME), `51821..52420/udp` (WireGuard, по одному на сеть),
-`1701/udp` + `500/udp` + `4500/udp` (L2TP/IPsec), `5555/udp` (SE-UDP, опционально).
+Порты: `443/tcp` (панель + SSTP), `80/tcp` (ACME), `51820+N/udp` (WireGuard, по одному на сеть),
+`1701/udp` + `500/udp` + `4500/udp` (L2TP/IPsec — SoftEther и нативный), `1194/udp` (OpenVPN),
+`52000+N/udp` (нативный L2TP по сетям), `5555/udp` (SE-UDP).
 
 ## 2. Автоматическая установка
 
@@ -27,7 +28,8 @@ sudo ./scripts/install-server.sh --domain v.csl.by --email admin@csl.by
 2. Создаёт системного пользователя `cslvpn` и разворачивает код в `/opt/cslvpn`.
 3. Готовит venv и зависимости (`server/requirements.txt`).
 4. Генерирует `/etc/cslvpn/server.env` со случайным `CSLVPN_SECRET` и паролем админа.
-5. Собирает и запускает **SoftEther VPN Server** (из исходников, ~5 минут).
+5. Настраивает **нативный L2TP/IPsec** (`deploy/server/cslvpn-l2tp-setup.sh`: xl2tpd + strongSwan,
+   include-директивы, NAT, sysctl) и собирает/запускает **SoftEther VPN Server** (~5 минут).
 6. Включает `cslvpn-server.service` и таймер `cslvpn-wg-sync.timer`.
 7. Настраивает nginx как reverse proxy и выпускает сертификат Let's Encrypt.
 8. Включает `ufw` и `ip_forward`.
@@ -80,12 +82,37 @@ nginx: скопируйте `deploy/server/nginx-cslvpn.conf`, замените 
 | `CSLVPN_ADMIN_USER` / `_PASSWORD` | admin / Admin!2345 | создаются при первом старте |
 | `CSLVPN_WG_MODE` | `lab` | `real` — применять WireGuard |
 | `CSLVPN_SE_MODE` | `lab` | `real` — управлять SoftEther через `vpncmd` |
+| `CSLVPN_L2TP_MODE` | `lab` | `real` — применять нативный L2TP/IPsec (xl2tpd+strongSwan) |
+| `CSLVPN_MASTER_PASSWORD_REQUIRED` | `1` | `0` — разрешить сети без мастер-пароля |
 | `CSLVPN_WG_PORT` | `51820` | базовый UDP-порт (сеть N → 51820+N) |
 | `CSLVPN_COOKIE_SECURE` | `0` | `1` за HTTPS |
 | `CSLVPN_DEMO` | `1` | демо-сети; **выключить в бою** |
 | `CSLVPN_STORE_KEYS` | `1` | хранить приватные ключи клиентов в зашифрованном виде |
 
-## 5. PostgreSQL вместо SQLite (свыше ~500 устройств)
+## 5. Нативный L2TP/IPsec (отдельно от SoftEther)
+
+```bash
+sudo ./deploy/server/cslvpn-l2tp-setup.sh       # идемпотентно
+sudo ./deploy/server/cslvpn-l2tp-setup.sh   # повторный запуск безопасен
+```
+
+Скрипт ставит `xl2tpd`/`strongSwan`, добавляет в `/etc/ipsec.conf` и `/etc/ipsec.secrets`
+строки `include /etc/ipsec.d/cslvpn/*` (с пометкой `cslvpn managed`, перед правкой — `.bak`),
+включает `ip_forward`, NAT `10.255.0.0/16` и порты `500/4500/1701 udp`.
+
+Файлы конкретных сетей генерирует приложение при `CSLVPN_L2TP_MODE=real`:
+`/etc/ipsec.d/cslvpn/<slug>.conf`, `/etc/xl2tpd/xl2tpd-<slug>.conf`,
+`/etc/ppp/options.cslvpn-<slug>`, `/etc/ppp/chap-secrets.d/<slug>`.
+PSK — на сеть (виден в панели), учётные записи — по устройству (MSCHAPv2).
+
+Проверка:
+```bash
+ipsec statusall | head -20
+systemctl status xl2tpd strongswan-starter --no-pager
+journalctl -u xl2tpd -n 30 --no-pager
+```
+
+## 6. PostgreSQL вместо SQLite (свыше ~500 устройств)
 
 ```bash
 sudo apt install -y postgresql
@@ -97,7 +124,7 @@ sudo .venv/bin/pip install "psycopg[binary]"
 sudo systemctl restart cslvpn-server
 ```
 
-## 6. Проверка после установки
+## 7. Проверка после установки
 
 ```bash
 systemctl status cslvpn-server
@@ -107,7 +134,7 @@ wg show                                          # интерфейсы csl1, cs
 journalctl -u cslvpn-server -n 50 --no-pager
 ```
 
-## 7. Обновление и бэкап
+## 8. Обновление и бэкап
 
 ```bash
 # обновление
@@ -120,7 +147,7 @@ sudo tar czf /root/cslvpn-$(date +%F).tgz /var/lib/cslvpn /etc/cslvpn /etc/wireg
 Секрет `CSLVPN_SECRET` обязателен для восстановления: без него не расшифруются приватные ключи
 клиентов и пароли SoftEther (серверные ключи WireGuard хранятся в БД в открытом виде, как в `wg`).
 
-## 8. Частые проблемы
+## 9. Частые проблемы
 
 | Симптом | Причина / решение |
 |---|---|

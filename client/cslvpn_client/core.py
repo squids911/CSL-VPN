@@ -4,9 +4,10 @@ from __future__ import annotations
 import threading
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from .api import ApiError, ServerApi
-from .settings import ClientState, device_id, hostname, platform_arch, platform_os
+from .settings import ClientState, data_dir, device_id, hostname, platform_arch, platform_os
 from .tunnel import make_tunnel
 
 
@@ -62,16 +63,19 @@ class ClientCore:
     def request_network(self, name: str, cidr: str, description: str, email: str) -> dict:
         return self.api.request_network(name, cidr, description, email)
 
-    def enroll(self, network_slug: str, protocol: str, token: str = "", email: str = "") -> dict:
+    def enroll(self, network_slug: str, protocol: str, token: str = "", email: str = "",
+               master_password: str = "") -> dict:
         result = self.api.enroll(
             network_slug=network_slug,
             hostname=hostname(),
-            device_os=platform_os(),
+            device_os="android" if self.state.platform == "android" else platform_os(),
             device_arch=platform_arch(),
             device_id=device_id(),
             protocol=protocol,
             token=token,
             email=email,
+            master_password=master_password,
+            platform=self.state.platform,
         )
         self.state.member_id = result["member_id"]
         self.state.agent_token = result["agent_token"]
@@ -80,12 +84,48 @@ class ClientCore:
         self.state.vpn_ip = result["vpn_ip"]
         self.state.protocol = result.get("active_protocol", protocol)
         self.state.configs = result.get("configs", {})
+        self.state.protocol_info = result.get("protocol_info", {})
+        if result.get("android"):
+            self.state.platform = "android"
         self.state.email = email
         self.state.save()
         if self.events.on_enrolled:
             self.events.on_enrolled(result)
         self.loaded_member(result)
         return result
+
+    def android_provisioning(self) -> dict:
+        if not self.state.enrolled:
+            raise ApiError("Устройство не зарегистрировано")
+        return self.api.android_provisioning(self.state.agent_token)
+
+    def export_android(self, target_dir: str | None = None) -> dict:
+        """Выгружает .conf WireGuard и текстовые параметры для Android."""
+        import json as _json
+
+        data = self.android_provisioning()
+        out_dir = Path(target_dir or (data_dir() / "android"))
+        out_dir.mkdir(parents=True, exist_ok=True)
+        written: dict[str, str] = {}
+        wg = data.get("protocols", {}).get("wireguard")
+        if wg:
+            path = out_dir / (wg.get("filename") or "cslvpn.conf")
+            path.write_text(wg["config"], encoding="utf-8")
+            written["wireguard"] = str(path)
+        l2tp = data.get("protocols", {}).get("l2tp-ipsec")
+        if l2tp:
+            path = out_dir / "l2tp-ipsec.txt"
+            path.write_text(
+                "Android → Настройки → Сеть и интернет → VPN → L2TP/IPsec PSK\n"
+                f"Сервер: {l2tp['host']}\nПользователь: {l2tp['username']}\n"
+                f"Пароль: {l2tp['password']}\nIPsec PSK: {l2tp['psk']}\n",
+                encoding="utf-8",
+            )
+            written["l2tp-ipsec"] = str(path)
+        path = out_dir / "provisioning.json"
+        path.write_text(_json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        written["json"] = str(path)
+        return written
 
     def refresh_config(self, protocol: str | None = None) -> dict:
         if not self.state.enrolled:

@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import sys
 import time
@@ -36,8 +37,11 @@ def build_parser() -> argparse.ArgumentParser:
     e = sub.add_parser("enroll", help="зарегистрировать устройство в сети")
     e.add_argument("--network", required=True, help="slug сети")
     e.add_argument("--protocol", default="wireguard")
-    e.add_argument("--token", default="", help="код приглашения")
+    e.add_argument("--password", default="", help="мастер-пароль сети")
+    e.add_argument("--token", default="", help="код приглашения (альтернатива паролю)")
     e.add_argument("--email", default="")
+    e.add_argument("--android", action="store_true", help="профиль для Android (сохраняет .conf)")
+    e.add_argument("--device-os", default="", help="переопределить тип ОС: android/windows/linux")
 
     c = sub.add_parser("connect", help="подключить туннель")
     c.add_argument("--protocol", default=None)
@@ -55,7 +59,11 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("setup", help="интерактивный мастер первичной настройки")
     s.add_argument("--network", default=None)
     s.add_argument("--protocol", default="wireguard")
+    s.add_argument("--password", default="")
     s.add_argument("--token", default="")
+
+    a = sub.add_parser("android", help="параметры подключения Android и QR (сохраняет файлы)")
+    a.add_argument("--out", default=None, help="каталог для .conf и параметров")
     return p
 
 
@@ -68,7 +76,8 @@ def cmd_setup(core: ClientCore, args) -> int:
         return 1
     print("Доступные группы клиентов (сети):")
     for i, n in enumerate(nets, 1):
-        print(f"  {i}. {n['name']:<22} {n['cidr']:<16} устройств: {n['members']:<4} "
+        lock = "🔒" if n.get("requires_password") else "  "
+        print(f"  {i}. {lock} {n['name']:<22} {n['cidr']:<16} устройств: {n['members']:<4} "
               f"онлайн: {n['online']}")
     print("  0. Создать новую сеть")
     choice = args.network
@@ -94,8 +103,12 @@ def cmd_setup(core: ClientCore, args) -> int:
     proto = args.protocol or "wireguard"
     if proto not in selected["protocols"]:
         proto = selected["protocols"][0]
-    token = args.token or input("Код приглашения (Enter — если не нужен): ").strip()
-    result = core.enroll(selected["slug"], proto, token=token, email="")
+    hint = f" (подсказка: {selected.get('password_hint')})" if selected.get("password_hint") else ""
+    password = args.password
+    if not password and selected.get("requires_password"):
+        password = getpass.getpass(f"Мастер-пароль сети «{selected['name']}»{hint}: ")
+    token = args.token
+    result = core.enroll(selected["slug"], proto, token=token, email="", master_password=password)
     print(f"\nГотово: устройство зарегистрировано в сети «{selected['name']}»")
     print(f"  IP-адрес: {result['vpn_ip']}")
     print(f"  Протокол: {result['active_protocol']}")
@@ -119,8 +132,9 @@ def main(argv: list[str] | None = None) -> int:
                 _print_json(nets)
             else:
                 for n in nets:
-                    print(f"{n['slug']:<20} {n['name']:<24} {n['cidr']:<16} "
-                          f"устройств={n['members']} онлайн={n['online']}")
+                    lock = "🔒" if n.get("requires_password") else "  "
+                    print(f"{lock} {n['slug']:<20} {n['name']:<24} {n['cidr']:<16} "
+                          f"устройств={n['members']} онлайн={n['online']} протоколов={len(n['protocols'])}")
             return 0
 
         if args.cmd == "setup":
@@ -131,12 +145,41 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.cmd == "enroll":
-            res = core.enroll(args.network, args.protocol, token=args.token, email=args.email)
+            password = args.password
+            if not password and not args.token:
+                try:
+                    password = getpass.getpass("Мастер-пароль сети: ")
+                except (EOFError, OSError):
+                    password = ""
+            if args.device_os:
+                core.state.platform = "android" if args.device_os == "android" else "desktop"
+            res = core.enroll(args.network, args.protocol, token=args.token, email=args.email,
+                              master_password=password)
             if args.json:
                 _print_json(res)
             else:
                 print(f"Зарегистрировано: {res['network']['name']} · {res['vpn_ip']} · {res['active_protocol']}")
                 print(f"Профили: {', '.join(res['configs'].keys())}")
+                info = res.get("protocol_info", {})
+                for name, meta in info.items():
+                    port = f":{meta['port']}" if meta.get("port") else ""
+                    print(f"  - {meta.get('label', name)} ({meta.get('transport','')}{port})")
+            if args.android or core.state.platform == "android":
+                written = core.export_android()
+                print("Android-файлы:")
+                for k, v in written.items():
+                    print(f"  {k}: {v}")
+            return 0
+
+        if args.cmd == "android":
+            written = core.export_android(args.out)
+            if args.json:
+                _print_json(written)
+            else:
+                print("Готово для Android:")
+                for k, v in written.items():
+                    print(f"  {k}: {v}")
+                print("WireGuard: импортируйте .conf; L2TP/IPsec: параметры в l2tp-ipsec.txt")
             return 0
 
         if args.cmd == "status":

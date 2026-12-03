@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import io
+import secrets
 from datetime import timedelta
 from pathlib import Path
 from urllib.parse import quote
@@ -14,7 +15,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from .config import settings
-from .crypto import hash_password, verify_password
+from .crypto import hash_password, safe_token, verify_password
 from .db import get_db
 from .models import (
     AdminUser,
@@ -27,7 +28,7 @@ from .models import (
     User,
     utcnow,
 )
-from .protocols import SOFTETHER_PROTOCOLS
+from .protocols import ALL_PROTOCOLS, NATIVE_PROTOCOLS, PROTOCOL_LABELS, SOFTETHER_PROTOCOLS
 from .security import (
     current_admin,
     make_api_token,
@@ -46,8 +47,10 @@ from .service import (
     member_count,
     members_online,
     network_by_slug,
+    android_provisioning,
     render_network_server_config,
     server_keys,
+    set_master_password,
     token_valid,
 )
 from . import ipam
@@ -55,6 +58,8 @@ from . import ipam
 BASE = settings.base_dir
 templates = Jinja2Templates(directory=str(BASE / "templates"))
 templates.env.globals.update(
+    protocol_labels=PROTOCOL_LABELS,
+    all_protocols=ALL_PROTOCOLS,
     domain=settings.domain,
     client_version=settings.client_version,
     softether_protocols=SOFTETHER_PROTOCOLS,
@@ -154,8 +159,7 @@ def login_page(request: Request, db: Session = Depends(get_db)):
         request, "login.html", {"error": "", "domain": settings.domain}
     )
     if not request.cookies.get("cslvpn_csrf"):
-        from .crypto import safe_token
-
+        
         resp.set_cookie("cslvpn_csrf", safe_token(16), httponly=True, samesite="lax")
     return resp
 
@@ -257,6 +261,8 @@ def networks_create(
     dns_servers: str = Form("1.1.1.1, 8.8.8.8"),
     split_tunnel_cidrs: str = Form(""),
     is_hidden: str = Form(""),
+    master_password: str = Form(""),
+    master_password_hint: str = Form(""),
     protocols: list[str] = Form(default=[]),
     csrf: str = Form(""),
     admin: AdminUser = Depends(require_admin),
@@ -275,6 +281,8 @@ def networks_create(
             split_tunnel_cidrs=split_tunnel_cidrs,
             is_hidden=bool(is_hidden),
             protocols=protocols or None,
+            master_password=master_password,
+            master_password_hint=master_password_hint,
             admin=admin.username,
         )
     except ValueError as exc:
@@ -369,6 +377,92 @@ def network_delete(
     audit(db, actor=admin.username, action="network.delete", target=name)
     db.commit()
     return _redirect("/networks", msg=f"Сеть «{name}» удалена")
+
+
+@web.post("/networks/{net_id}/master-password")
+def network_master_password(
+    net_id: int,
+    request: Request,
+    password: str = Form(""),
+    hint: str = Form(""),
+    generate: str = Form(""),
+    csrf: str = Form(""),
+    admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Установка/смена/сброс мастер-пароля сети (единый пароль на присоединение)."""
+    _check_csrf(request, csrf)
+    net = db.get(Network, net_id)
+    if not net:
+        raise HTTPException(404)
+    if generate:
+        password = f"{secrets.choice('ABCDEFGHJKLMNPQRSTUVWXYZ')}{secrets.choice('23456789')}-" \
+                   f"{safe_token(9).upper().replace('-', '').replace('_', '')[:6]}-" \
+                   f"{secrets.choice('ABCDEFGHJKLMNPQRSTUVWXYZ')}{secrets.choice('23456789')}"
+    if not password:
+        return _redirect(f"/networks/{net_id}", err="Укажите пароль или нажмите «Сгенерировать»")
+    set_master_password(db, net, password, hint=hint, admin=admin.username)
+    if generate:
+        return _redirect(f"/networks/{net_id}", msg=f"Новый мастер-пароль: {password}")
+    return _redirect(f"/networks/{net_id}", msg="Мастер-пароль обновлён")
+
+
+@web.get("/networks/{net_id}/android", response_class=HTMLResponse)
+def network_android(
+    net_id: int,
+    request: Request,
+    admin: AdminUser = Depends(current_admin),
+    db: Session = Depends(get_db),
+):
+    """Android-онбординг: выбираем устройство и показываем QR/параметры."""
+    net = db.get(Network, net_id)
+    if not net:
+        raise HTTPException(404)
+    members = list(db.scalars(select(Member).where(Member.network_id == net.id).order_by(Member.hostname)))
+    return templates.TemplateResponse(
+        request, "android.html", _ctx(request, admin, "networks", network=net, members=members, data=None)
+    )
+
+
+@web.get("/networks/{net_id}/android/{member_id}", response_class=HTMLResponse)
+def network_android_member(
+    net_id: int,
+    member_id: int,
+    request: Request,
+    admin: AdminUser = Depends(current_admin),
+    db: Session = Depends(get_db),
+):
+    net = db.get(Network, net_id)
+    member = db.get(Member, member_id)
+    if not net or not member or member.network_id != net.id:
+        raise HTTPException(404)
+    members = list(db.scalars(select(Member).where(Member.network_id == net.id).order_by(Member.hostname)))
+    data = android_provisioning(db, member)
+    return templates.TemplateResponse(
+        request, "android.html", _ctx(request, admin, "networks", network=net, members=members,
+                                      member=member, data=data)
+    )
+
+
+@web.get("/networks/{net_id}/android/{member_id}/wireguard.conf")
+def network_android_config(
+    net_id: int,
+    member_id: int,
+    admin: AdminUser = Depends(current_admin),
+    db: Session = Depends(get_db),
+):
+    member = db.get(Member, member_id)
+    if not member or member.network_id != net_id:
+        raise HTTPException(404)
+    data = android_provisioning(db, member)
+    wg = data.get("protocols", {}).get("wireguard")
+    if not wg:
+        raise HTTPException(404, "WireGuard не включён в этой сети")
+    return Response(
+        wg["config"],
+        media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{member.hostname}.conf"'},
+    )
 
 
 @web.get("/networks/{net_id}/server-config", response_class=HTMLResponse)

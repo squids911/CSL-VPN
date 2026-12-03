@@ -162,10 +162,35 @@ class WireGuardAdapter:
 # SoftEther (SSTP / L2TP/IPsec / OpenVPN / SE-UDP через один хаб)
 # --------------------------------------------------------------------------- #
 SOFTETHER_PROTOCOLS = {
-    "softether-sstp": {"port": 443, "transport": "TCP", "desc": "SSTP (SSL/TLS, обход DPI, стабильно на Windows)"},
-    "softether-l2tp": {"port": 1701, "transport": "UDP", "desc": "L2TP/IPsec (нативный клиент Windows, без ПО)"},
-    "softether-openvpn": {"port": 1194, "transport": "UDP", "desc": "OpenVPN (мобильные клиенты)"},
-    "softether-udp": {"port": 5555, "transport": "UDP", "desc": "родной SoftEther-протокол (UDP-акселерация)"},
+    "softether-sstp": {"port": 443, "transport": "TCP", "desc": "SSTP/443 (TLS, обход DPI, нативный клиент Windows)"},
+    "softether-l2tp": {"port": 1701, "transport": "UDP", "desc": "L2TP/IPsec через SoftEther (Windows без ПО)"},
+    "softether-openvpn": {"port": 1194, "transport": "UDP", "desc": "OpenVPN от SoftEther (Android: OpenVPN for Android)"},
+    "softether-udp": {"port": 5555, "transport": "UDP", "desc": "родной протокол SoftEther (UDP-акселерация)"},
+}
+
+# Нативные протоколы реализуются штатным стеком ОС/сервера, без клиента SoftEther.
+NATIVE_PROTOCOLS = {
+    "l2tp-ipsec": {
+        "port": 1701,
+        "transport": "UDP",
+        "desc": "L2TP/IPsec (независимый от SoftEther: xl2tpd + strongSwan)",
+        "server_stack": "xl2tpd+strongSwan",
+    },
+}
+
+ALL_PROTOCOLS = {
+    "wireguard": {"port": None, "transport": "UDP", "desc": "WireGuard (основной, максимальная скорость)"},
+    **SOFTETHER_PROTOCOLS,
+    **NATIVE_PROTOCOLS,
+}
+
+PROTOCOL_LABELS = {
+    "wireguard": "WireGuard",
+    "softether-sstp": "SSTP/443",
+    "softether-l2tp": "L2TP (SoftEther)",
+    "softether-openvpn": "OpenVPN (SoftEther)",
+    "softether-udp": "SoftEther UDP",
+    "l2tp-ipsec": "L2TP/IPsec (нативный)",
 }
 
 
@@ -235,6 +260,160 @@ class SoftEtherAdapter:
         )
         if res.returncode != 0:
             raise ProtocolError(f"vpncmd: {res.stderr.strip() or res.stdout.strip()}")
+
+
+# --------------------------------------------------------------------------- #
+# Нативный L2TP/IPsec (xl2tpd + strongSwan)
+# --------------------------------------------------------------------------- #
+class NativeL2TPAdapter:
+    """L2TP/IPsec без SoftEther: xl2tpd принимает туннель, strongSwan — IPsec.
+
+    На сервере:
+      * /etc/ipsec.d/cslvpn-<net>.conf — conn-секция с PSK и пулом адресов;
+      * /etc/xl2tpd/xl2tpd-<net>.conf — [lns default] с тем же пулом;
+      * учётные записи в /etc/ppp/chap-secrets.
+    Все файлы считаются управляемыми: директива в начале файла это подтверждает,
+    сторонние файлы не перезаписываются.
+    """
+
+    protocol = "l2tp-ipsec"
+
+    def __init__(self, network_slug: str, mode: str | None = None):
+        self.slug = network_slug
+        self.mode = mode or getattr(settings, "l2tp_mode", "lab")
+        self.dir = settings.data_dir / "l2tp"
+        self.dir.mkdir(parents=True, exist_ok=True)
+
+    # ---------------- серверная сторона ---------------- #
+    def render_server_files(
+        self,
+        *,
+        cidr: str,
+        gateway: str,
+        psk: str,
+        accounts: list[dict],
+        local_ip: str | None = None,
+        dns: str = "",
+    ) -> dict[str, RenderedConfig]:
+        local_ip = local_ip or "10.255.100.1"
+        first, last = self._pool_bounds(cidr)
+        ipsec = (
+            "# Сгенерировано CSL-VPN. Не редактировать вручную.\n"
+            f"conn cslvpn-{self.slug}\n"
+            "    keyexchange=ikev1\n"
+            "    authby=secret\n"
+            "    left=%defaultroute\n"
+            f"    leftid={settings.domain}\n"
+            f"    leftsubnet={cidr}\n"
+            "    leftprotoport=17/1701\n"
+            "    right=%any\n"
+            "    rightprotoport=17/%any\n"
+            "    rightsubnet=%dynamic\n"
+            "    type=transport\n"
+            "    auto=add\n"
+            "    dpddelay=30s\n"
+            "    dpdtimeout=120s\n"
+            "    dpdaction=clear\n"
+            f'    # PSK задаётся через: ipsec secrets (файл /etc/ipsec.d/cslvpn.secrets)\n'
+        )
+        secrets = (
+            "# Сгенерировано CSL-VPN. Не редактировать вручную.\n"
+            f'{psk} {settings.domain} %any : PSK "{psk}"\n'
+        )
+        xl2tpd = (
+            "# Сгенерировано CSL-VPN. Не редактировать вручную.\n"
+            "[global]\n"
+            "port = 1701\n"
+            "access control = no\n"
+            "[lns default]\n"
+            f"ip range = {first}-{last}\n"
+            f"local ip = {local_ip}\n"
+            "require chap = yes\n"
+            "refuse pap = yes\n"
+            "require authentication = yes\n"
+            "name = CSL-VPN\n"
+            f"pppoptfile = /etc/ppp/options.cslvpn-{self.slug}\n"
+            "length bit = yes\n"
+        )
+        ppp = (
+            "require-mschap-v2\n"
+            "refuse-eap\n"
+            f"ms-dns {dns.split(',')[0].strip() if dns else '1.1.1.1'}\n"
+            "asyncmap 0\n"
+            "auth\n"
+            "crtscts\n"
+            "lock\n"
+            "hide-password\n"
+            "modem\n"
+            "mtu 1400\n"
+            "mru 1400\n"
+            "proxyarp\n"
+            "lcp-echo-interval 30\n"
+            "lcp-echo-failure 4\n"
+            "noipx\n"
+        )
+        chap = "# Сгенерировано CSL-VPN. Не редактировать вручную.\n" + "".join(
+            f'"{acc["username"]}" * "{acc["password"]}" *\n' for acc in accounts
+        )
+        out = {
+            "ipsec": self._write(f"ipsec-{self.slug}.conf", ipsec),
+            "xl2tpd": self._write(f"xl2tpd-{self.slug}.conf", xl2tpd),
+            "ppp": self._write(f"options.cslvpn-{self.slug}", ppp),
+            "chap": self._write(f"chap-secrets-{self.slug}", chap),
+            "secrets": self._write(f"ipsec-{self.slug}.secrets", secrets),
+        }
+        return out
+
+    def _write(self, name: str, text: str) -> RenderedConfig:
+        path = self.dir / name
+        path.write_text(text, encoding="utf-8")
+        return RenderedConfig(path, text, {"file": name})
+
+    def _pool_bounds(self, cidr: str) -> tuple[str, str]:
+        import ipaddress
+
+        net = ipaddress.ip_network(cidr, strict=False)
+        hosts = list(net.hosts())
+        # .1 — шлюз, оставшиеся адреса отдаём пулом L2TP
+        if len(hosts) < 3:
+            raise ProtocolError(f"Подсеть {cidr} слишком мала для L2TP")
+        return str(hosts[1]), str(hosts[-1])
+
+    def apply(self, files: dict[str, RenderedConfig]) -> None:
+        if self.mode != "real":
+            return
+        targets = {
+            "ipsec": Path(f"/etc/ipsec.d/cslvpn-{self.slug}.conf"),
+            "secrets": Path(f"/etc/ipsec.d/cslvpn-{self.slug}.secrets"),
+            "xl2tpd": Path(f"/etc/xl2tpd/xl2tpd-{self.slug}.conf"),
+            "ppp": Path(f"/etc/ppp/options.cslvpn-{self.slug}"),
+            "chap": Path(f"/etc/ppp/chap-secrets.d/{self.slug}"),
+        }
+        for key, target in targets.items():
+            src = files.get(key)
+            if not src:
+                continue
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(src.text, encoding="utf-8")
+                target.chmod(0o600)
+            except OSError as exc:
+                raise ProtocolError(f"Не удалось записать {target}: {exc}") from exc
+        for cmd in (["ipsec", "reload"], ["systemctl", "restart", "xl2tpd"]):
+            res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            if res.returncode != 0:
+                raise ProtocolError(f"{' '.join(cmd)}: {res.stderr.strip() or res.stdout.strip()}")
+
+    # ---------------- клиентская сторона ---------------- #
+    def render_client_profile(
+        self, *, host: str, username: str, password: str, psk: str, network_name: str = ""
+    ) -> str:
+        return (
+            f"# CSL-VPN · L2TP/IPsec · сеть «{network_name}»\n"
+            f"[L2TP]\nServer={host}\nUsername={username}\nPassword={password}\n"
+            f"PreSharedKey={psk}\nAuthType=MSCHAPv2\nEncryption=yes\nHub=native-{self.slug}\n"
+        )
+
 
 
 def server_public_key_from_private(priv: str) -> str:

@@ -20,7 +20,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from .core import ClientCore, Status
-from .settings import APP_NAME, ClientState, data_dir
+from .settings import APP_NAME, PROTOCOLS, ClientState, data_dir
 from .tunnel import dry_run, platform_banner
 
 BG = "#0f151c"
@@ -31,12 +31,7 @@ ACCENT = "#2f9dff"
 GREEN = "#2ecc8f"
 RED = "#ef5b5b"
 
-PROTOCOLS = [
-    ("wireguard", "WireGuard (UDP) — максимальная скорость"),
-    ("softether-sstp", "SoftEther SSTP/443 — обход блокировок DPI"),
-    ("softether-l2tp", "L2TP/IPsec — без установки доп. ПО"),
-    ("softether-udp", "SoftEther UDP — низкая задержка"),
-]
+
 
 
 class CslVpnApp(tk.Tk):
@@ -124,19 +119,27 @@ class CslVpnApp(tk.Tk):
         self.network_hint = ttk.Label(card, text="", style="Muted.TLabel")
         self.network_hint.grid(row=4, column=0, sticky="w", pady=(0, 12))
 
-        ttk.Label(card, text="Код приглашения (если сеть закрыта)", style="Muted.TLabel").grid(row=5, column=0, sticky="w")
-        self.token_var = tk.StringVar(value=self.core.state.invite_token)
-        ttk.Entry(card, textvariable=self.token_var, width=44).grid(row=6, column=0, sticky="ew", pady=(2, 12))
+        ttk.Label(card, text="Мастер-пароль сети", style="Muted.TLabel").grid(row=5, column=0, sticky="w")
+        self.password_var = tk.StringVar()
+        pwd_row = ttk.Frame(card, style="Card.TFrame")
+        pwd_row.grid(row=6, column=0, sticky="ew", pady=(2, 6))
+        ttk.Entry(pwd_row, textvariable=self.password_var, show="•", width=34).pack(
+            side="left", fill="x", expand=True)
+        ttk.Checkbutton(pwd_row, text="показать", command=self._toggle_password).pack(side="left", padx=(8, 0))
 
-        ttk.Label(card, text="Протокол подключения", style="Muted.TLabel").grid(row=7, column=0, sticky="w")
+        ttk.Label(card, text="Код приглашения (альтернатива паролю)", style="Muted.TLabel").grid(row=7, column=0, sticky="w")
+        self.token_var = tk.StringVar(value=self.core.state.invite_token)
+        ttk.Entry(card, textvariable=self.token_var, width=44).grid(row=8, column=0, sticky="ew", pady=(2, 12))
+
+        ttk.Label(card, text="Протокол подключения", style="Muted.TLabel").grid(row=9, column=0, sticky="w")
         self.protocol_var = tk.StringVar(value=PROTOCOLS[0][1])
         self.protocol_combo = ttk.Combobox(card, state="readonly", values=[p[1] for p in PROTOCOLS])
         self.protocol_combo.current(0)
-        self.protocol_combo.grid(row=8, column=0, sticky="ew", pady=(2, 4))
+        self.protocol_combo.grid(row=10, column=0, sticky="ew", pady=(2, 4))
 
-        ttk.Label(card, text="E-mail (для учёта устройств, необязательно)", style="Muted.TLabel").grid(row=9, column=0, sticky="w", pady=(8, 0))
+        ttk.Label(card, text="E-mail (для учёта устройств, необязательно)", style="Muted.TLabel").grid(row=11, column=0, sticky="w", pady=(8, 0))
         self.email_var = tk.StringVar(value=self.core.state.email)
-        ttk.Entry(card, textvariable=self.email_var, width=44).grid(row=10, column=0, sticky="ew", pady=(2, 0))
+        ttk.Entry(card, textvariable=self.email_var, width=44).grid(row=12, column=0, sticky="ew", pady=(2, 0))
         card.columnconfigure(0, weight=1)
 
         actions = ttk.Frame(self.setup)
@@ -183,9 +186,12 @@ class CslVpnApp(tk.Tk):
         net = self._selected_network()
         if not net:
             return
+        pw_hint = ""
+        if net.get("requires_password"):
+            pw_hint = f"  ·  пароль сети: {net.get('password_hint') or 'у администратора'}"
         self.network_hint.configure(
-            text=f"{net['description']}  ·  протоколы: {', '.join(net['protocols'])}  ·  "
-                 f"онлайн: {net['online']}"
+            text=f"{net['description']}  ·  протоколы: {len(net['protocols'])}  ·  "
+                 f"онлайн: {net['online']}{pw_hint}"
         )
         available = [p for p in PROTOCOLS if p[0] in net["protocols"]]
         if available:
@@ -206,12 +212,14 @@ class CslVpnApp(tk.Tk):
         self.enroll_btn.configure(state="disabled", text="Регистрация…")
         self._set_setup_status("Регистрирую устройство на сервере…")
         token = self.token_var.get().strip()
+        password = self.password_var.get() if hasattr(self, "password_var") else ""
         proto = self._selected_protocol()
         email = self.email_var.get().strip()
 
         def worker():
             try:
-                self.core.enroll(net["slug"], proto, token=token, email=email)
+                self.core.enroll(net["slug"], proto, token=token, email=email,
+                                 master_password=password)
                 self._queue.put(("enrolled", None))
             except Exception as exc:  # noqa: BLE001
                 self._queue.put(("error", str(exc)))
@@ -219,6 +227,15 @@ class CslVpnApp(tk.Tk):
                 self._queue.put(("enable_enroll", None))
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _toggle_password(self) -> None:
+        entries = [w for w in self.setup.winfo_children()]
+        for row in entries:
+            for child in getattr(row, "winfo_children", lambda: [])():
+                for w in getattr(child, "winfo_children", lambda: [])():
+                    if w.winfo_class() == "TEntry":
+                        cur = w.cget("show")
+                        w.configure(show="" if cur else "•")
 
     def _open_new_network(self) -> None:
         win = tk.Toplevel(self)
@@ -281,6 +298,7 @@ class CslVpnApp(tk.Tk):
         ttk.Label(head, text=f"{APP_NAME}", style="H1.TLabel").pack(side="left")
         ttk.Button(head, text="Сменить сеть", command=self._switch_network).pack(side="right")
         ttk.Button(head, text="Настройки", command=self._show_settings).pack(side="right", padx=(0, 8))
+        ttk.Button(head, text="Android (QR)", command=self._show_android).pack(side="right", padx=(0, 8))
 
         card = self._card(root)
         card.pack(fill="x", pady=(16, 12))
@@ -336,7 +354,8 @@ class CslVpnApp(tk.Tk):
             f"Устройство: {st.network_slug or '—'} / member_id={st.member_id}",
             f"Адрес в сети: {st.vpn_ip or '—'}",
             f"Протокол: {st.protocol}",
-            f"Конфигурации: {', '.join(st.configs.keys()) or '—'}",
+            f"Протоколы сети: {', '.join(st.configs.keys()) or '—'}",
+            f"Активный протокол: {st.protocol}",
             f"Профили сохранены в: {data_dir()}",
         ]
         self.info_text.configure(state="normal")
@@ -394,6 +413,50 @@ class CslVpnApp(tk.Tk):
             win.destroy()
 
         ttk.Button(frame, text="Сохранить", style="Accent.TButton", command=save).pack(anchor="w", pady=(16, 0))
+
+    def _show_android(self) -> None:
+        win = tk.Toplevel(self)
+        win.title("Android · параметры подключения")
+        win.configure(bg=BG)
+        win.geometry("620x560")
+        frame = ttk.Frame(win, padding=18)
+        frame.pack(fill="both", expand=True)
+        ttk.Label(frame, text="Подключение Android", style="H2.TLabel").pack(anchor="w")
+        text = tk.Text(frame, bg="#0b1016", fg=FG, relief="flat", font=("Consolas", 10),
+                       wrap="word", insertbackground=FG)
+        text.pack(fill="both", expand=True, pady=(10, 10))
+
+        def fill():
+            try:
+                data = self.core.android_provisioning()
+            except Exception as exc:  # noqa: BLE001
+                text.insert("1.0", f"Не удалось получить данные: {exc}")
+                return
+            lines = ["Способы подключения Android:", ""]
+            for key, p in data.get("protocols", {}).items():
+                lines.append(f"[{p.get('label', key)}]")
+                for field in ("host", "port", "username", "password", "psk", "type", "note"):
+                    if p.get(field):
+                        lines.append(f"  {field}: {p[field]}")
+                lines.append("")
+            lines.append("WireGuard: импортируйте .conf или отсканируйте QR в панели "
+                         f"({data.get('network', {}).get('name', '')}).")
+            text.insert("1.0", "\n".join(lines))
+
+        def export():
+            try:
+                written = self.core.export_android()
+                messagebox.showinfo(APP_NAME, "Файлы для Android:\n" + "\n".join(written.values()))
+            except Exception as exc:  # noqa: BLE001
+                messagebox.showerror(APP_NAME, str(exc))
+
+        btn = ttk.Frame(frame)
+        btn.pack(fill="x")
+        ttk.Button(btn, text="Обновить", command=lambda: (text.delete("1.0", "end"), fill())).pack(side="left")
+        ttk.Button(btn, text="Выгрузить .conf и параметры", style="Accent.TButton",
+                   command=export).pack(side="left", padx=(8, 0))
+        ttk.Button(btn, text="Закрыть", command=win.destroy).pack(side="right")
+        fill()
 
     def _switch_network(self) -> None:
         self.core.disconnect()

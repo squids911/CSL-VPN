@@ -16,9 +16,12 @@
     "cidr": "10.90.0.0/24",
     "description": "Основной офис",
     "allow_internet": true,
-    "protocols": ["wireguard", "softether-sstp", "softether-l2tp"],
+    "protocols": ["wireguard", "softether-sstp", "softether-l2tp",
+                  "softether-openvpn", "softether-udp", "l2tp-ipsec"],
     "members": 12,
-    "online": 7
+    "online": 7,
+    "requires_password": true,
+    "password_hint": "у администратора офиса"
   }
 ]
 ```
@@ -44,10 +47,15 @@
   "device_arch": "x64",
   "device_id": "HWID-стабильный-идентификатор",
   "protocol": "wireguard",
-  "token": "код-приглашения (для скрытых сетей обязателен)",
-  "email": "user@csl.by"
+  "master_password": "CSL-OFFICE-2026",
+  "token": "необязательно: персональный код приглашения",
+  "email": "user@csl.by",
+  "platform": "desktop"
 }
 ```
+
+Мастер-пароль нечувствителен к регистру, дефисам и пробелам.
+Для Android: `"platform": "android"` — в ответ добавляется блок `android` с QR-кодом.
 
 Ответ:
 
@@ -61,13 +69,32 @@
   "agent_token": "member:42|agent|1764...",
   "active_protocol": "wireguard",
   "configs": {
-    "wireguard": {"filename": "cslvpn-ofis-minsk-DESKTOP-7Q2.conf", "config": "...", "description": "..."},
-    "softether-sstp": {"filename": "...", "config": "...", "description": "..."}
+    "wireguard":       {"filename": "….conf",  "config": "…", "description": "…"},
+    "softether-sstp":  {"filename": "….txt",   "config": "…", "description": "…"},
+    "softether-l2tp":  {"filename": "….txt",   "config": "…", "description": "…"},
+    "softether-openvpn": {"filename": "….txt", "config": "…", "description": "…"},
+    "softether-udp":   {"filename": "….txt",   "config": "…", "description": "…"},
+    "l2tp-ipsec":      {"filename": "….l2tp.txt", "config": "…", "description": "…"}
+  },
+  "protocol_info": {
+    "wireguard": {"label": "WireGuard", "transport": "UDP", "port": null},
+    "l2tp-ipsec": {"label": "L2TP/IPsec (нативный)", "transport": "UDP", "port": 1701}
+  },
+  "android": {
+    "recommended": "wireguard",
+    "protocols": {"wireguard": {...}, "l2tp-ipsec": {...}, "softether-sstp": {...}, "softether-openvpn": {...}},
+    "wireguard_qr_svg": "<svg …>",
+    "l2tp_qr_svg": "<svg …>"
   }
 }
 ```
 
-Коды: `403` — токен недействителен/сеть скрытая; `404` — сеть не найдена.
+Коды: `403` — неверный/отсутствующий мастер-пароль, недействительный токен, скрытая сеть;
+`404` — сеть не найдена.
+
+### `GET /api/v1/android/provisioning` 🔒
+Параметры для Android-мастера по уже зарегистрированному устройству: профили всех протоколов,
+QR-коды (SVG), логин/пароль/PSK для L2TP/IPsec.
 
 ### `POST /api/v1/heartbeat` 🔒
 ```json

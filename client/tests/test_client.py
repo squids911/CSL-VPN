@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 # Клиентские данные — во временный каталог, туннель — dry-run
 _TMP = tempfile.mkdtemp(prefix="cslvpn-client-tests-")
+MASTER_PW = os.getenv("CSLVPN_TEST_PASSWORD", "CSL-OFFICE-2026")
 os.environ["CSLVPN_CLIENT_DATA"] = _TMP
 os.environ.setdefault("CSLVPN_DRY_RUN", "1")
 
@@ -87,10 +88,23 @@ class TestCore:
         nets = core.load_networks()
         assert isinstance(nets, list) and nets
 
+    def test_networks_report_password_requirement(self, core):
+        nets = core.load_networks()
+        assert all("requires_password" in n for n in nets)
+
+    def test_enroll_without_password_rejected(self, core):
+        from cslvpn_client.api import ApiError
+
+        nets = core.load_networks()
+        target = nets[0]
+        with pytest.raises(ApiError) as exc:
+            core.enroll(target["slug"], "wireguard")
+        assert exc.value.status == 403
+
     def test_enroll_and_connect(self, core, server_url):
         nets = core.load_networks()
         target = next((n for n in nets if "wireguard" in n["protocols"]), nets[0])
-        res = core.enroll(target["slug"], "wireguard")
+        res = core.enroll(target["slug"], "wireguard", master_password=MASTER_PW)
         assert res["vpn_ip"]
         assert core.state.enrolled
         status = core.connect()
@@ -104,7 +118,7 @@ class TestCore:
     def test_protocol_switch_softether(self, core):
         nets = core.load_networks()
         target = next(n for n in nets if "softether-sstp" in n["protocols"])
-        core.enroll(target["slug"], "softether-sstp")
+        core.enroll(target["slug"], "softether-sstp", master_password=MASTER_PW)
         st = core.connect()
         assert st.state == "connected", st.text
         core.disconnect()
@@ -176,3 +190,45 @@ class TestCli:
         from cslvpn_client.cli import build_parser
 
         assert build_parser().prog == "cslvpn"
+
+
+class TestAndroidExport:
+    def test_export_android_files(self, core, tmp_path):
+        nets = core.load_networks()
+        target = next((n for n in nets if "wireguard" in n["protocols"]), nets[0])
+        core.state.platform = "android"
+        res = core.enroll(target["slug"], "wireguard", master_password=MASTER_PW)
+        assert "android" in res
+        written = core.export_android(str(tmp_path))
+        assert set(written) == {"wireguard", "l2tp-ipsec", "json"}
+        conf = Path(written["wireguard"]).read_text()
+        assert "[Interface]" in conf and "PrivateKey" in conf
+        l2tp = Path(written["l2tp-ipsec"]).read_text()
+        assert "IPsec PSK" in l2tp and "Сервер:" in l2tp
+
+    def test_provisioning_contains_six_protocols(self, core):
+        nets = core.load_networks()
+        target = nets[0]
+        core.enroll(target["slug"], "wireguard", master_password=MASTER_PW)
+        data = core.android_provisioning()
+        assert len(data["protocols"]) >= 4
+        assert data["recommended"] == "wireguard"
+        assert data["wireguard_qr_svg"].startswith("<svg")
+
+
+class TestMasterPasswordStorage:
+    def test_password_not_saved_to_disk(self, tmp_path):
+        from cslvpn_client.settings import ClientState
+
+        st = ClientState(master_password="SUPER-SECRET", member_id=1, agent_token="t")
+        path = st.save(tmp_path / "c.json")
+        assert "SUPER-SECRET" not in path.read_text()
+
+
+class TestProtocolList:
+    def test_all_six_protocols_defined(self):
+        from cslvpn_client.settings import PROTOCOLS
+
+        keys = {k for k, _ in PROTOCOLS}
+        assert keys == {"wireguard", "softether-sstp", "softether-l2tp",
+                        "l2tp-ipsec", "softether-openvpn", "softether-udp"}

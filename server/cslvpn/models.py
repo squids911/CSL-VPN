@@ -96,6 +96,14 @@ class Network(Base, TimestampMixin):
     allow_lan: Mapped[bool] = mapped_column(Boolean, default=False)
     dns_servers: Mapped[str] = mapped_column(String(255), default="1.1.1.1, 8.8.8.8")
 
+    # Мастер-пароль сети (хеш pbkdf2): нужен при присоединении; задаётся в панели,
+    # может быть сброшен/изменён в любой момент. Пусто — сеть открыта (не рекомендуется).
+    master_password_hash: Mapped[str] = mapped_column(String(255), default="")
+    master_password_hint: Mapped[str] = mapped_column(String(128), default="")
+
+    # IPsec PSK для нативного L2TP/IPsec (общий на сеть), показывается админу
+    l2tp_psk: Mapped[str] = mapped_column(String(64), default="")
+
     # Сеть может быть скрыта из списка регистрации, только по приглашению
     is_hidden: Mapped[bool] = mapped_column(Boolean, default=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)

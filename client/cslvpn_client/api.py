@@ -76,7 +76,8 @@ class ServerApi:
         )
 
     def enroll(self, *, network_slug: str, hostname: str, device_os: str, device_arch: str,
-               device_id: str, protocol: str, token: str = "", email: str = "") -> dict:
+               device_id: str, protocol: str, token: str = "", email: str = "",
+               master_password: str = "", platform: str = "desktop") -> dict:
         return self._request(
             "POST",
             "/api/v1/enroll",
@@ -88,9 +89,15 @@ class ServerApi:
                 "device_id": device_id,
                 "protocol": protocol,
                 "token": token or None,
+                "master_password": master_password or None,
                 "email": email or None,
+                "platform": platform,
             },
         )
+
+    def android_provisioning(self, token: str) -> dict:
+        """Параметры для Android-мастера: профили, QR, L2TP PSK."""
+        return self._request("GET", "/api/v1/android/provisioning", token=token)
 
     def heartbeat(self, token: str, member_id: int, rx: int, tx: int,
                   endpoint: str = "", protocol: str = "", version: str = "0.1.0") -> dict:

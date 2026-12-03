@@ -2,7 +2,7 @@ import re
 
 from sqlalchemy import select
 
-from cslvpn.models import AdminUser, Member, Network
+from cslvpn.models import AdminUser, Listener, Member, Network
 from cslvpn.service import create_member, create_network
 
 
@@ -29,7 +29,7 @@ class TestAuth:
 class TestPages:
     def test_all_pages_render(self, admin_client):
         for path in ["/", "/networks", "/members", "/requests", "/tokens", "/audit",
-                     "/settings", "/download"]:
+                     "/settings", "/download", "/install"]:
             assert admin_client.get(path).status_code == 200, path
 
     def test_detail_pages(self, admin_client, db):
@@ -175,3 +175,60 @@ class TestSettings:
             "username": "weak", "password": "short", "role": "operator", "csrf": csrf,
         }, follow_redirects=False)
         assert "err=" in r.headers["location"]
+
+
+class TestMasterPasswordAdmin:
+    def test_set_password_on_network(self, admin_client, csrf, db):
+        net = create_network(db, name="Пароль-админ", cidr="10.241.0.0/24", admin="test")
+        r = admin_client.post(f"/networks/{net.id}/master-password",
+                              data={"password": "NEW-SECRET-2026", "hint": "у админа", "csrf": csrf},
+                              follow_redirects=False)
+        assert r.status_code == 303 and "ok=" in r.headers["location"]
+        db.expire_all()
+        net_db = db.get(Network, net.id)
+        from cslvpn.service import check_master_password
+
+        assert check_master_password(net_db, "NEW-SECRET-2026")[0]
+        assert net_db.master_password_hint == "у админа"
+
+    def test_generate_password(self, admin_client, csrf, db):
+        net = create_network(db, name="Генерация", cidr="10.242.0.0/24", admin="test")
+        r = admin_client.post(f"/networks/{net.id}/master-password",
+                              data={"generate": "1", "csrf": csrf}, follow_redirects=False)
+        assert "ok=" in r.headers["location"]
+        assert "%D0%9D%D0%BE%D0%B2%D1%8B%D0%B9" in r.headers["location"]  # «Новый»
+
+    def test_create_network_with_password(self, admin_client, csrf, db):
+        r = admin_client.post("/networks", data={
+            "name": "Сеть-с-паролем", "cidr": "10.243.0.0/24", "csrf": csrf,
+            "master_password": "OFFICE-PASS-1", "master_password_hint": "в конверте",
+            "protocols": ["wireguard", "l2tp-ipsec"],
+        }, follow_redirects=False)
+        assert r.status_code == 303
+        net = db.scalar(select(Network).where(Network.name == "Сеть-с-паролем"))
+        assert net.master_password_hash
+        protos = {l.protocol for l in db.scalars(select(Listener).where(Listener.network_id == net.id))}
+        assert protos == {"wireguard", "l2tp-ipsec"}
+
+    def test_csrf_required_for_password_change(self, admin_client, db):
+        net = create_network(db, name="CSRF-пароль", cidr="10.244.0.0/24", admin="test")
+        r = admin_client.post(f"/networks/{net.id}/master-password",
+                              data={"password": "X-1"})
+        assert r.status_code == 400
+
+
+class TestAndroidAdmin:
+    def test_android_pages(self, admin_client, db):
+        net = create_network(db, name="Android-сеть", cidr="10.245.0.0/24", admin="test")
+        member, _ = create_member(db, network=net, hostname="pixel-admin",
+                                  device_os="android", admin="test")
+        assert admin_client.get(f"/networks/{net.id}/android").status_code == 200
+        page = admin_client.get(f"/networks/{net.id}/android/{member.id}")
+        assert page.status_code == 200 and "<svg" in page.text
+        conf = admin_client.get(f"/networks/{net.id}/android/{member.id}/wireguard.conf")
+        assert conf.status_code == 200 and "[Interface]" in conf.text
+
+    def test_android_requires_auth(self, client, db):
+        net = create_network(db, name="Android-auth", cidr="10.246.0.0/24", admin="test")
+        r = client.get(f"/networks/{net.id}/android", follow_redirects=False)
+        assert r.status_code == 303

@@ -10,6 +10,16 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 APP_NAME = "CSL-VPN"
+
+# Каталог протоколов (единый для GUI и CLI; порядок = порядок в интерфейсе).
+PROTOCOLS = [
+    ("wireguard", "WireGuard (UDP) — максимальная скорость"),
+    ("softether-sstp", "SSTP/443 — обход блокировок DPI"),
+    ("softether-l2tp", "L2TP/IPsec (SoftEther) + IPsec PSK"),
+    ("l2tp-ipsec", "L2TP/IPsec (нативный, сервер xl2tpd)"),
+    ("softether-openvpn", "OpenVPN (SoftEther)"),
+    ("softether-udp", "SoftEther UDP — низкая задержка"),
+]
 DEFAULT_SERVER = os.getenv("CSLVPN_SERVER", "https://v.csl.by")
 
 
@@ -93,6 +103,8 @@ def hostname() -> str:
 class ClientState:
     server: str = DEFAULT_SERVER
     invite_token: str = ""
+    master_password: str = ""       # не сохраняем; поле для однократного ввода
+    platform: str = "desktop"       # desktop | android (Android-обвязка)
     # результат регистрации
     member_id: int | None = None
     agent_token: str = ""
@@ -102,13 +114,16 @@ class ClientState:
     protocol: str = "wireguard"
     configs: dict = field(default_factory=dict)
     email: str = ""
+    protocol_info: dict = field(default_factory=dict)
     auto_connect: bool = False
     last_error: str = ""
 
     def save(self, path: Path | None = None) -> Path:
         target = path or (data_dir() / "client.json")
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(json.dumps(asdict(self), ensure_ascii=False, indent=2), encoding="utf-8")
+        data = asdict(self)
+        data["master_password"] = ""  # секрет не хранится на диске
+        target.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         try:
             os.chmod(target, 0o600)
         except OSError:

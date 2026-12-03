@@ -1,9 +1,11 @@
 # CSL-VPN
 
 **Аналог Radmin VPN для корпоративного использования**: собственный сервер на Ubuntu 26.04 с админ-панелью
-и клиенты для Windows 10/11/Server 2016+, Ubuntu 24.04/26.04 и Rocky Linux 9/10.
-Мультипротокольный транспорт: **WireGuard** + **SoftEther VPN** (SSTP/443, L2TP/IPsec, собственный UDP),
-автоматическая регистрация устройств по коду приглашения, выпадающий список сетей в установщике.
+и клиенты для Windows 10/11/Server 2016+, Ubuntu 24.04/26.04, Rocky Linux 9/10 и **Android**.
+Шесть протоколов включены сразу: **WireGuard**, **SSTP/443**, **L2TP/IPsec (SoftEther)**,
+**нативный L2TP/IPsec (xl2tpd + strongSwan)**, **OpenVPN (SoftEther)**, **SoftEther UDP**.
+Присоединение к сети — по **мастер-паролю** (или персональному коду приглашения),
+выпадающий список сетей в установщике, QR-код для Android.
 
 Панель: `https://v.csl.by` · API: `/api/v1` · Документы API: `/api/docs`
 
@@ -19,9 +21,12 @@
 | SoftEther: хабы и учётные записи, профили SSTP/L2TP/OpenVPN/SE-UDP | ✅ режимы `lab`/`real` |
 | Регистрация клиента по API, heartbeat, статистика, блокировка | ✅ |
 | Заявка «＋ Добавить новую сеть» из установщика → одобрение в панели | ✅ |
+| Мастер-пароль сети (нормализация регистра/дефисов, смена и генерация в панели) | ✅ |
+| Android: WireGuard (QR/.conf), L2TP/IPsec PSK, OpenVPN, SSTP | ✅ onboarding-страница и API |
 | Клиент: GUI (Tkinter) + CLI, Win/Ubuntu/Rocky, dry-run | ✅ (GUI требует графической сессии) |
+| Удалённое развёртывание с ПК по SSH (PowerShell) | ✅ `scripts/Deploy-CslVpn.ps1`, `Connect-CslServer.ps1` |
 | Пакеты: MSI/Inno Setup, .deb, .rpm, systemd, polkit | ✅ сборочные скрипты |
-| Тесты | ✅ 64 серверных + 19 клиентских |
+| Тесты | ✅ 91 серверный + 25 клиентских |
 | Документация | `docs/` — архитектура, адресация, API, установка, безопасность, roadmap |
 
 ## Быстрый старт (стенд, 2 минуты)
@@ -45,6 +50,20 @@ CSLVPN_DRY_RUN=1 python -m cslvpn_client --cli connect --foreground
 в панели) проходит. Для реального туннеля нужен `wireguard-tools` и права root/CAP_NET_ADMIN.
 
 ## Установка в бой
+
+**С вашего ПК (PowerShell), удалённо по SSH:**
+
+```powershell
+# скрипт спросит пароль SSH (или используйте -IdentityFile)
+.\scripts\Deploy-CslVpn.ps1 -Server 185.10.20.30 -Domain v.csl.by -Email admin@csl.by
+
+# повседневные операции
+.\scripts\Connect-CslServer.ps1 -Server v.csl.by -Command "wg show; systemctl status softether-vpnserver --no-pager"
+```
+
+Подробно: [docs/deploy-remote.md](docs/deploy-remote.md).
+
+**Или прямо на сервере:**
 
 ```bash
 sudo ./scripts/install-server.sh --domain v.csl.by --email admin@csl.by
@@ -73,9 +92,9 @@ server/
 client/
   cslvpn_client/     клиент: api, core, tunnel (WireGuard/SoftEther/L2TP), GUI (Tkinter), CLI
   tests/             19 тестов клиента (в т.ч. против живого сервера)
-scripts/             install-server.sh, сборка MSI/DEB/RPM
+scripts/             install-server.sh, Deploy-CslVpn.ps1 (SSH), сборка MSI/DEB/RPM
 packaging/           windows (WiX, Inno Setup), debian, rpm
-deploy/server/       systemd-юниты, nginx, SoftEther unit
+deploy/server/       systemd-юниты, nginx, SoftEther unit, cslvpn-l2tp-setup.sh
 docs/                архитектура, сеть, API, безопасность, roadmap, вопросы
 ```
 
@@ -85,21 +104,27 @@ docs/                архитектура, сеть, API, безопаснос
 |---|---|---|---|
 | **WireGuard** | максимальная скорость, минимум кода, ядро Linux, все ОС | UDP/51820 заметен DPI, ключи без паролей | **основной** транспорт |
 | **SoftEther SSTP/443** | TLS-порт 443, обходит блокировки, стабилен на Windows | медленнее, TCP-over-TCP | **резервный** для «сложных» сетей |
-| **SoftEther L2TP/IPsec** | нативный клиент Windows без ПО | PSK слабее, UDP/500,1701 | «подключайся без установки» |
-| SoftEther SE-UDP / OpenVPN | UDP-акселерация, мобильные клиенты | нужен клиент SoftEther | опция |
+| **L2TP/IPsec (нативный)** | без ПО на Windows/Android/iOS, свой стек xl2tpd+strongSwan | PSK слабее сертификатов | «подключайся без установки» |
+| **SoftEther L2TP/IPsec** | реализация внутри хаба SoftEther | требует SoftEther-сервер | альтернативный вход |
+| SoftEther SE-UDP / OpenVPN | UDP-акселерация, Android через OpenVPN | нужен клиент | опция |
 | AmneziaWG (обфусцированный WG) | обход DPI при скорости WG | патченное ядро/клиент | следующий шаг (см. roadmap) |
 | Xray/VLESS+Reality | максимальная маскировка | не L3-VPN «из коробки», сложнее | резерв на будущее |
 
 Сервер одновременно обслуживает все протоколы: одна сеть = один L3-сегмент + набор листенеров
 (`Listener`), клиент переключает протокол без переустановки и перерегистрации.
 
-## Открытые вопросы к заказчику
+## Принятые решения заказчика (декабрь 2026)
 
-1. **Сетевая адресация** — черновик и варианты в [docs/addressing.md](docs/addressing.md).
-2. Ожидаемое число устройств и сетей (влияет на выбор PostgreSQL, HA и лицензирование SoftEther).
-3. Нужны ли мобильные клиенты (iOS/Android) в первой очереди.
-4. Интеграция с AD/LDAP/Keycloak для входа в панель и клиента.
-5. Резервирование: второй узел + плавающий адрес или DNS-балансировка?
-6. Требования к глубокому аудиту (хранение сессий, экспорт в SIEM).
+| Вопрос | Решение |
+|---|---|
+| Протоколы | **все сразу**: WireGuard, SSTP/443, L2TP/IPsec (SoftEther), **нативный L2TP/IPsec**, OpenVPN, SoftEther UDP |
+| Адресация | пул **10.255.0.0/16**, пиковая нагрузка **~300 устройств** (`/24` на сеть, до 256 сетей) |
+| IPv6 | **не нужен** (явно выключен) |
+| Мобильные клиенты | **только Android** (WireGuard + L2TP/IPsec PSK + OpenVPN + SSTP) |
+| Присоединение к сети | **мастер-пароль** сети (персональные коды приглашения сохранены как альтернатива) |
+| Развёртывание | SSH на сервер (Ubuntu 26.04) + запуск агента с ПК в PowerShell |
+
+Осталось уточнить (не блокирует работу): AD/LDAP для панели, резервирование второго узла,
+срок хранения журналов, принудительность обновлений клиента — см. [docs/decisions.md](docs/decisions.md).
 
 Полный список и принятые решения — [docs/decisions.md](docs/decisions.md).

@@ -3,11 +3,14 @@ from sqlalchemy import select
 
 from cslvpn.models import Listener, Member, Network
 from cslvpn.service import (
+    android_provisioning,
+    check_master_password,
     client_bundle,
     create_enrollment_token,
     create_member,
     create_network,
     render_network_server_config,
+    set_master_password,
     token_valid,
 )
 
@@ -21,10 +24,26 @@ def net(db):
 
 
 class TestNetworks:
-    def test_create_network_sets_gateway_and_listeners(self, db, net):
+    def test_create_network_sets_gateway_and_all_six_listeners(self, db, net):
+        """Политика заказчика: все протоколы включаются сразу при создании сети."""
         assert net.gateway == "10.201.0.1"
         protos = {l.protocol for l in db.scalars(select(Listener).where(Listener.network_id == net.id))}
-        assert {"wireguard", "softether-sstp", "softether-l2tp"} <= protos
+        assert protos == {
+            "wireguard", "softether-sstp", "softether-l2tp", "softether-openvpn",
+            "softether-udp", "l2tp-ipsec",
+        }
+
+    def test_native_l2tp_has_psk_and_port(self, db, net):
+        lst = db.scalar(select(Listener).where(
+            Listener.network_id == net.id, Listener.protocol == "l2tp-ipsec"))
+        assert lst is not None
+        assert net.l2tp_psk and len(net.l2tp_psk) >= 16
+        assert 52000 <= lst.port <= 52200
+
+    def test_wireguard_port_scheme(self, db, net):
+        lst = db.scalar(select(Listener).where(
+            Listener.network_id == net.id, Listener.protocol == "wireguard"))
+        assert lst.port == 51820 + net.id
 
     def test_overlapping_cidr_rejected(self, db, net):
         with pytest.raises(ValueError, match="пересекается"):
@@ -56,7 +75,12 @@ class TestMembers:
     def test_client_bundle_contains_all_protocols(self, db, net):
         member, secrets = create_member(db, network=net, hostname="bundle", admin="test")
         bundle = client_bundle(db, member, secrets)
-        assert set(bundle["configs"]) == {"wireguard", "softether-sstp", "softether-l2tp"}
+        assert set(bundle["configs"]) == {
+            "wireguard", "softether-sstp", "softether-l2tp", "softether-openvpn",
+            "softether-udp", "l2tp-ipsec",
+        }
+        l2tp = bundle["configs"]["l2tp-ipsec"]["config"]
+        assert "PreSharedKey" in l2tp and "[L2TP]" in l2tp
         wg = bundle["configs"]["wireguard"]["config"]
         assert "[Interface]" in wg and "[Peer]" in wg
         assert f"Address = {member.vpn_ip}/32" in wg
@@ -109,3 +133,100 @@ class TestTokens:
         tok.expires_at = utcnow() - timedelta(minutes=1)
         ok, reason = token_valid(tok)
         assert not ok and "истёк" in reason
+
+
+class TestMasterPassword:
+    def _net(self, db, password="CSL-SECRET-2026"):
+        from sqlalchemy import select as _select
+
+        existing = db.scalar(_select(Network).where(Network.name == "Мастер-пароль"))
+        if existing:
+            return existing
+        return create_network(db, name="Мастер-пароль", cidr="10.205.0.0/24",
+                              master_password=password, master_password_hint="у админа",
+                              admin="test")
+
+    def test_password_required(self, db):
+        net = self._net(db)
+        ok, reason = check_master_password(net, "")
+        assert not ok and "Требуется" in reason
+
+    def test_correct_password_accepted(self, db):
+        net = self._net(db)
+        assert check_master_password(net, "CSL-SECRET-2026")[0]
+        # удобные формы: без дефисов, в верхнем регистре
+        assert check_master_password(net, "CSLSECRET2026")[0]
+        assert check_master_password(net, "csl-secret-2026")[0]
+
+    def test_wrong_password_rejected(self, db):
+        net = self._net(db)
+        ok, reason = check_master_password(net, "неверный")
+        assert not ok and "Неверный" in reason
+
+    def test_token_bypasses_password(self, db):
+        net = self._net(db)
+        assert check_master_password(net, "", token_ok=True)[0]
+
+    def test_password_can_be_changed_and_reset(self, db):
+        net = self._net(db, "OLD-PASS-111")
+        set_master_password(db, net, "NEW-PASS-222", hint="новый", admin="test")
+        db.refresh(net)
+        assert check_master_password(net, "NEW-PASS-222")[0]
+        assert not check_master_password(net, "OLD-PASS-111")[0]
+        set_master_password(db, net, "", admin="test")
+        db.refresh(net)
+        assert net.master_password_hash == ""
+
+    def test_password_not_stored_in_plaintext(self, db):
+        from sqlalchemy import select as _select
+
+        net = db.scalar(_select(Network).where(Network.name == "Плейнтекст-проверка"))
+        if not net:
+            net = create_network(db, name="Плейнтекст-проверка", cidr="10.206.0.0/24",
+                                 master_password="PLAINTEXT-CHECK-1", admin="test")
+        assert "PLAINTEXT" not in net.master_password_hash
+        assert net.master_password_hash.startswith("pbkdf2_sha256$")
+
+
+class TestAndroidProvisioning:
+    def test_android_payload(self, db, net):
+        member, _ = create_member(db, network=net, hostname="android-1",
+                                  device_os="android", admin="test")
+        data = android_provisioning(db, member)
+        assert data["recommended"] == "wireguard"
+        assert "wireguard" in data["protocols"]
+        assert data["protocols"]["wireguard"]["config"].startswith("# CSL-VPN")
+        assert "l2tp-ipsec" in data["protocols"]
+        l2tp = data["protocols"]["l2tp-ipsec"]
+        assert l2tp["type"] == "L2TP/IPsec PSK" and l2tp["psk"]
+        assert data["wireguard_qr_svg"].lstrip().startswith("<svg")
+
+    def test_qr_is_valid_svg(self, db, net):
+        from cslvpn.service import qr_svg
+
+        svg = qr_svg("WIREGUARD-CONFIG-TEST")
+        assert svg.startswith("<svg") and "</svg>" in svg
+
+
+class TestNativeL2TPAdapter:
+    def test_server_files(self, tmp_path):
+        from cslvpn.protocols import NativeL2TPAdapter
+
+        adapter = NativeL2TPAdapter("l2tp-test", "lab")
+        files = adapter.render_server_files(
+            cidr="10.255.30.0/24", gateway="10.255.30.1", psk="PSK-TEST-1",
+            accounts=[{"username": "u1", "password": "p1"}], dns="1.1.1.1",
+        )
+        assert set(files) == {"ipsec", "xl2tpd", "ppp", "chap", "secrets"}
+        assert "conn cslvpn-l2tp-test" in files["ipsec"].text
+        assert "PSK-TEST-1" in files["secrets"].text
+        assert "ip range = 10.255.30.2-10.255.30.254" in files["xl2tpd"].text
+        assert '"u1" * "p1" *' in files["chap"].text
+        assert "require-mschap-v2" in files["ppp"].text
+
+    def test_pool_bounds_respect_gateway(self, tmp_path):
+        from cslvpn.protocols import NativeL2TPAdapter
+
+        adapter = NativeL2TPAdapter("x", "lab")
+        first, last = adapter._pool_bounds("10.255.30.0/24")
+        assert first == "10.255.30.2" and last == "10.255.30.254"

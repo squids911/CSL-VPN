@@ -67,9 +67,9 @@
       </label>
       <label>Основной протокол
         <select name="protocol">
-          <option value="wireguard">WireGuard</option>
-          <option value="softether-sstp">SoftEther SSTP</option>
-          <option value="softether-l2tp">SoftEther L2TP/IPsec</option>
+          {% for key, meta in all_protocols.items() %}
+          <option value="{{ key }}">{{ protocol_labels.get(key, key) }}</option>
+          {% endfor %}
         </select>
       </label>
       <label>Желаемый IP (необязательно) <input name="requested_ip" class="mono" placeholder="авто"></label>

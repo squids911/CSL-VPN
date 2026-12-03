@@ -40,11 +40,19 @@
         <input name="split_tunnel_cidrs" placeholder="10.0.0.0/8, 192.168.10.0/24" class="mono">
       </label>
       <fieldset>
-        <legend>Протоколы подключения</legend>
-        <label class="check"><input type="checkbox" name="protocols" value="wireguard" checked> WireGuard (UDP, быстрый)</label>
-        <label class="check"><input type="checkbox" name="protocols" value="softether-sstp" checked> SoftEther SSTP/443 (обход DPI)</label>
-        <label class="check"><input type="checkbox" name="protocols" value="softether-l2tp"> SoftEther L2TP/IPsec (нативный Windows)</label>
-        <label class="check"><input type="checkbox" name="protocols" value="softether-openvpn"> SoftEther OpenVPN</label>
+        <legend>Протоколы подключения (все включены по умолчанию)</legend>
+        {% for key, meta in all_protocols.items() %}
+        <label class="check"><input type="checkbox" name="protocols" value="{{ key }}" checked>
+          {{ protocol_labels.get(key, key) }} — {{ meta.desc }}</label>
+        {% endfor %}
+      </fieldset>
+      <fieldset>
+        <legend>Мастер-пароль сети</legend>
+        <label>Пароль для присоединения
+          <input name="master_password" placeholder="например CSL-OFFICE-2026" autocomplete="new-password">
+        </label>
+        <label>Подсказка (видна в клиенте) <input name="master_password_hint" placeholder="у администратора офиса"></label>
+        <p class="hint">Один пароль на все устройства сети. Меняется в любой момент на странице сети.</p>
       </fieldset>
       <label class="check"><input type="checkbox" name="allow_internet" checked> Выход в интернет через VPN (full-tunnel)</label>
       <label class="check"><input type="checkbox" name="allow_lan"> Доступ к локальным сетям клиентов (allow-lan)</label>

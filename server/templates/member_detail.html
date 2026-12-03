@@ -45,8 +45,9 @@
       </label>
       <label>Основной протокол
         <select name="protocol">
-          {% for p in ['wireguard','softether-sstp','softether-l2tp','softether-openvpn','softether-udp'] %}
-          <option value="{{ p }}" {% if p==member.protocol %}selected{% endif %}>{{ p }}</option>
+          {% for key, meta in all_protocols.items() %}
+          <option value="{{ key }}" {% if key==member.protocol %}selected{% endif %}>
+            {{ protocol_labels.get(key, key) }}</option>
           {% endfor %}
         </select>
       </label>
@@ -71,7 +72,7 @@
     <p class="hint">Готовые профили под каждый включённый в сети протокол. Приватный ключ WireGuard показывается только при создании/перевыпуске — здесь доступны профили с уже установленным секретом только для SoftEther.</p>
     {% for proto, item in bundle.configs.items() %}
       <details class="cfg" {% if loop.first %}open{% endif %}>
-        <summary><strong>{{ proto.replace('softether-','SE ') }}</strong> <span class="muted">{{ item.description }}</span></summary>
+        <summary><strong>{{ protocol_labels.get(proto, proto) }}</strong> <span class="muted">{{ item.description }}</span></summary>
         <pre class="mono">{{ item.config }}</pre>
       </details>
     {% endfor %}

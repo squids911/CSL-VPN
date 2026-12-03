@@ -5,3 +5,4 @@ python-multipart>=0.0.9
 sqlalchemy>=2.0
 cryptography>=42
 passlib[bcrypt]>=1.7
+segno>=1.6

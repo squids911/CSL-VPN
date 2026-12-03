@@ -1,0 +1,111 @@
+<#
+.SYNOPSIS
+    CSL-VPN · развёртывание «с нуля» на свежем Ubuntu 26.04 по SSH (без предварительной подготовки сервера).
+
+.DESCRIPTION
+    Сценарий для случая «есть только IP и пароль root»:
+      1. проверяет SSH-доступ;
+      2. копирует на сервер минимальный bootstrap (bash) и запускает его;
+      3. bootstrap ставит git/python, клонирует репозиторий и вызывает scripts/install-server.sh;
+      4. в конце проверяет /api/v1/health и выводит параметры входа.
+
+    Пароль root запрашивается интерактивно (OpenSSH) и нигде не сохраняется.
+    Для полностью неинтерактивного режима заранее установите SSH-ключ (-IdentityFile).
+
+.PARAMETER Server
+    IP или домен сервера.
+
+.PARAMETER Domain
+    Публичный домен для панели/клиентов (A-запись должна указывать на сервер).
+
+.PARAMETER Email
+    E-mail для Let's Encrypt.
+
+.PARAMETER User
+    SSH-пользователь (root по умолчанию).
+
+.PARAMETER Port
+    Порт SSH.
+
+.PARAMETER Repo
+    Git-репозиторий (по умолчанию GitHub squids911/CSL-VPN).
+
+.PARAMETER IdentityFile
+    SSH-ключ (необязательно; без него спросит пароль).
+
+.EXAMPLE
+    .\Deploy-CslVpn.ps1 -Server 185.10.20.30 -Domain v.csl.by -Email admin@csl.by
+
+.EXAMPLE
+    .\Deploy-CslVpn.ps1 -Server 185.10.20.30 -Domain v.csl.by -Email admin@csl.by `
+        -IdentityFile ~\.ssh\cslvpn_ed25519
+#>
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)][string]$Server,
+    [string]$Domain = "v.csl.by",
+    [string]$Email = "admin@csl.by",
+    [string]$User = "root",
+    [int]$Port = 22,
+    [string]$Repo = "https://github.com/squids911/CSL-VPN.git",
+    [string]$IdentityFile,
+    [switch]$SkipTls
+)
+
+$ErrorActionPreference = "Stop"
+function Write-Step($m) { Write-Host "[cslvpn] $m" -ForegroundColor Cyan }
+function Write-Err($m)  { Write-Host "[cslvpn] $m" -ForegroundColor Red }
+
+if (-not (Get-Command ssh.exe -ErrorAction SilentlyContinue)) {
+    Write-Err "Нет OpenSSH. Выполните: Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0"
+    exit 1
+}
+
+$sshArgs = @("-p", "$Port", "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=30")
+if ($IdentityFile) {
+    $identity = $IdentityFile -replace '^~', $env:USERPROFILE
+    $sshArgs += @("-i", $identity, "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=accept-new")
+}
+
+$target = "$User@$Server"
+Write-Step "Проверка SSH: $target"
+& ssh @sshArgs $target "uname -sr && . /etc/os-release && echo `$PRETTY_NAME"
+if ($LASTEXITCODE -ne 0) { Write-Err "SSH недоступен"; exit 2 }
+
+Write-Step "Bootstrap на сервере (пакеты, git, python)"
+$bootstrap = @'
+set -Eeuo pipefail
+export DEBIAN_FRONTEND=noninteractive
+if ! command -v git >/dev/null || ! command -v python3 >/dev/null; then
+  apt-get update -qq
+  apt-get install -y -qq git python3 python3-venv ca-certificates curl
+fi
+if [ ! -d /opt/cslvpn/.git ]; then
+  mkdir -p /opt
+  git clone --quiet --depth 1 __REPO__ /opt/cslvpn
+else
+  git -C /opt/cslvpn fetch --quiet origin main && git -C /opt/cslvpn pull --quiet --ff-only origin main
+fi
+echo "bootstrap-ok: $(git -C /opt/cslvpn rev-parse --short HEAD)"
+'@
+$bootstrap = $bootstrap.Replace("__REPO__", $Repo)
+& ssh @sshArgs $target $bootstrap
+if ($LASTEXITCODE -ne 0) { Write-Err "Bootstrap не удался"; exit 3 }
+
+Write-Step "Установка CSL-VPN (nginx, certbot, WireGuard, SoftEther, systemd)"
+$certbot = if ($SkipTls) { "0" } else { "1" }
+$install = "CSLVPN_CERTBOT=$certbot bash /opt/cslvpn/scripts/install-server.sh --domain $Domain --email $Email"
+& ssh @sshArgs $target $install
+if ($LASTEXITCODE -ne 0) { Write-Err "Установка завершилась ошибкой"; exit 4 }
+
+Write-Step "Проверка сервиса"
+& ssh @sshArgs $target "systemctl --no-pager --lines=0 status cslvpn-server; curl -fsS http://127.0.0.1:8080/api/v1/health; echo; grep -E '^CSLVPN_ADMIN_(USER|PASSWORD)=' /etc/cslvpn/server.env"
+
+Write-Host ""
+Write-Step "Готово!"
+Write-Host "  Панель:  https://$Domain"
+Write-Host "  Страница установки клиентов: https://$Domain/install"
+Write-Host "  Логин:   admin, пароль — строка CSLVPN_ADMIN_PASSWORD выше"
+Write-Host "  Далее:   панель → Сети → мастер-пароль → раздать клиентам"
+Write-Host ""
+Write-Host "  Проверка с ПК:  .\Connect-CslServer.ps1 -Server $Server -Command 'wg show; systemctl status softether-vpnserver --no-pager'"

@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf_input %}
+{% block title %}Android · {{ network.name }}{% endblock %}
+{% block heading %}Android-подключение · {{ network.name }}{% endblock %}
+{% block actions %}
+  <a class="btn" href="/networks/{{ network.id }}">К сети</a>
+{% endblock %}
+{% block content %}
+<section class="card">
+  <h2>Как подключить Android</h2>
+  <ol class="steps">
+    <li><strong>WireGuard</strong> (рекомендуется): приложение <em>WireGuard</em> из Google Play →
+        «＋» → «Сканировать QR-код» — профиль уже содержит ключи и адрес.</li>
+    <li><strong>L2TP/IPsec</strong> (без установки ПО): Настройки Android → Сеть и интернет → VPN →
+        «＋» → тип <em>L2TP/IPsec PSK</em>, параметры ниже.</li>
+    <li><strong>OpenVPN</strong>: приложение <em>OpenVPN for Android</em> + логин/пароль ниже.</li>
+    <li><strong>SSTP</strong>: приложение-клиент SSTP (обход блокировок DPI), параметры ниже.</li>
+  </ol>
+</section>
+
+<section class="grid-2">
+  <div class="card">
+    <h2>Выберите устройство</h2>
+    <table class="table">
+      <thead><tr><th>Устройство</th><th>IP</th><th>Статус</th><th></th></tr></thead>
+      <tbody>
+      {% for m in members %}
+        <tr>
+          <td>{{ m.hostname }}<br><span class="muted">{{ m.device_os }}</span></td>
+          <td class="mono">{{ m.vpn_ip }}</td>
+          <td>{% if m.status == 'online' %}<span class="dot on"></span>онлайн
+              {% elif m.status == 'blocked' %}<span class="dot blocked"></span>заблокирован
+              {% else %}<span class="dot off"></span>офлайн{% endif %}</td>
+          <td><a class="btn small {{ 'primary' if member and member.id == m.id }}"
+                 href="/networks/{{ network.id }}/android/{{ m.id }}">QR и параметры</a></td>
+        </tr>
+      {% else %}
+        <tr><td colspan="4" class="empty">Нет устройств. Создайте отдельное устройство «android-…»
+          для телефона — так проще управлять доступом.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    <p class="hint">Совет: заведите для каждого телефона отдельную запись устройства — при потере
+      телефона доступ отзывается одной кнопкой.</p>
+  </div>
+
+  {% if data %}
+  <div class="card">
+    <h2>{{ member.hostname }} · {{ data.vpn_ip }}</h2>
+    {% if data.wireguard_qr_svg %}
+      <div class="qr-wrap">
+        {{ data.wireguard_qr_svg | safe }}
+      </div>
+      <p class="hint" style="text-align:center">Отсканируйте в приложении WireGuard</p>
+      <a class="btn primary" href="/networks/{{ network.id }}/android/{{ member.id }}/wireguard.conf">
+        Скачать .conf</a>
+    {% endif %}
+    <hr>
+    <h3>Параметры для ручного ввода</h3>
+    <table class="table compact">
+      <tbody>
+      {% for key, p in data.protocols.items() %}
+        <tr>
+          <td><span class="tag proto">{{ protocol_labels.get(key, key) }}</span><br>
+              <span class="muted">{{ p.label }}</span></td>
+          <td class="mono">
+            {% for field in ['host','port','username','password','psk','type'] %}
+              {% if p.get(field) %}{{ field }}: {{ p[field] }}<br>{% endif %}
+            {% endfor %}
+            {% if p.get('note') %}<span class="muted">{{ p.note }}</span>{% endif %}
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="card">
+    <h2>QR-код появится здесь</h2>
+    <p class="hint">Выберите устройство слева. QR-код содержит приватный ключ WireGuard —
+      показывайте его только владельцу устройства.</p>
+    {% if data and data.l2tp_qr_svg %}{{ data.l2tp_qr_svg | safe }}{% endif %}
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

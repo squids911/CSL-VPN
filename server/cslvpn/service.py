@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from . import ipam
 from .config import settings
-from .crypto import hash_password, safe_token, seal, unseal, wg_generate_keypair, wg_psk
+from .crypto import hash_password, safe_token, seal, unseal, verify_password, wg_generate_keypair, wg_psk
 from .models import (
     AdminUser,
     AuditEvent,
@@ -22,9 +22,28 @@ from .models import (
     User,
     utcnow,
 )
-from .protocols import SOFTETHER_PROTOCOLS, SoftEtherAdapter, WireGuardAdapter
+from .protocols import (
+    ALL_PROTOCOLS,
+    NATIVE_PROTOCOLS,
+    SOFTETHER_PROTOCOLS,
+    NativeL2TPAdapter,
+    SoftEtherAdapter,
+    WireGuardAdapter,
+)
 
-DEFAULT_PROTOCOLS = ["wireguard", "softether-sstp", "softether-l2tp"]
+# Политика заказчика: все протоколы включаются сразу при создании сети.
+DEFAULT_PROTOCOLS = [
+    "wireguard",
+    "softether-sstp",
+    "softether-l2tp",
+    "softether-openvpn",
+    "softether-udp",
+    "l2tp-ipsec",
+]
+
+# Порты, общие для платформы: сеть №N занимает базовый порт + N (WireGuard и нативный L2TP).
+WG_PORT_BASE = 51820
+L2TP_PORT_BASE = 52000
 
 
 # --------------------------------------------------------------------------- #
@@ -110,6 +129,60 @@ def wg_port_for(network_id: int) -> int:
 # --------------------------------------------------------------------------- #
 # Сети
 # --------------------------------------------------------------------------- #
+def _se_password(member: Member) -> str:
+    """Пароль учётной записи устройства (расшифровывается из БД)."""
+    if not member.se_password:
+        return ""
+    try:
+        return unseal(settings.secret_key, member.se_password, b"softether")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _l2tp_local_ip(net: Network) -> str:
+    """Адрес серверной стороны L2TP-туннеля внутри служебного диапазона."""
+    return f"10.255.255.{min(254, max(2, net.id + 1))}"
+
+
+def normalize_password(password: str) -> str:
+    """Каноническая форма мастер-пароля: без пробелов/дефисов, в верхнем регистре.
+
+    Пользователю не нужно помнить, ставил ли он дефисы и в каком регистре —
+    «CSL-OFFICE-2026» и «csloffice2026» равнозначны.
+    """
+    return "".join(ch for ch in password.upper() if ch.isalnum())
+
+
+def check_master_password(net: Network, password: str, token_ok: bool = False) -> tuple[bool, str]:
+    """Проверяет право присоединения к сети.
+
+    Приоритет: действующий токен-приглашение > мастер-пароль.
+    Пароль принимается по нескольким формам, чтобы пользователю было удобно:
+    точное значение, без дефисов/пробелов и в верхнем регистре.
+    """
+    if token_ok:
+        return True, ""
+    if not net.master_password_hash:
+        if settings.require_master_password:
+            return False, "Для этой сети не задан мастер-пароль — обратитесь к администратору"
+        return True, ""
+    if not password:
+        return False, "Требуется мастер-пароль сети"
+    variants = {password.strip(), normalize_password(password)}
+    for candidate in variants:
+        if candidate and verify_password(candidate, net.master_password_hash):
+            return True, ""
+    return False, "Неверный мастер-пароль сети"
+
+
+def set_master_password(db: Session, net: Network, password: str, hint: str = "", admin: str = "system") -> None:
+    net.master_password_hash = hash_password(normalize_password(password)) if password else ""
+    net.master_password_hint = hint
+    audit(db, actor=admin, action="network.master_password", target=net.name,
+          details="установлен" if password else "сброшен")
+    db.commit()
+
+
 def create_network(
     db: Session,
     *,
@@ -122,6 +195,8 @@ def create_network(
     split_tunnel_cidrs: str = "",
     is_hidden: bool = False,
     protocols: list[str] | None = None,
+    master_password: str = "",
+    master_password_hint: str = "",
     admin: str = "system",
 ) -> Network:
     ipam.validate_network_cidr(cidr)
@@ -139,6 +214,9 @@ def create_network(
         description=description,
         cidr=cidr,
         gateway=ipam.gateway_for(cidr),
+        master_password_hash=hash_password(normalize_password(master_password)) if master_password else "",
+        master_password_hint=master_password_hint,
+        l2tp_psk=safe_token(18).replace("-", "").replace("_", "")[:24],
         allow_internet=allow_internet,
         allow_lan=allow_lan,
         dns_servers=dns_servers,
@@ -161,6 +239,16 @@ def create_network(
                     port=SOFTETHER_PROTOCOLS[proto]["port"],
                     mode=settings.softether_mode,
                     options={"hub": f"CSL_{net.slug.upper().replace('-', '_')}"},
+                )
+            )
+        elif proto in NATIVE_PROTOCOLS:
+            db.add(
+                Listener(
+                    network_id=net.id,
+                    protocol=proto,
+                    port=L2TP_PORT_BASE + net.id,
+                    mode=settings.l2tp_mode,
+                    options={"psk": net.l2tp_psk, "local_ip": _l2tp_local_ip(net)},
                 )
             )
     db.flush()
@@ -202,6 +290,26 @@ def render_network_server_config(db: Session, network: Network) -> dict:
                 adapter.apply(conf)
             except Exception as exc:  # noqa: BLE001 — применение не должно ломать выдачу
                 result["wireguard.error"] = str(exc)
+        elif lst.protocol in NATIVE_PROTOCOLS:
+            adapter = NativeL2TPAdapter(network.slug, lst.mode)
+            accounts = [
+                {"username": m.se_username, "password": _se_password(m)}
+                for m in members
+                if m.se_username
+            ]
+            files = adapter.render_server_files(
+                cidr=network.cidr,
+                gateway=network.gateway,
+                psk=network.l2tp_psk or settings.l2tp_psk,
+                accounts=accounts,
+                local_ip=(lst.options or {}).get("local_ip") or _l2tp_local_ip(network),
+                dns=network.dns_servers,
+            )
+            result["l2tp-ipsec"] = files["xl2tpd"].text + "\n# ipsec\n" + files["ipsec"].text
+            try:
+                adapter.apply(files)
+            except Exception as exc:  # noqa: BLE001
+                result["l2tp-ipsec.error"] = str(exc)
         else:
             hub = (lst.options or {}).get("hub") or f"CSL_{network.slug.upper()}"
             adapter = SoftEtherAdapter(hub, lst.mode)
@@ -366,6 +474,24 @@ def client_bundle(db: Session, member: Member, secrets_out: dict, protocol: str 
             ),
             "description": meta["desc"] + f" · {meta['transport']} {lst.port}",
         }
+    l2tp_lst = listeners.get("l2tp-ipsec")
+    if l2tp_lst:
+        adapter = NativeL2TPAdapter(network.slug, l2tp_lst.mode)
+        bundles["l2tp-ipsec"] = {
+            "protocol": "l2tp-ipsec",
+            "filename": f"cslvpn-{network.slug}-{member.hostname}.l2tp.txt",
+            "config": adapter.render_client_profile(
+                host=host,
+                username=member.se_username,
+                password=secrets_out.get("se_password") or _se_password(member),
+                psk=network.l2tp_psk or settings.l2tp_psk,
+                network_name=network.name,
+            ),
+            "description": (
+                f"Нативный L2TP/IPsec · UDP {NATIVE_PROTOCOLS['l2tp-ipsec']['port']} · "
+                "Windows 10/11 (без ПО), Android, iOS"
+            ),
+        }
     return {"active": proto, "configs": bundles}
 
 
@@ -426,8 +552,136 @@ def bootstrap(db: Session) -> None:
         import os
 
         user = os.getenv("CSLVPN_ADMIN_USER", "admin")
-        pwd = os.getenv("CSLVPN_ADMIN_PASSWORD", "Admin!2345")
+        pwd = os.getenv("CSLVPN_ADMIN_PASSWORD", "")
+        generated = False
+        if not pwd:
+            # Демо/стенд: удобный пароль; боевой контур без CSLVPN_ADMIN_PASSWORD — случайный.
+            pwd = "Admin!2345" if settings.demo_mode else safe_token(14)
+            generated = not settings.demo_mode
         db.add(AdminUser(username=user, password_hash=hash_password(pwd), role="admin"))
         db.commit()
+        if generated:
+            import logging
+
+            logging.getLogger("cslvpn").warning(
+                "Создан администратор %s со случайным паролем: %s (смените его в /settings)",
+                user, pwd,
+            )
     if settings.demo_mode and (db.scalar(select(func.count(Network.id))) or 0) == 0:
         seed_demo(db)
+
+
+# --------------------------------------------------------------------------- #
+# Android: onboarding-данные и QR-коды
+# --------------------------------------------------------------------------- #
+def qr_svg(payload: str, scale: int = 4) -> str:
+    """SVG-представление QR-кода (для Android-приложения WireGuard и печати)."""
+    try:
+        import segno
+    except ImportError:  # pragma: no cover - зависимость необязательна
+        return ""
+    qr = segno.make(payload, error="m")
+    return qr.svg_inline(scale=scale, border=2, dark="#0b1016", light="#ffffff")
+
+
+def _profile_params(text: str) -> dict:
+    params: dict[str, str] = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        params[key.strip().lower()] = value.strip()
+    host = params.get("server") or params.get("hostname") or params.get("host", "")
+    if ":" in host:
+        host, _, port = host.partition(":")
+        params["port"] = port
+    params["host"] = host
+    return params
+
+
+def android_provisioning(db: Session, member: Member) -> dict:
+    """Готовый набор для Android: WireGuard (QR + .conf), L2TP/IPsec PSK, SSTP, OpenVPN.
+
+    Android не поддерживает SoftEther-клиент и OpenVPN «из коробки», поэтому:
+      * WireGuard — официальное приложение (импорт .conf или QR);
+      * L2TP/IPsec PSK — системный VPN Android (Настройки → VPN), без установки ПО;
+      * SSTP — приложение-клиент SSTP (например, «SSTP Client»), профиль ниже;
+      * OpenVPN — «OpenVPN for Android» с inline-профилем.
+    """
+    net = member.network
+    bundle = client_bundle(db, member, {}, protocol=member.protocol)
+    out: dict = {
+        "network": {"slug": net.slug, "name": net.name, "cidr": net.cidr, "dns": net.dns_servers},
+        "vpn_ip": member.vpn_ip,
+        "hostname": member.hostname,
+        "protocols": {},
+        "recommended": "wireguard",
+        "steps": [
+            "1. Установите WireGuard из Google Play (или используйте системный VPN для L2TP/IPsec).",
+            "2. Отсканируйте QR-код либо импортируйте .conf в приложение WireGuard.",
+            "3. Для L2TP/IPsec: Настройки Android → Сеть и интернет → VPN → L2TP/IPsec PSK.",
+            "4. Для OpenVPN: приложение «OpenVPN for Android» + профиль из панели.",
+        ],
+    }
+
+    wg = bundle["configs"].get("wireguard")
+    if wg:
+        out["protocols"]["wireguard"] = {
+            "label": "WireGuard (официальное приложение)",
+            "app": "com.wireguard.android",
+            "port": next((l.port for l in net.listeners if l.protocol == "wireguard"), None),
+            "host": server_endpoint(),
+            "config": wg["config"],
+            "filename": wg["filename"],
+        }
+        if settings.qr_enabled:
+            out["wireguard_qr_svg"] = qr_svg(wg["config"])
+
+    l2tp = bundle["configs"].get("l2tp-ipsec")
+    if l2tp:
+        p = _profile_params(l2tp["config"])
+        out["protocols"]["l2tp-ipsec"] = {
+            "label": "L2TP/IPsec PSK (системный VPN Android)",
+            "app": "system",
+            "host": p.get("host", server_endpoint()),
+            "username": p.get("username", ""),
+            "password": p.get("password", ""),
+            "psk": p.get("presharedkey", ""),
+            "type": "L2TP/IPsec PSK",
+        }
+        if settings.qr_enabled:
+            out["l2tp_qr_svg"] = qr_svg(
+                f"L2TP/IPsec\n{out['protocols']['l2tp-ipsec']['host']}\n"
+                f"{out['protocols']['l2tp-ipsec']['username']}\n"
+                f"{out['protocols']['l2tp-ipsec']['password']}\n"
+                f"PSK {out['protocols']['l2tp-ipsec']['psk']}"
+            )
+
+    sstp = bundle["configs"].get("softether-sstp")
+    if sstp:
+        p = _profile_params(sstp["config"])
+        out["protocols"]["softether-sstp"] = {
+            "label": "SSTP (сторонний клиент Android, обход DPI)",
+            "app": "third-party",
+            "host": p.get("host", server_endpoint()),
+            "port": p.get("port", "443"),
+            "username": p.get("username", ""),
+            "password": p.get("password", ""),
+            "note": "Порт 443/TCP; проверка сертификата включена. Приложение: «SSTP Client» / strongSwan.",
+        }
+
+    ovpn = bundle["configs"].get("softether-openvpn")
+    if ovpn:
+        p = _profile_params(ovpn["config"])
+        out["protocols"]["softether-openvpn"] = {
+            "label": "OpenVPN (OpenVPN for Android)",
+            "app": "de.blinkt.openvpn",
+            "host": p.get("host", server_endpoint()),
+            "port": p.get("port", "1194"),
+            "username": p.get("username", ""),
+            "password": p.get("password", ""),
+            "note": "Импортируйте профиль .ovpn из панели; логин/пароль — из этого блока.",
+        }
+
+    return out
