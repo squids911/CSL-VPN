@@ -249,6 +249,35 @@ sudo -u cslvpn env -i HOME=/var/lib/cslvpn PATH=/usr/local/bin:/usr/bin:/bin \
 Права: каталог кода `/opt/cslvpn` принадлежит **root**, служба работает под `cslvpn`
 (ей достаточно чтения), данные — `/var/lib/cslvpn` (владелец `cslvpn`).
 
+## 5.2b. `server.env: line 9: syntax error near unexpected token '('`
+
+Симптом — установка обрывается на первой же строке после «Код уже загружен с ПК»:
+
+```
+/etc/cslvpn/server.env: line 9: syntax error near unexpected token `('
+```
+
+Причина: в `CSLVPN_ADMIN_PASSWORD` записан пароль со скобкой/пробелом без кавычек
+(например `Ex4mple*(+`). Файл читают **три** разных парсера: `bash` (`set -a; . file`),
+`systemd` (`EnvironmentFile=`) и python-скрипты. Без кавычек bash видит `(` и падает —
+и установка, и `reset-admin-password.sh` не работают.
+
+Исправлено в трёх местах записи (проверка — `make check-env`):
+
+* `install-server.sh` при генерации пишет `CSLVPN_ADMIN_PASSWORD="…"`, а перед первым
+  `source` нормализует файл (`cslvpn_fix_env`): значения со спецсимволами берутся в
+  одинарные кавычки, безопасные остаются как есть. Права и владелец сохраняются;
+* `reset-admin-password.sh` и `Bootstrap-CslVpn.ps1` пишут значение уже в кавычках;
+* если в пароле есть **одинарная кавычка**, файл не трогается, скрипт предупреждает —
+  такой пароль лучше сменить (bash и systemd не разберут его одинаково).
+
+Починить вручную (одна строка, файл уже перезаписывать не нужно):
+
+```bash
+sudo sed -i "s|^CSLVPN_ADMIN_PASSWORD=.*|CSLVPN_ADMIN_PASSWORD='Ex4mple*(+'|" /etc/cslvpn/server.env
+sudo bash -c 'set -a; . /etc/cslvpn/server.env; set +a; echo "ok: $CSLVPN_ADMIN_USER"'   # проверка
+```
+
 ## 5.3. Пароль администратора панели
 
 * **Смена своего пароля** — панель → **Настройки → «Мой пароль»** (нужен текущий пароль,

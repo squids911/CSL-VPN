@@ -1,4 +1,4 @@
-.PHONY: help install dev test test-server test-client lint check-ps run build-deb build-rpm clean
+.PHONY: help install dev test test-server test-client lint check-ps check-env run build-deb build-rpm clean
 
 help:
 	@echo "CSL-VPN · цели:"
@@ -6,6 +6,7 @@ help:
 	@echo "  make dev           запуск сервера с автоперезагрузкой (lab-режим)"
 	@echo "  make test          все тесты"
 	@echo "  make check-ps      проверка PowerShell-скриптов (BOM/кавычки/скобки)"
+	@echo "  make check-env     server.env: пароли со спецсимволами читаются bash и systemd"
 	@echo "  make build-deb     сборка .deb клиента"
 	@echo "  make build-rpm     сборка .rpm клиента"
 	@echo "  make clean         очистка артефактов"
@@ -19,6 +20,9 @@ dev:
 
 check-ps:
 	python3 scripts/check-ps1.py
+
+check-env:
+	python3 scripts/check-env-quoting.py
 
 test: test-server test-client
 

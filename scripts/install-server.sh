@@ -26,6 +26,9 @@ if locale -a 2>/dev/null | grep -qi '^C.utf-\?8$'; then
   export LC_ALL=C.UTF-8 LANG=C.UTF-8
 fi
 
+ORIG_ARGS=("$@")
+CODE_READY="${CSLVPN_CODE_READY:-0}"
+
 DOMAIN="${CSLVPN_DOMAIN:-v.csl.by}"
 EMAIL="${CSLVPN_EMAIL:-admin@csl.by}"
 
@@ -40,9 +43,11 @@ while [[ $# -gt 0 ]]; do
     --repo) REPO="$2"; shift 2 ;;
     --ssh-key) GIT_SSH_KEY="$2"; shift 2 ;;
     --refetch) REFETCH=1; shift ;;
+    --code-ready) CODE_READY=1; shift ;;   # внутренний: код уже обновлён
     --no-git) WITH_GIT=0; shift ;;
     -h|--help)
-      echo "usage: $0 [--domain v.csl.by] [--email admin@csl.by] [--branch <ветка>] [--repo <url>] [--ssh-key <ключ>] [--refetch] [--no-git] [--no-certbot] [--no-softether]"
+      echo "usage: $0 [--domain v.csl.by] [--email admin@csl.by] [--branch <ветка>] [--repo <url>] [--ssh-key <ключ>] [--refetch] [--no-git] [--no-certbot] [--no-softether]
+       (--code-ready — служебный: код уже обновлён, блок git пропускается)"
       exit 0 ;;
     *) echo "неизвестный аргумент: $1"
        echo "используйте --help: возможно, запущен СТАРЫЙ скрипт из прошлой копии" >&2
@@ -96,21 +101,31 @@ log "Развёртывание кода в $APPDIR (ветка $BRANCH)"
 # и какая ветка/коммит лежит в $APPDIR. Если там копия из архива — сразу видно.
 RUN_BRANCH="$(git -C "$APPDIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "не git")"
 RUN_COMMIT="$(git -C "$APPDIR" rev-parse --short HEAD 2>/dev/null || echo "-")"
-log "Запущен скрипт: ${BASH_SOURCE[0]}  |  код: $RUN_BRANCH @ $RUN_COMMIT"
+# файл, который реально выполняется (а не «scripts/install-server.sh» из аргументов)
+log "Запущен скрипт: $(readlink -f "${BASH_SOURCE[0]}")  |  код: $RUN_BRANCH @ $RUN_COMMIT"
 if [[ "$RUN_BRANCH" != "не git" && "$RUN_BRANCH" != "$BRANCH" ]]; then
   log "Внимание: в $APPDIR ветка $RUN_BRANCH, а ставим $BRANCH — переключу на нужную"
 fi
-if [[ -f "$APPDIR/.cslvpn-source" && "$REFETCH" != "1" ]]; then
-  # Исходники залиты с ПК через Deploy-CslVpn.ps1 (маркер ставится при копировании)
+SELF="$APPDIR/scripts/install-server.sh"
+SELF_SUM_BEFORE="$(md5sum "$SELF" 2>/dev/null | awk '{print $1}')"
+
+if [[ "$CODE_READY" == "1" ]]; then
+  log "Код уже обновлён этим запуском — блок git пропускаю"
+elif [[ -f "$APPDIR/.cslvpn-source" && "$REFETCH" != "1" && ! -d "$APPDIR/.git" ]]; then
+  # Исходники залиты с ПК через Deploy-CslVpn.ps1 (маркер ставится при копировании).
+  # Если каталог всё же является git-репозиторием, маркер — просто старая запись
+  # от прошлой неудачной попытки: актуальнее git, поэтому идём в ветку git ниже.
   log "Код уже загружен с ПК (маркер .cslvpn-source) — git не используется"
   log "Обновить из git: --refetch"
 elif [[ "$WITH_GIT" == "0" ]]; then
   log "Код обновлять не нужно (--no-git)"
 elif [[ -d "$APPDIR/.git" ]]; then
   log "Обновление кода из git (ветка $BRANCH)"
+  git -C "$APPDIR" remote set-url origin "$REPO" 2>/dev/null || git -C "$APPDIR" remote add origin "$REPO"
   git -C "$APPDIR" fetch --quiet origin "$BRANCH"
-  git -C "$APPDIR" checkout --quiet "$BRANCH"
-  git -C "$APPDIR" pull --quiet --ff-only origin "$BRANCH"
+  git -C "$APPDIR" checkout -f -q -B "$BRANCH" FETCH_HEAD  # -f: перезаписать старые копии
+  rm -f "$APPDIR/.cslvpn-source"                           # маркер больше не актуален
+  log "Код: $(git -C "$APPDIR" rev-parse --abbrev-ref HEAD) @ $(git -C "$APPDIR" rev-parse --short HEAD)"
 elif [[ -d "$APPDIR" && -n "$(ls -A "$APPDIR" 2>/dev/null)" ]]; then
   # Каталог уже занят (остался от прошлой попытки или распакован из архива).
   # «Усыновляем» его: git init + fetch + checkout -f — файлы из репозитория
@@ -133,6 +148,16 @@ elif ! git clone --quiet --depth 1 --branch "$BRANCH" "$REPO" "$APPDIR"; then
          sudo GIT_ASKPASS=/bin/true git -c credential.helper= clone --depth 1 \
               -b $BRANCH \"https://x-access-token:\$GH_TOKEN@github.com/squids911/CSL-VPN.git\" $APPDIR
        Либо залейте исходники с ПК (docs/deploy-remote.md §5.1) и запустите скрипт снова."
+fi
+
+SELF_SUM_AFTER="$(md5sum "$SELF" 2>/dev/null | awk '{print $1}')"
+if [[ "$CODE_READY" != "1" && -n "$SELF_SUM_AFTER" && "$SELF_SUM_BEFORE" != "$SELF_SUM_AFTER" ]]; then
+  # Только что выполнившийся файл изменился — bash читает скрипт по мере работы,
+  # поэтому дальше идём с копии в /tmp (иначе возможны «неожиданные» ошибки парсера).
+  COPY="/tmp/cslvpn-install-$$.sh"
+  cp -f "$SELF" "$COPY"
+  log "Установщик обновлён — продолжаю с копии $COPY"
+  exec bash "$COPY" --code-ready "${ORIG_ARGS[@]}"
 fi
 
 python3 -m venv "$APPDIR/.venv"
@@ -161,7 +186,7 @@ CSLVPN_DOWNLOADS=/var/lib/cslvpn/downloads
 CSLVPN_DB=sqlite:////var/lib/cslvpn/cslvpn.db
 CSLVPN_SECRET=$SECRET
 CSLVPN_ADMIN_USER=admin
-CSLVPN_ADMIN_PASSWORD=$ADMIN_PASSWORD
+CSLVPN_ADMIN_PASSWORD="$ADMIN_PASSWORD"
 CSLVPN_WG_MODE=real
 CSLVPN_SE_MODE=$([[ "$WITH_SOFTETHER" == "1" ]] && echo real || echo lab)
 CSLVPN_L2TP_MODE=real
@@ -178,6 +203,69 @@ EOF
   chown root:root /etc/cslvpn/server.env
   log "Пароль администратора панели: $ADMIN_PASSWORD  (сохранён в /etc/cslvpn/server.env)"
   log "Смените его после первого входа: /settings"
+fi
+# server.env читают и bash (set -a; . file), и systemd (EnvironmentFile=), и
+# скрипты сброса пароля. Значение с пробелом/скобкой/| ломает bash без кавычек,
+# поэтому приводим файл к безопасному виду перед первым source.
+cslvpn_fix_env() {
+  local f="${1:-/etc/cslvpn/server.env}" tmp
+  [[ -f "$f" ]] || return 0
+  tmp="$(mktemp)"
+  ENV_FILE_IN="$f" python3 - "$f" >"$tmp" <<'PYENVFIX' || { rm -f "$tmp"; return 1; }
+import os, re, sys, shlex
+
+path = sys.argv[1]
+out = []
+changed = 0
+bad = []
+for raw in open(path, encoding="utf-8", errors="replace"):
+    line = raw.rstrip("\r\n")
+    if not line.strip() or line.lstrip().startswith("#") or "=" not in line:
+        out.append(line)
+        continue
+    key, value = line.split("=", 1)
+    key = key.strip()
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+        out.append(line)
+        continue
+    # уже в кавычках — оставляем, снимая кавычки для проверки
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        raw_value = value[1:-1]
+    else:
+        raw_value = value
+    if re.fullmatch(r"[A-Za-z0-9_@%+=:,./-]*", raw_value):
+        out.append(f"{key}={raw_value}")          # безопасно без кавычек (* — это ok)
+    elif "'" not in raw_value and "\n" not in raw_value:
+        # одинарные кавычки понимают и bash, и systemd (EnvironmentFile=)
+        out.append(f"{key}='{raw_value}'")
+        changed += 1
+    else:
+        # кавычку внутри значения ни bash, ни systemd не разберут одинаково:
+        # оставляем как есть и предупреждаем — пароль лучше сменить
+        out.append(line)
+        bad.append(key)
+sys.stdout.write("\n".join(out) + "\n")
+if changed:
+    print(f"[cslvpn] server.env: значения взяты в кавычки в {changed} строк(ах) — "
+          f"файл теперь читают и bash, и systemd", file=sys.stderr)
+if bad:
+    print("[cslvpn] ВНИМАНИЕ: в этих переменных есть одинарная кавычка, они остались "
+          "без изменений: " + ", ".join(bad) + " — смените пароль (без ' внутри)", file=sys.stderr)
+PYENVFIX
+  if [[ -s "$tmp" ]]; then
+    cat "$tmp" > "$f"      # сохраняем владельца и права (600 root:root)
+    rm -f "$tmp"
+  else
+    rm -f "$tmp"
+    echo "[cslvpn] не удалось разобрать $f (см. выше) — оставляю как есть" >&2
+  fi
+}
+cslvpn_fix_env /etc/cslvpn/server.env
+if ! ( set -a; source /etc/cslvpn/server.env; set +a ) 2>/dev/null; then
+  echo "[cslvpn] server.env не читается, проблемные строки:" >&2
+  grep -nE '^[A-Za-z_][A-Za-z0-9_]*=.*[()&|;<>`$\ ].*$' /etc/cslvpn/server.env | grep -v "='" | head -5 >&2 || true
+  echo "  исправьте вручную: CSLVPN_ADMIN_PASSWORD='ваш пароль' (в одинарных кавычках)" >&2
+  exit 2
 fi
 set -a; source /etc/cslvpn/server.env; set +a
 

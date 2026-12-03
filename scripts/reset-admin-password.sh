@@ -61,7 +61,9 @@ import os
 
 env_file = os.environ["ENV_FILE"]
 password = os.environ["CSLVPN_NEW_PASSWORD"]
-line = "CSLVPN_ADMIN_PASSWORD=" + password + "\n"
+# кавычки понимают и bash, и systemd (значение со скобкой/пробелом иначе ломает bash)
+safe = password if password.replace("_", "").replace("-", "").replace(".", "").isalnum() else "'" + password + "'"
+line = "CSLVPN_ADMIN_PASSWORD=" + safe + "\n"
 with open(env_file, encoding="utf-8") as fh:
     lines = fh.readlines()
 found = False

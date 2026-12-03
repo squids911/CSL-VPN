@@ -231,16 +231,19 @@ NEWPASS="$NEWPASS" python3 - <<'PY' 2>/dev/null || printf 'CSLVPN_ADMIN_PASSWORD
 import os, pathlib
 p = pathlib.Path("/etc/cslvpn/server.env")
 pwd = os.environ["NEWPASS"]
+# server.env читают и bash, и systemd: значение со скобкой/пробелом ломает bash,
+# поэтому оборачиваем в одинарные кавычки (их понимают оба).
+quoted = pwd if pwd.replace("_", "").replace("-", "").replace(".", "").isalnum() else "'" + pwd + "'"
 lines = p.read_text().splitlines() if p.exists() else []
 out, found = [], False
 for line in lines:
     if line.startswith("CSLVPN_ADMIN_PASSWORD="):
-        out.append(f"CSLVPN_ADMIN_PASSWORD={pwd}")
+        out.append(f"CSLVPN_ADMIN_PASSWORD={quoted}")
         found = True
     else:
         out.append(line)
 if not found:
-    out.append(f"CSLVPN_ADMIN_PASSWORD={pwd}")
+    out.append(f"CSLVPN_ADMIN_PASSWORD={quoted}")
 p.write_text("\n".join(out) + "\n")
 PY
 
