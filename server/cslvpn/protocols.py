@@ -14,6 +14,7 @@ CSLVPN_WG_MODE=real / CSLVPN_SE_MODE=real.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -37,6 +38,21 @@ class ProtocolError(RuntimeError):
 # --------------------------------------------------------------------------- #
 # WireGuard
 # --------------------------------------------------------------------------- #
+def _align_owner(path: Path) -> None:
+    """Передаёт файл/каталог владельцу родительского каталога, если процесс
+    запущен от root (таймер wg-sync), а панель работает от сервисного
+    пользователя. Иначе панель не сможет перезаписать конфиг."""
+    try:
+        if os.geteuid() != 0:
+            return
+        parent = path.parent.stat()
+        if parent.st_uid == 0:
+            return
+        os.chown(path, parent.st_uid, parent.st_gid)
+    except OSError:
+        pass
+
+
 class WireGuardAdapter:
     protocol = "wireguard"
 
@@ -45,6 +61,7 @@ class WireGuardAdapter:
         self.mode = mode or settings.wg_mode
         self.dir = settings.data_dir / "wireguard"
         self.dir.mkdir(parents=True, exist_ok=True)
+        _align_owner(self.dir)
 
     @property
     def config_path(self) -> Path:
@@ -85,6 +102,7 @@ class WireGuardAdapter:
         self.config_path.write_text(text, encoding="utf-8")
         # конфиг содержит приватный ключ сервера — доступ только владельцу
         self.config_path.chmod(0o600)
+        _align_owner(self.config_path)
         meta = {"iface": self.iface, "port": listen_port, "peers": len(peers)}
         return RenderedConfig(self.config_path, text, meta)
 
