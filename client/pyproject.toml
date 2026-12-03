@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cslvpn-client"
+version = "0.1.0"
+description = "Клиент CSL-VPN для Windows 10/11/Server и Linux (Ubuntu, Rocky)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Proprietary" }
+authors = [{ name = "CSL", email = "vpn@csl.by" }]
+classifiers = [
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
+  "Environment :: X11 Applications",
+  "Environment :: Win32 (MS Windows)",
+]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.gui-scripts]
+cslvpn-gui = "cslvpn_client.gui:run"
+
+[project.scripts]
+cslvpn = "cslvpn_client.cli:main"
+
+[tool.setuptools]
+packages = ["cslvpn_client"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,25 @@
+# Локальный стенд CSL-VPN: сервер с демо-данными в lab-режиме.
+#   docker compose up --build
+#   панель: http://localhost:8000   (admin / Admin!2345)
+services:
+  cslvpn-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: cslvpn-server
+    environment:
+      CSLVPN_DATA: /var/lib/cslvpn
+      CSLVPN_DEMO: "1"
+      CSLVPN_WG_MODE: lab
+      CSLVPN_SE_MODE: lab
+      CSLVPN_ADMIN_USER: admin
+      CSLVPN_ADMIN_PASSWORD: "Admin!2345"
+      CSLVPN_SECRET: dev-secret-change-in-production-please
+    ports:
+      - "8000:8000"
+    volumes:
+      - cslvpn-data:/var/lib/cslvpn
+    restart: unless-stopped
+
+volumes:
+  cslvpn-data:

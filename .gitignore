@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+
+# Данные стенда / секреты
+data/
+*.db
+*.db-wal
+*.db-shm
+server.env
+*.secret
+.env
+
+# Сборки клиента
+packaging/**/dist/
+packaging/**/build/
+*.msi
+*.exe
+*.deb
+*.rpm
+
+# IDE / ОС
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

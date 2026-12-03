@@ -1,0 +1,371 @@
+"""REST API CSL-VPN.
+
+Публичные (клиентские) маршруты:      /api/v1/*
+  GET  /api/v1/networks                      список сетей для выпадающего меню установщика
+  POST /api/v1/enroll                        регистрация устройства по токену/коду сети
+  POST /api/v1/heartbeat                     телеметрия агента
+  GET  /api/v1/me                            профиль устройства и адрес
+  POST /api/v1/config                        конфигурация под выбранный протокол
+
+Административные маршруты (требуют Bearer-токен администратора): /api/admin/*
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from .config import settings
+from .db import get_db
+from .models import EnrollmentToken, Member, Network, NetworkRequest, User, utcnow
+from .protocols import SOFTETHER_PROTOCOLS
+from .security import client_agent_auth, verify_api_token
+from .service import (
+    client_bundle,
+    create_member,
+    enum_networks,
+    member_count,
+    members_online,
+    network_by_slug,
+    token_valid,
+)
+
+router = APIRouter(prefix="/api/v1")
+
+
+# --------------------------------------------------------------------------- #
+# Схемы
+# --------------------------------------------------------------------------- #
+class NetworkOut(BaseModel):
+    slug: str
+    name: str
+    cidr: str
+    description: str
+    allow_internet: bool
+    protocols: list[str]
+    members: int
+    online: int
+
+    @classmethod
+    def from_model(cls, net: Network, protocols: list[str], members: int, online: int):
+        return cls(
+            slug=net.slug,
+            name=net.name,
+            cidr=net.cidr,
+            description=net.description,
+            allow_internet=net.allow_internet,
+            protocols=protocols,
+            members=members,
+            online=online,
+        )
+
+
+class EnrollRequest(BaseModel):
+    network_slug: str = Field(min_length=1, max_length=64)
+    hostname: str = Field(min_length=1, max_length=128)
+    device_os: str = Field(default="", max_length=32)
+    device_arch: str = Field(default="", max_length=16)
+    device_id: str = Field(default="", max_length=64)
+    protocol: str = Field(default="wireguard", max_length=32)
+    token: str | None = Field(default=None, max_length=128)
+    requested_ip: str | None = Field(default=None, max_length=32)
+    email: str | None = Field(default=None, max_length=254)
+    os_version: str = Field(default="", max_length=64)
+
+    @field_validator("protocol")
+    @classmethod
+    def _proto(cls, v: str) -> str:
+        allowed = {"wireguard", *SOFTETHER_PROTOCOLS.keys()}
+        if v not in allowed:
+            raise ValueError(f"Неизвестный протокол: {v}")
+        return v
+
+
+class HeartbeatRequest(BaseModel):
+    member_id: int
+    rx_bytes: int = 0
+    tx_bytes: int = 0
+    endpoint: str = Field(default="", max_length=64)
+    protocol: str = Field(default="wireguard", max_length=32)
+    version: str = Field(default="", max_length=32)
+
+
+class NetworkRequestIn(BaseModel):
+    name: str = Field(min_length=2, max_length=64)
+    cidr: str = Field(min_length=9, max_length=18)
+    description: str = Field(default="", max_length=255)
+    email: str = Field(default="", max_length=254)
+    hostname: str = Field(default="", max_length=128)
+
+
+class ConfigRequest(BaseModel):
+    member_id: int
+    protocol: str | None = None
+
+
+# --------------------------------------------------------------------------- #
+# Публичные маршруты
+# --------------------------------------------------------------------------- #
+@router.get("/health")
+def health() -> dict:
+    return {"status": "ok", "service": "cslvpn", "version": settings.client_version}
+
+
+@router.get("/networks", response_model=list[NetworkOut])
+def list_networks(db: Session = Depends(get_db)) -> list[NetworkOut]:
+    """Список сетей для выпадающего меню установщика (аналог списка сетей Radmin VPN)."""
+    out: list[NetworkOut] = []
+    for net in enum_networks(db, only_active=True, include_hidden=False):
+        protocols = [
+            lst.protocol
+            for lst in net.listeners
+            if lst.enabled
+        ]
+        out.append(NetworkOut.from_model(net, protocols, member_count(db, net), members_online(db, net)))
+    return out
+
+
+@router.post("/networks/request", status_code=202)
+def request_network(req: NetworkRequestIn, db: Session = Depends(get_db)) -> dict:
+    """Заявка на создание новой сети из установщика («Добавить новую сеть»).
+
+    Сеть не создаётся автоматически: администратор одобряет заявку в панели,
+    после чего она появляется в выпадающем списке и выдаётся код приглашения.
+    """
+    from . import ipam
+
+    try:
+        ipam.validate_network_cidr(req.cidr)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    for existing in db.scalars(select(Network)):
+        if ipam.overlaps(existing.cidr, req.cidr):
+            raise HTTPException(409, f"Подсеть пересекается с существующей сетью «{existing.name}»")
+    dup = db.scalar(
+        select(NetworkRequest).where(NetworkRequest.name == req.name,
+                                     NetworkRequest.status == "pending")
+    )
+    if dup:
+        raise HTTPException(409, "Заявка с таким названием уже ожидает рассмотрения")
+    item = NetworkRequest(
+        name=req.name,
+        cidr=req.cidr,
+        description=req.description,
+        email=req.email,
+        device_hostname=req.hostname,
+    )
+    db.add(item)
+    from .service import audit
+
+    audit(db, actor=req.email or req.hostname or "client", action="network.request",
+          target=req.name, details=f"cidr={req.cidr}", source="api")
+    db.commit()
+    return {
+        "request_id": item.id,
+        "status": "pending",
+        "message": "Заявка отправлена администратору. Сеть появится в списке после одобрения.",
+    }
+
+
+@router.post("/enroll")
+def enroll(req: EnrollRequest, db: Session = Depends(get_db)) -> dict:
+    """Регистрация устройства. Токен не обязателен, если сеть открыта."""
+    net = network_by_slug(db, req.network_slug)
+    if not net or not net.is_active:
+        raise HTTPException(404, "Сеть не найдена")
+
+    if req.token:
+        tok = db.scalar(select(EnrollmentToken).where(EnrollmentToken.token == req.token))
+        if not tok or tok.network_id != net.id:
+            raise HTTPException(403, "Токен недействителен для этой сети")
+        ok, reason = token_valid(tok)
+        if not ok:
+            raise HTTPException(403, reason)
+    elif net.is_hidden:
+        raise HTTPException(403, "Сеть доступна только по приглашению (токен обязателен)")
+
+    # идемпотентность: то же устройство в той же сети обновляет запись
+    existing = None
+    if req.device_id:
+        existing = db.scalar(
+            select(Member).where(Member.network_id == net.id, Member.device_id == req.device_id)
+        )
+    if existing:
+        existing.hostname = req.hostname
+        existing.status = "online"
+        existing.last_seen_at = utcnow()
+        db.commit()
+        member = existing
+        secrets_out = {}  # ключи уже выданы ранее; перевыпуск — через панель
+    else:
+        user = None
+        if req.email:
+            user = db.scalar(select(User).where(User.email == req.email))
+            if not user:
+                user = User(email=req.email, display_name=req.hostname)
+                db.add(user)
+                db.commit()
+        member, secrets_out = create_member(
+            db,
+            network=net,
+            hostname=req.hostname,
+            device_os=req.device_os,
+            device_arch=req.device_arch,
+            device_id=req.device_id,
+            protocol=req.protocol,
+            requested_ip=req.requested_ip,
+            user=user,
+            admin="agent",
+        )
+        if req.token:
+            tok = db.scalar(select(EnrollmentToken).where(EnrollmentToken.token == req.token))
+            if tok:
+                tok.uses += 1
+                tok.used_at = utcnow()
+                tok.used_by_member_id = member.id
+                db.commit()
+
+    bundle = client_bundle(db, member, secrets_out, protocol=req.protocol)
+    agent_token = _agent_token(member)
+    return {
+        "member_id": member.id,
+        "network": {"slug": net.slug, "name": net.name, "cidr": net.cidr},
+        "vpn_ip": member.vpn_ip,
+        "gateway": net.gateway,
+        "dns": net.dns_servers,
+        "agent_token": agent_token,
+        "configs": bundle["configs"],
+        "active_protocol": bundle["active"],
+    }
+
+
+def _agent_token(member: Member) -> str:
+    from .security import make_api_token
+
+    return make_api_token(f"member:{member.id}", scope="agent", ttl=7 * 24 * 3600)
+
+
+def _member_from_subject(db: Session, subject: str) -> Member:
+    try:
+        member_id = int(subject.split(":", 1)[1])
+    except (IndexError, ValueError):
+        raise HTTPException(401, "Некорректный токен")
+    member = db.get(Member, member_id)
+    if not member:
+        raise HTTPException(404, "Устройство не найдено")
+    if member.is_blocked:
+        raise HTTPException(403, "Устройство заблокировано администратором")
+    if member.is_expired:
+        raise HTTPException(403, "Срок действия доступа истёк")
+    return member
+
+
+@router.post("/heartbeat")
+def heartbeat(
+    req: HeartbeatRequest, subject: str = Depends(client_agent_auth), db: Session = Depends(get_db)
+) -> dict:
+    member = _member_from_subject(db, subject)
+    if member.id != req.member_id:
+        raise HTTPException(403, "Токен не соответствует устройству")
+    member.status = "online"
+    member.last_seen_at = utcnow()
+    member.last_handshake_at = utcnow()
+    member.rx_bytes, member.tx_bytes = req.rx_bytes, req.tx_bytes
+    member.last_endpoint = req.endpoint
+    if req.protocol:
+        member.protocol = req.protocol
+    db.commit()
+    return {"ok": True, "server_time": utcnow().isoformat(), "vpn_ip": member.vpn_ip}
+
+
+@router.get("/me")
+def me(subject: str = Depends(client_agent_auth), db: Session = Depends(get_db)) -> dict:
+    member = _member_from_subject(db, subject)
+    net = member.network
+    return {
+        "member_id": member.id,
+        "hostname": member.hostname,
+        "vpn_ip": member.vpn_ip,
+        "network": {"slug": net.slug, "name": net.name, "cidr": net.cidr, "dns": net.dns_servers},
+        "protocol": member.protocol,
+        "status": member.status,
+        "expires_at": member.expires_at.isoformat() if member.expires_at else None,
+    }
+
+
+@router.post("/config")
+def config(
+    req: ConfigRequest, subject: str = Depends(client_agent_auth), db: Session = Depends(get_db)
+) -> dict:
+    member = _member_from_subject(db, subject)
+    if member.id != req.member_id:
+        raise HTTPException(403, "Токен не соответствует устройству")
+    if req.protocol:
+        member.protocol = req.protocol
+        db.commit()
+    bundle = client_bundle(db, member, {}, protocol=req.protocol)
+    return bundle
+
+
+# --------------------------------------------------------------------------- #
+# Админский API (Bearer)
+# --------------------------------------------------------------------------- #
+admin_router = APIRouter(prefix="/api/admin")
+
+
+def _admin_bearer(request: Request) -> str:
+    token = request.headers.get("authorization", "")
+    if not token.lower().startswith("bearer "):
+        raise HTTPException(401, "Требуется Bearer-токен администратора")
+    subject = verify_api_token(token[7:].strip(), scope="admin")
+    if not subject:
+        raise HTTPException(401, "Недействительный токен")
+    return subject
+
+
+@admin_router.get("/overview")
+def overview(request: Request, db: Session = Depends(get_db)) -> dict:
+    _admin_bearer(request)
+    total_members = db.scalar(select(func.count(Member.id))) or 0
+    online = db.scalar(select(func.count(Member.id)).where(Member.status == "online")) or 0
+    nets = list(db.scalars(select(Network)))
+    return {
+        "networks": len(nets),
+        "members": total_members,
+        "online": online,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "items": [
+            {"slug": n.slug, "name": n.name, "cidr": n.cidr,
+             "members": member_count(db, n), "online": members_online(db, n)}
+            for n in nets
+        ],
+    }
+
+
+@admin_router.get("/members")
+def admin_members(request: Request, network: str | None = None, db: Session = Depends(get_db)) -> list[dict]:
+    _admin_bearer(request)
+    stmt = select(Member).order_by(Member.hostname)
+    if network:
+        net = network_by_slug(db, network)
+        if not net:
+            raise HTTPException(404, "Сеть не найдена")
+        stmt = stmt.where(Member.network_id == net.id)
+    return [
+        {
+            "id": m.id,
+            "hostname": m.hostname,
+            "vpn_ip": m.vpn_ip,
+            "network": m.network.slug,
+            "os": m.device_os,
+            "status": m.status,
+            "protocol": m.protocol,
+            "last_seen_at": m.last_seen_at.isoformat() if m.last_seen_at else None,
+            "rx": m.rx_bytes,
+            "tx": m.tx_bytes,
+        }
+        for m in db.scalars(stmt)
+    ]

@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf_input %}
+{% block title %}Сети{% endblock %}
+{% block heading %}Сети{% endblock %}
+{% block content %}
+<section class="grid-2">
+  <div class="card">
+    <h2>Существующие сети</h2>
+    <table class="table">
+      <thead><tr><th>Название</th><th>Подсеть</th><th>Шлюз</th><th>Протоколы</th><th>Устройства</th></tr></thead>
+      <tbody>
+      {% for net in networks %}
+        <tr>
+          <td><a href="/networks/{{ net.id }}">{{ net.name }}</a>
+            {% if net.is_hidden %}<span class="tag">скрытая</span>{% endif %}
+            {% if not net.is_active %}<span class="tag red">выкл.</span>{% endif %}
+          </td>
+          <td class="mono">{{ net.cidr }}</td>
+          <td class="mono">{{ net.gateway }}</td>
+          <td>{% for l in net.listeners %}<span class="tag proto">{{ l.protocol.replace('softether-','se-') }}:{{ l.port }}</span>{% endfor %}</td>
+          <td>{{ member_count(net) }} <span class="muted">/ онлайн {{ members_online(net) }}</span></td>
+        </tr>
+      {% else %}
+        <tr><td colspan="5" class="empty">Сетей пока нет.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>Новая сеть</h2>
+    {% if admin.can_write %}
+    <form method="post" action="/networks" class="form">
+      {{ csrf_input(csrf) }}
+      <label>Название сети <input name="name" required placeholder="Офис Минск"></label>
+      <label>Подсеть IPv4 <input name="cidr" required value="10.93.0.0/24" class="mono"></label>
+      <label>Описание <input name="description" placeholder="Краткое назначение"></label>
+      <label>DNS-серверы (для клиентов) <input name="dns_servers" value="1.1.1.1, 8.8.8.8" class="mono"></label>
+      <label>Сплит-туннель, доп. подсети через запятую
+        <input name="split_tunnel_cidrs" placeholder="10.0.0.0/8, 192.168.10.0/24" class="mono">
+      </label>
+      <fieldset>
+        <legend>Протоколы подключения</legend>
+        <label class="check"><input type="checkbox" name="protocols" value="wireguard" checked> WireGuard (UDP, быстрый)</label>
+        <label class="check"><input type="checkbox" name="protocols" value="softether-sstp" checked> SoftEther SSTP/443 (обход DPI)</label>
+        <label class="check"><input type="checkbox" name="protocols" value="softether-l2tp"> SoftEther L2TP/IPsec (нативный Windows)</label>
+        <label class="check"><input type="checkbox" name="protocols" value="softether-openvpn"> SoftEther OpenVPN</label>
+      </fieldset>
+      <label class="check"><input type="checkbox" name="allow_internet" checked> Выход в интернет через VPN (full-tunnel)</label>
+      <label class="check"><input type="checkbox" name="allow_lan"> Доступ к локальным сетям клиентов (allow-lan)</label>
+      <label class="check"><input type="checkbox" name="is_hidden"> Скрытая сеть (только по приглашению)</label>
+      <button class="btn primary" type="submit">Создать сеть</button>
+    </form>
+    {% else %}<p class="hint">Нет прав на изменение.</p>{% endif %}
+  </div>
+</section>
+{% endblock %}

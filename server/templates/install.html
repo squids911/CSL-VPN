@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Установка клиента · CSL-VPN</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <a class="brand" href="/install">
+      <img src="/static/logo.svg" alt="" class="brand-mark">
+      <div><strong>CSL-VPN</strong><span>{{ domain }}</span></div>
+    </a>
+    <nav>
+      <a href="#windows">Windows</a>
+      <a href="#ubuntu">Ubuntu</a>
+      <a href="#rocky">Rocky Linux</a>
+      <a href="#invite">Код приглашения</a>
+    </nav>
+    <div class="sidebar-footer">
+      <a href="/login">Вход для администратора</a>
+      <div class="ver">v{{ client_version }}</div>
+    </div>
+  </aside>
+  <main class="main">
+    <header class="topbar"><h1>Установка клиента CSL-VPN</h1></header>
+
+    <section class="card">
+      <h2>Шаг 1 · Выберите сеть</h2>
+      <p class="hint">Список сетей, доступных для подключения. Закрытые сети требуют кода приглашения.</p>
+      <div class="filters">
+        <select id="net-select" style="max-width:420px">
+          <option value="">— загрузка списка сетей —</option>
+        </select>
+        <input id="invite" placeholder="Код приглашения (если требуется)" style="max-width:340px">
+      </div>
+      <p id="net-hint" class="muted"></p>
+    </section>
+
+    <section class="card" id="windows">
+      <h2>Шаг 2 · Windows 10 / 11 / Server 2016+</h2>
+      <ol class="steps">
+        <li>Скачайте установщик: <a class="btn small" href="/download/CSL-VPN-Setup-{{ client_version }}.exe">CSL-VPN-Setup.exe</a></li>
+        <li>Запустите от имени администратора (WireGuard установится автоматически).</li>
+        <li>В мастере выберите сеть из выпадающего меню и нажмите «Зарегистрировать и подключиться».</li>
+      </ol>
+    </section>
+
+    <section class="card" id="ubuntu">
+      <h2>Шаг 2 · Ubuntu 24.04 / 26.04</h2>
+      <pre class="mono">sudo apt update
+sudo apt install ./cslvpn-client_{{ client_version }}_amd64.deb
+sudo cslvpn setup</pre>
+      <a class="btn small" href="/download/cslvpn-client_{{ client_version }}_amd64.deb">Скачать .deb</a>
+    </section>
+
+    <section class="card" id="rocky">
+      <h2>Шаг 2 · Rocky Linux 9 / 10</h2>
+      <pre class="mono">sudo dnf install ./cslvpn-client-{{ client_version }}-1.noarch.rpm
+sudo cslvpn setup</pre>
+      <a class="btn small" href="/download/cslvpn-client-{{ client_version }}-1.noarch.rpm">Скачать .rpm</a>
+    </section>
+
+    <section class="card" id="invite">
+      <h2>Ручная регистрация через API</h2>
+      <p class="hint">Для автоматизации и CI можно зарегистрировать устройство одной командой:</p>
+      <pre class="mono">curl -X POST https://{{ domain }}/api/v1/enroll \
+  -H 'Content-Type: application/json' \
+  -d '{"network_slug":"<slug>","hostname":"<имя>","device_os":"linux",
+       "device_id":"<hwid>","protocol":"wireguard","token":"<код>"}'</pre>
+    </section>
+
+    <footer class="foot">CSL-VPN · {{ domain }} · протоколы: WireGuard, SoftEther SSTP/L2TP</footer>
+  </main>
+</div>
+<script>
+const sel = document.getElementById('net-select');
+const hint = document.getElementById('net-hint');
+let nets = [];
+fetch('/api/v1/networks').then(r => r.json()).then(data => {
+  nets = data;
+  sel.innerHTML = '';
+  if (!data.length) {
+    sel.innerHTML = '<option value="">Нет доступных сетей — обратитесь к администратору</option>';
+    return;
+  }
+  data.forEach((n, i) => {
+    const o = document.createElement('option');
+    o.value = n.slug;
+    o.textContent = `${n.name} · ${n.cidr} · устройств: ${n.members}, онлайн: ${n.online}`;
+    sel.appendChild(o);
+  });
+  show(0);
+}).catch(() => {
+  sel.innerHTML = '<option value="">Сервер недоступен</option>';
+});
+function show(i) {
+  const n = nets[i];
+  if (!n) return;
+  hint.textContent = `${n.description} · протоколы: ${n.protocols.join(', ')}` +
+                     (n.allow_internet ? ' · выход в интернет: да' : ' · только внутренние сети');
+}
+sel.addEventListener('change', () => show(sel.selectedIndex));
+document.getElementById('invite').addEventListener('input', (e) => {
+  const code = e.target.value.trim();
+  if (code) history.replaceState(null, '', '#invite=' + encodeURIComponent(code));
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf_input %}
+{% block title %}{{ network.name }}{% endblock %}
+{% block heading %}{{ network.name }}{% endblock %}
+{% block actions %}
+  <a class="btn" href="/networks">Все сети</a>
+  <a class="btn" href="/networks/{{ network.id }}/server-config">Серверный конфиг</a>
+  <a class="btn primary" href="/tokens?net={{ network.slug }}">Приглашение</a>
+{% endblock %}
+{% block content %}
+<section class="cards">
+  <div class="card stat"><span>Подсеть</span><strong class="mono">{{ network.cidr }}</strong><s>шлюз {{ network.gateway }}</s></div>
+  <div class="card stat"><span>Занято адресов</span><strong>{{ ipam_used }} / {{ capacity }}</strong><s>IPAM</s></div>
+  <div class="card stat"><span>WireGuard</span><strong class="mono">UDP {{ wg_port }}</strong><s>endpoint {{ domain }}</s></div>
+  <div class="card stat"><span>Статус</span><strong>{{ 'активна' if network.is_active else 'выключена' }}</strong><s>{{ 'скрытая' if network.is_hidden else 'публичная' }}</s></div>
+</section>
+
+<section class="grid-2">
+  <div class="card">
+    <h2>Устройства сети</h2>
+    <table class="table">
+      <thead><tr><th>Устройство</th><th>IP</th><th>ОС</th><th>Статус</th><th>Активность</th></tr></thead>
+      <tbody>
+      {% for m in members %}
+        <tr>
+          <td><a href="/members/{{ m.id }}">{{ m.hostname }}</a></td>
+          <td class="mono">{{ m.vpn_ip }}</td>
+          <td>{{ m.device_os or '—' }}</td>
+          <td>
+            {% if m.status == 'online' %}<span class="dot on"></span>онлайн
+            {% elif m.status == 'blocked' %}<span class="dot blocked"></span>заблокирован
+            {% else %}<span class="dot off"></span>офлайн{% endif %}
+          </td>
+          <td class="muted">{{ m.last_seen_at|ago }}</td>
+        </tr>
+      {% else %}
+        <tr><td colspan="5" class="empty">В сети ещё нет устройств.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>Параметры сети</h2>
+    {% if admin.can_write %}
+    <form method="post" action="/networks/{{ network.id }}/update" class="form">
+      {{ csrf_input(csrf) }}
+      <label>Название <input name="name" value="{{ network.name }}" required></label>
+      <label>Описание <input name="description" value="{{ network.description }}"></label>
+      <label>DNS клиентов <input name="dns_servers" value="{{ network.dns_servers }}" class="mono"></label>
+      <label>Сплит-туннель <input name="split_tunnel_cidrs" value="{{ network.split_tunnel_cidrs }}" class="mono"></label>
+      <label class="check"><input type="checkbox" name="allow_internet" {% if network.allow_internet %}checked{% endif %}> Выход в интернет через VPN</label>
+      <label class="check"><input type="checkbox" name="allow_lan" {% if network.allow_lan %}checked{% endif %}> Доступ к локальной сети клиента</label>
+      <label class="check"><input type="checkbox" name="is_hidden" {% if network.is_hidden %}checked{% endif %}> Скрытая сеть</label>
+      <label class="check"><input type="checkbox" name="is_active" {% if network.is_active %}checked{% endif %}> Сеть активна</label>
+      <button class="btn primary" type="submit">Сохранить</button>
+    </form>
+    {% endif %}
+    <hr>
+    <h3>Служебные данные</h3>
+    <p class="kv"><span>Публичный ключ сервера</span><code class="mono">{{ server_pubkey }}</code></p>
+    <p class="kv"><span>Точка подключения</span><code class="mono">{{ domain }}</code></p>
+  </div>
+</section>
+
+<section class="card">
+  <h2>Приглашения сети</h2>
+  <table class="table">
+    <thead><tr><th>Токен</th><th>Создано</th><th>Действует до</th><th>Использовано</th><th>Примечание</th></tr></thead>
+    <tbody>
+    {% for t in tokens %}
+      <tr>
+        <td class="mono">{{ t.token }}</td>
+        <td class="muted">{{ t.created_at.strftime('%d.%m.%Y') }}</td>
+        <td class="muted">{{ t.expires_at.strftime('%d.%m.%Y') if t.expires_at else '—' }}</td>
+        <td>{{ t.uses }} / {{ t.max_uses }}</td>
+        <td class="muted">{{ t.note }}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="5" class="empty">Приглашений нет. Создайте на странице «Приглашения».</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+{% if admin.is_admin %}
+<section class="card danger-zone">
+  <h2>Удаление сети</h2>
+  <p class="hint">Удаление необратимо. Устройства нужно удалить заранее.</p>
+  <form method="post" action="/networks/{{ network.id }}/delete" onsubmit="return confirm('Удалить сеть «{{ network.name }}»?')">
+    {{ csrf_input(csrf) }}
+    <button class="btn danger" type="submit">Удалить сеть</button>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

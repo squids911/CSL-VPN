@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Серверная конфигурация{% endblock %}
+{% block heading %}{{ title }}{% endblock %}
+{% block content %}
+<section class="card">
+  <p class="hint">Файлы сгенерированы из текущего состояния БД. В режиме <code>real</code> применение выполняется автоматически при изменении сети или устройств.</p>
+  {% for name, text in configs.items() %}
+    {% if not name.endswith('.error') %}
+    <details class="cfg" open>
+      <summary><strong>{{ name }}</strong>
+        <a class="btn small" href="/networks/{{ net_id }}/server-config/{{ name }}.txt">Скачать</a>
+        <span class="muted">{{ text.splitlines()|length }} строк</span></summary>
+      <pre class="mono">{{ text }}</pre>
+    </details>
+    {% else %}
+    <div class="flash err">{{ name }}: {{ text }}</div>
+    {% endif %}
+  {% endfor %}
+</section>
+{% endblock %}

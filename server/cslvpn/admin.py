@@ -1,0 +1,890 @@
+"""Админский веб-интерфейс CSL-VPN (Jinja2 + формы, без JS-сборки)."""
+from __future__ import annotations
+
+import csv
+import io
+from datetime import timedelta
+from pathlib import Path
+from urllib.parse import quote
+
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, status
+from fastapi.responses import HTMLResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.templating import Jinja2Templates
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session
+
+from .config import settings
+from .crypto import hash_password, verify_password
+from .db import get_db
+from .models import (
+    AdminUser,
+    AuditEvent,
+    EnrollmentToken,
+    Listener,
+    Member,
+    Network,
+    NetworkRequest,
+    User,
+    utcnow,
+)
+from .protocols import SOFTETHER_PROTOCOLS
+from .security import (
+    current_admin,
+    make_api_token,
+    make_session,
+    read_session,
+    require_admin,
+    require_superadmin,
+)
+from .service import (
+    audit,
+    client_bundle,
+    create_enrollment_token,
+    create_member,
+    create_network,
+    enum_networks,
+    member_count,
+    members_online,
+    network_by_slug,
+    render_network_server_config,
+    server_keys,
+    token_valid,
+)
+from . import ipam
+
+BASE = settings.base_dir
+templates = Jinja2Templates(directory=str(BASE / "templates"))
+templates.env.globals.update(
+    domain=settings.domain,
+    client_version=settings.client_version,
+    softether_protocols=SOFTETHER_PROTOCOLS,
+    now=utcnow,
+)
+
+web = APIRouter()
+
+
+# --------------------------------------------------------------------------- #
+# Вспомогательные функции
+# --------------------------------------------------------------------------- #
+def human_bytes(n: int | None) -> str:
+    n = float(n or 0)
+    for unit in ("Б", "КБ", "МБ", "ГБ", "ТБ"):
+        if n < 1024:
+            return f"{n:.0f} {unit}" if unit == "Б" else f"{n:.1f} {unit}"
+        n /= 1024
+    return f"{n:.1f} ПБ"
+
+
+def human_delta(dt) -> str:
+    if not dt:
+        return "—"
+    delta = utcnow() - dt
+    seconds = int(delta.total_seconds())
+    if seconds < 0:
+        return "в будущем"
+    if seconds < 60:
+        return f"{seconds} с назад"
+    if seconds < 3600:
+        return f"{seconds // 60} мин назад"
+    if seconds < 86400:
+        return f"{seconds // 3600} ч назад"
+    return f"{seconds // 86400} дн назад"
+
+
+def _net_member_count(net) -> int:
+    from .db import SessionLocal
+    from .service import member_count as _mc
+
+    with SessionLocal() as db:
+        return _mc(db, net)
+
+
+def _net_online_count(net) -> int:
+    from .db import SessionLocal
+    from .service import members_online as _mo
+
+    with SessionLocal() as db:
+        return _mo(db, net)
+
+
+templates.env.globals.update(member_count=_net_member_count, members_online=_net_online_count)
+templates.env.filters["bytes"] = human_bytes
+templates.env.filters["ago"] = human_delta
+
+
+def _ctx(request: Request, admin: AdminUser, page: str, **extra) -> dict:
+    base = {
+        "request": request,
+        "admin": admin,
+        "page": page,
+        "csrf": request.cookies.get("cslvpn_csrf", ""),
+        "flash": request.query_params.get("ok") or "",
+        "error": request.query_params.get("err") or "",
+    }
+    base.update(extra)
+    return base
+
+
+def _check_csrf(request: Request, token: str) -> None:
+    cookie = request.cookies.get("cslvpn_csrf", "")
+    if not cookie or cookie != token:
+        raise HTTPException(400, "Ошибка проверки формы (CSRF). Обновите страницу.")
+
+
+def _redirect(url: str, msg: str | None = None, err: str | None = None) -> RedirectResponse:
+    sep = "&" if "?" in url else "?"
+    if msg:
+        url = f"{url}{sep}ok={quote(msg)}"
+    elif err:
+        url = f"{url}{sep}err={quote(err)}"
+    resp = RedirectResponse(url, status_code=status.HTTP_303_SEE_OTHER)
+    return resp
+
+
+# --------------------------------------------------------------------------- #
+# Аутентификация
+# --------------------------------------------------------------------------- #
+@web.get("/login", response_class=HTMLResponse)
+def login_page(request: Request, db: Session = Depends(get_db)):
+    username = read_session(request.cookies.get(settings.session_cookie))
+    if username:
+        return RedirectResponse("/", status_code=303)
+    resp = templates.TemplateResponse(
+        request, "login.html", {"error": "", "domain": settings.domain}
+    )
+    if not request.cookies.get("cslvpn_csrf"):
+        from .crypto import safe_token
+
+        resp.set_cookie("cslvpn_csrf", safe_token(16), httponly=True, samesite="lax")
+    return resp
+
+
+@web.post("/login")
+def login_submit(
+    request: Request,
+    username: str = Form(...),
+    password: str = Form(...),
+    db: Session = Depends(get_db),
+):
+    user = db.scalar(select(AdminUser).where(AdminUser.username == username.strip()))
+    ok = bool(user and user.is_active and verify_password(password, user.password_hash))
+    if not ok:
+        audit(db, actor=username, action="auth.failed", target="admin", source="web",
+              ip=request.client.host if request.client else "")
+        db.commit()
+        return templates.TemplateResponse(
+            request,
+            "login.html",
+            {"error": "Неверный логин или пароль", "domain": settings.domain},
+            status_code=401,
+        )
+    user.last_login_at = utcnow()
+    audit(db, actor=user.username, action="auth.login", target="admin", source="web",
+          ip=request.client.host if request.client else "")
+    db.commit()
+    resp = RedirectResponse("/", status_code=303)
+    resp.set_cookie(
+        settings.session_cookie,
+        make_session(user.username),
+        max_age=settings.session_ttl,
+        httponly=True,
+        samesite="lax",
+        secure=settings.cookie_secure,
+    )
+    return resp
+
+
+@web.post("/logout")
+def logout(request: Request):
+    resp = RedirectResponse("/login", status_code=303)
+    resp.delete_cookie(settings.session_cookie)
+    return resp
+
+
+# --------------------------------------------------------------------------- #
+# Дашборд
+# --------------------------------------------------------------------------- #
+@web.get("/", response_class=HTMLResponse)
+def dashboard(request: Request, admin: AdminUser = Depends(current_admin), db: Session = Depends(get_db)):
+    nets = list(db.scalars(select(Network).order_by(Network.name)))
+    total_members = db.scalar(select(func.count(Member.id))) or 0
+    online = db.scalar(select(func.count(Member.id)).where(Member.status == "online")) or 0
+    blocked = db.scalar(select(func.count(Member.id)).where(Member.status == "blocked")) or 0
+    online_members = list(
+        db.scalars(
+            select(Member).where(Member.status == "online").order_by(Member.last_seen_at.desc()).limit(8)
+        )
+    )
+    events = list(db.scalars(select(AuditEvent).order_by(AuditEvent.at.desc()).limit(12)))
+    stats = {
+        "requests": db.scalar(select(func.count(NetworkRequest.id)).where(NetworkRequest.status == "pending")) or 0,
+        "networks": len(nets),
+        "members": total_members,
+        "online": online,
+        "blocked": blocked,
+        "traffic": sum((m.rx_bytes or 0) + (m.tx_bytes or 0) for m in db.scalars(select(Member))),
+    }
+    return templates.TemplateResponse(
+        request,
+        "dashboard.html",
+        _ctx(request, admin, "dashboard", stats=stats, networks=nets, online_members=online_members,
+             events=events),
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Сети
+# --------------------------------------------------------------------------- #
+@web.get("/networks", response_class=HTMLResponse)
+def networks_page(request: Request, admin: AdminUser = Depends(current_admin), db: Session = Depends(get_db)):
+    nets = list(db.scalars(select(Network).order_by(Network.name)))
+    return templates.TemplateResponse(
+        request,
+        "networks.html",
+        _ctx(request, admin, "networks", networks=nets, ipam=ipam),
+    )
+
+
+@web.post("/networks")
+def networks_create(
+    request: Request,
+    name: str = Form(...),
+    cidr: str = Form(...),
+    description: str = Form(""),
+    allow_internet: str = Form(""),
+    allow_lan: str = Form(""),
+    dns_servers: str = Form("1.1.1.1, 8.8.8.8"),
+    split_tunnel_cidrs: str = Form(""),
+    is_hidden: str = Form(""),
+    protocols: list[str] = Form(default=[]),
+    csrf: str = Form(""),
+    admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    _check_csrf(request, csrf)
+    try:
+        net = create_network(
+            db,
+            name=name,
+            cidr=cidr,
+            description=description,
+            allow_internet=bool(allow_internet),
+            allow_lan=bool(allow_lan),
+            dns_servers=dns_servers or "1.1.1.1",
+            split_tunnel_cidrs=split_tunnel_cidrs,
+            is_hidden=bool(is_hidden),
+            protocols=protocols or None,
+            admin=admin.username,
+        )
+    except ValueError as exc:
+        return _redirect("/networks", err=str(exc))
+    return _redirect(f"/networks/{net.id}", msg="Сеть создана, серверные конфиги сформированы")
+
+
+@web.get("/networks/{net_id}", response_class=HTMLResponse)
+def network_detail(
+    net_id: int, request: Request, admin: AdminUser = Depends(current_admin), db: Session = Depends(get_db)
+):
+    net = db.get(Network, net_id)
+    if not net:
+        raise HTTPException(404, "Сеть не найдена")
+    members = list(
+        db.scalars(select(Member).where(Member.network_id == net.id).order_by(Member.hostname))
+    )
+    tokens = list(
+        db.scalars(
+            select(EnrollmentToken)
+            .where(EnrollmentToken.network_id == net.id)
+            .order_by(EnrollmentToken.created_at.desc())
+        )
+    )
+    keys = server_keys(db)
+    return templates.TemplateResponse(
+        request,
+        "network_detail.html",
+        _ctx(
+            request, admin, "networks", network=net, members=members, tokens=tokens,
+            server_pubkey=keys.public_key, capacity=ipam.host_capacity(net.cidr),
+            ipam_used=len(members), wg_port=next(
+                (l.port for l in net.listeners if l.protocol == "wireguard"), 0
+            ),
+        ),
+    )
+
+
+@web.post("/networks/{net_id}/update")
+def network_update(
+    net_id: int,
+    request: Request,
+    name: str = Form(...),
+    description: str = Form(""),
+    allow_internet: str = Form(""),
+    allow_lan: str = Form(""),
+    dns_servers: str = Form(""),
+    split_tunnel_cidrs: str = Form(""),
+    is_hidden: str = Form(""),
+    is_active: str = Form(""),
+    csrf: str = Form(""),
+    admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    _check_csrf(request, csrf)
+    net = db.get(Network, net_id)
+    if not net:
+        raise HTTPException(404)
+    net.name = name
+    net.description = description
+    net.allow_internet = bool(allow_internet)
+    net.allow_lan = bool(allow_lan)
+    net.dns_servers = dns_servers
+    net.split_tunnel_cidrs = split_tunnel_cidrs
+    net.is_hidden = bool(is_hidden)
+    net.is_active = bool(is_active)
+    audit(db, actor=admin.username, action="network.update", target=net.name)
+    db.commit()
+    try:
+        render_network_server_config(db, net)
+    except Exception as exc:  # noqa: BLE001
+        return _redirect(f"/networks/{net_id}", err=f"Настройки сохранены, но конфиг не применён: {exc}")
+    return _redirect(f"/networks/{net_id}", msg="Настройки сети сохранены")
+
+
+@web.post("/networks/{net_id}/delete")
+def network_delete(
+    net_id: int,
+    request: Request,
+    csrf: str = Form(""),
+    admin: AdminUser = Depends(require_superadmin),
+    db: Session = Depends(get_db),
+):
+    _check_csrf(request, csrf)
+    net = db.get(Network, net_id)
+    if not net:
+        raise HTTPException(404)
+    if member_count(db, net):
+        return _redirect(f"/networks/{net_id}", err="Сначала удалите устройства сети")
+    name = net.name
+    db.delete(net)
+    audit(db, actor=admin.username, action="network.delete", target=name)
+    db.commit()
+    return _redirect("/networks", msg=f"Сеть «{name}» удалена")
+
+
+@web.get("/networks/{net_id}/server-config", response_class=HTMLResponse)
+def network_server_config(
+    net_id: int, request: Request, admin: AdminUser = Depends(current_admin), db: Session = Depends(get_db)
+):
+    net = db.get(Network, net_id)
+    if not net:
+        raise HTTPException(404)
+    configs = render_network_server_config(db, net)
+    return templates.TemplateResponse(
+        request,
+        "config_view.html",
+        _ctx(request, admin, "networks", title=f"Серверная конфигурация · {net.name}", configs=configs, net_id=net.id),
+    )
+
+
+@web.get("/networks/{net_id}/server-config/{protocol}.txt")
+def network_server_config_download(
+    net_id: int, protocol: str, admin: AdminUser = Depends(current_admin), db: Session = Depends(get_db)
+):
+    net = db.get(Network, net_id)
+    if not net:
+        raise HTTPException(404)
+    configs = render_network_server_config(db, net)
+    text = configs.get(protocol)
+    if not text:
+        raise HTTPException(404, "Конфигурация не найдена")
+    return Response(
+        text,
+        media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{net.slug}-{protocol}.conf"'},
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Заявки на новые сети (из установщика клиента)
+# --------------------------------------------------------------------------- #
+@web.get("/requests", response_class=HTMLResponse)
+def requests_page(request: Request, admin: AdminUser = Depends(current_admin), db: Session = Depends(get_db)):
+    items = list(
+        db.scalars(select(NetworkRequest).order_by(NetworkRequest.status, NetworkRequest.created_at.desc()))
+    )
+    pending = [i for i in items if i.status == "pending"]
+    return templates.TemplateResponse(
+        request, "requests.html", _ctx(request, admin, "requests", items=items, pending=pending)
+    )
+
+
+@web.post("/requests/{req_id}/approve")
+def request_approve(
+    req_id: int,
+    request: Request,
+    allow_internet: str = Form(""),
+    csrf: str = Form(""),
+    admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    _check_csrf(request, csrf)
+    item = db.get(NetworkRequest, req_id)
+    if not item or item.status != "pending":
+        return _redirect("/requests", err="Заявка не найдена или уже рассмотрена")
+    try:
+        net = create_network(
+            db,
+            name=item.name,
+            cidr=item.cidr,
+            description=item.description,
+            allow_internet=bool(allow_internet),
+            is_hidden=True,
+            admin=admin.username,
+        )
+    except ValueError as exc:
+        return _redirect("/requests", err=str(exc))
+    item.status = "approved"
+    item.reviewed_by = admin.username
+    item.network_id = net.id
+    tok = create_enrollment_token(db, net, admin_id=admin.id, ttl_days=30, max_uses=5,
+                                  note=f"авто для заявки #{item.id}")
+    audit(db, actor=admin.username, action="network.request.approve", target=item.name,
+          details=f"token={tok.token[:6]}…")
+    db.commit()
+    return _redirect(f"/networks/{net.id}", msg=f"Сеть одобрена. Код приглашения: {tok.token}")
+
+
+@web.post("/requests/{req_id}/reject")
+def request_reject(
+    req_id: int,
+    request: Request,
+    csrf: str = Form(""),
+    admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    _check_csrf(request, csrf)
+    item = db.get(NetworkRequest, req_id)
+    if not item:
+        raise HTTPException(404)
+    item.status = "rejected"
+    item.reviewed_by = admin.username
+    audit(db, actor=admin.username, action="network.request.reject", target=item.name)
+    db.commit()
+    return _redirect("/requests", msg="Заявка отклонена")
+
+
+# --------------------------------------------------------------------------- #
+# Устройства
+# --------------------------------------------------------------------------- #
+@web.get("/members", response_class=HTMLResponse)
+def members_page(
+    request: Request,
+    q: str = "",
+    network: str = "",
+    status_f: str = "",
+    admin: AdminUser = Depends(current_admin),
+    db: Session = Depends(get_db),
+):
+    stmt = select(Member).order_by(Member.hostname)
+    if q:
+        needle = f"%{q.strip()}%"
+        stmt = stmt.where(
+            or_(Member.hostname.ilike(needle), Member.vpn_ip.ilike(needle), Member.device_id.ilike(needle))
+        )
+    if network:
+        net = network_by_slug(db, network)
+        if net:
+            stmt = stmt.where(Member.network_id == net.id)
+    if status_f:
+        stmt = stmt.where(Member.status == status_f)
+    members = list(db.scalars(stmt))
+    nets = list(db.scalars(select(Network).order_by(Network.name)))
+    return templates.TemplateResponse(
+        request,
+        "members.html",
+        _ctx(request, admin, "members", members=members, networks=nets, q=q,
+             network_filter=network, status_filter=status_f),
+    )
+
+
+@web.post("/members")
+def members_create(
+    request: Request,
+    network_id: int = Form(...),
+    hostname: str = Form(...),
+    device_os: str = Form("windows"),
+    protocol: str = Form("wireguard"),
+    requested_ip: str = Form(""),
+    expires_days: int = Form(0),
+    notes: str = Form(""),
+    csrf: str = Form(""),
+    admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    _check_csrf(request, csrf)
+    net = db.get(Network, network_id)
+    if not net:
+        return _redirect("/members", err="Сеть не найдена")
+    try:
+        member, secrets_out = create_member(
+            db, network=net, hostname=hostname, device_os=device_os,
+            protocol=protocol, requested_ip=requested_ip or None,
+            expires_days=expires_days or None, admin=admin.username,
+        )
+        member.notes = notes
+        db.commit()
+    except ValueError as exc:
+        return _redirect("/members", err=str(exc))
+    bundle = client_bundle(db, member, secrets_out, protocol=protocol)
+    return templates.TemplateResponse(
+        request,
+        "member_created.html",
+        _ctx(request, admin, "members", member=member, secrets=secrets_out, bundle=bundle),
+    )
+
+
+@web.get("/members/{member_id}", response_class=HTMLResponse)
+def member_detail(
+    member_id: int, request: Request, admin: AdminUser = Depends(current_admin), db: Session = Depends(get_db)
+):
+    member = db.get(Member, member_id)
+    if not member:
+        raise HTTPException(404, "Устройство не найдено")
+    bundle = client_bundle(db, member, {}, protocol=member.protocol)
+    nets = list(db.scalars(select(Network).order_by(Network.name)))
+    return templates.TemplateResponse(
+        request,
+        "member_detail.html",
+        _ctx(request, admin, "members", member=member, bundle=bundle, networks=nets,
+             sealed_hint="Секреты SoftEther хранятся в зашифрованном виде; перевыпуск — кнопкой ниже."),
+    )
+
+
+@web.post("/members/{member_id}/status")
+def member_status(
+    member_id: int,
+    request: Request,
+    action: str = Form(...),
+    csrf: str = Form(""),
+    admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    _check_csrf(request, csrf)
+    member = db.get(Member, member_id)
+    if not member:
+        raise HTTPException(404)
+    if action == "block":
+        member.status = "blocked"
+    elif action == "unblock":
+        member.status = "offline"
+    elif action == "reset":
+        member.status = "offline"
+        member.rx_bytes = member.tx_bytes = 0
+    audit(db, actor=admin.username, action=f"member.{action}", target=member.hostname)
+    db.commit()
+    try:
+        render_network_server_config(db, member.network)
+    except Exception:  # noqa: BLE001
+        pass
+    return _redirect(f"/members/{member_id}", msg="Статус устройства обновлён")
+
+
+@web.post("/members/{member_id}/delete")
+def member_delete(
+    member_id: int,
+    request: Request,
+    csrf: str = Form(""),
+    admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    _check_csrf(request, csrf)
+    member = db.get(Member, member_id)
+    if not member:
+        raise HTTPException(404)
+    net, host = member.network, member.hostname
+    db.delete(member)
+    audit(db, actor=admin.username, action="member.delete", target=f"{net.name}/{host}")
+    db.commit()
+    try:
+        render_network_server_config(db, net)
+    except Exception:  # noqa: BLE001
+        pass
+    return _redirect(f"/networks/{net.id}", msg=f"Устройство «{host}» удалено")
+
+
+@web.post("/members/{member_id}/reissue")
+def member_reissue(
+    member_id: int,
+    request: Request,
+    csrf: str = Form(""),
+    admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Перевыпуск ключей: старые перестают действовать (компрометация, переустановка)."""
+    _check_csrf(request, csrf)
+    member = db.get(Member, member_id)
+    if not member:
+        raise HTTPException(404)
+    from .crypto import seal, safe_token, wg_generate_keypair, wg_psk
+
+    priv, pub = wg_generate_keypair()
+    member.wg_public_key = pub
+    member.wg_private_key_enc = seal(settings.secret_key, priv, b"wg-private") if settings.store_client_keys else ""
+    member.wg_preshared_key = wg_psk()
+    member.se_username = f"u{safe_token(6).lower().replace('-', '')[:8]}"
+    se_pass = safe_token(12)
+    member.se_password = seal(settings.secret_key, se_pass, b"softether")
+    member.status = "offline"
+    audit(db, actor=admin.username, action="member.reissue", target=member.hostname)
+    db.commit()
+    secrets_out = {
+        "wg_private_key": priv,
+        "wg_public_key": pub,
+        "wg_preshared_key": member.wg_preshared_key,
+        "se_username": member.se_username,
+        "se_password": se_pass,
+    }
+    bundle = client_bundle(db, member, secrets_out, protocol=member.protocol)
+    return templates.TemplateResponse(
+        request,
+        "member_created.html",
+        _ctx(request, admin, "members", member=member, secrets=secrets_out, bundle=bundle,
+             reissued=True),
+    )
+
+
+@web.post("/members/{member_id}/update")
+def member_update(
+    member_id: int,
+    request: Request,
+    hostname: str = Form(...),
+    protocol: str = Form(...),
+    expires_at: str = Form(""),
+    notes: str = Form(""),
+    network_id: int = Form(0),
+    csrf: str = Form(""),
+    admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    _check_csrf(request, csrf)
+    member = db.get(Member, member_id)
+    if not member:
+        raise HTTPException(404)
+    member.hostname = hostname
+    member.protocol = protocol
+    member.notes = notes
+    if expires_at:
+        from datetime import datetime
+
+        try:
+            member.expires_at = datetime.fromisoformat(expires_at).replace(tzinfo=utcnow().tzinfo)
+        except ValueError:
+            pass
+    else:
+        member.expires_at = None
+    if network_id and network_id != member.network_id:
+        new_net = db.get(Network, network_id)
+        if new_net:
+            try:
+                member.vpn_ip = ipam.allocate(
+                    new_net.cidr,
+                    list(db.scalars(select(Member.vpn_ip).where(Member.network_id == new_net.id))),
+                    new_net.gateway,
+                )
+                member.network_id = new_net.id
+            except ValueError as exc:
+                return _redirect(f"/members/{member_id}", err=str(exc))
+    audit(db, actor=admin.username, action="member.update", target=member.hostname)
+    db.commit()
+    try:
+        render_network_server_config(db, member.network)
+    except Exception:  # noqa: BLE001
+        pass
+    return _redirect(f"/members/{member_id}", msg="Устройство сохранено")
+
+
+# --------------------------------------------------------------------------- #
+# Приглашения / токены
+# --------------------------------------------------------------------------- #
+@web.get("/tokens", response_class=HTMLResponse)
+def tokens_page(request: Request, admin: AdminUser = Depends(current_admin), db: Session = Depends(get_db)):
+    nets = list(db.scalars(select(Network).order_by(Network.name)))
+    tokens = list(db.scalars(select(EnrollmentToken).order_by(EnrollmentToken.created_at.desc()).limit(100)))
+    return templates.TemplateResponse(
+        request,
+        "tokens.html",
+        _ctx(request, admin, "tokens", networks=nets, tokens=tokens, token_valid=token_valid),
+    )
+
+
+@web.post("/tokens")
+def tokens_create(
+    request: Request,
+    network_id: int = Form(...),
+    ttl_days: int = Form(30),
+    max_uses: int = Form(1),
+    note: str = Form(""),
+    csrf: str = Form(""),
+    admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    _check_csrf(request, csrf)
+    net = db.get(Network, network_id)
+    if not net:
+        return _redirect("/tokens", err="Сеть не найдена")
+    tok = create_enrollment_token(db, net, admin_id=admin.id, ttl_days=ttl_days,
+                                  max_uses=max(1, max_uses), note=note)
+    audit(db, actor=admin.username, action="token.create", target=net.name, details=tok.token[:6] + "…")
+    db.commit()
+    return _redirect("/tokens", msg="Приглашение создано")
+
+
+@web.post("/tokens/{token_id}/revoke")
+def tokens_revoke(
+    token_id: int,
+    request: Request,
+    csrf: str = Form(""),
+    admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    _check_csrf(request, csrf)
+    tok = db.get(EnrollmentToken, token_id)
+    if not tok:
+        raise HTTPException(404)
+    tok.uses = tok.max_uses
+    audit(db, actor=admin.username, action="token.revoke", target=str(tok.id))
+    db.commit()
+    return _redirect("/tokens", msg="Приглашение отозвано")
+
+
+# --------------------------------------------------------------------------- #
+# Журнал
+# --------------------------------------------------------------------------- #
+@web.get("/audit", response_class=HTMLResponse)
+def audit_page(
+    request: Request,
+    source: str = "",
+    q: str = "",
+    admin: AdminUser = Depends(current_admin),
+    db: Session = Depends(get_db),
+):
+    stmt = select(AuditEvent).order_by(AuditEvent.at.desc()).limit(500)
+    if source:
+        stmt = stmt.where(AuditEvent.source == source)
+    if q:
+        needle = f"%{q}%"
+        stmt = stmt.where(or_(AuditEvent.actor.ilike(needle), AuditEvent.action.ilike(needle),
+                              AuditEvent.target.ilike(needle)))
+    events = list(db.scalars(stmt))
+    return templates.TemplateResponse(
+        request, "audit.html", _ctx(request, admin, "audit", events=events, source=source, q=q)
+    )
+
+
+@web.get("/audit.csv")
+def audit_csv(admin: AdminUser = Depends(current_admin), db: Session = Depends(get_db)):
+    buf = io.StringIO()
+    writer = csv.writer(buf, delimiter=";")
+    writer.writerow(["время", "источник", "актор", "действие", "объект", "детали", "ip"])
+    for ev in db.scalars(select(AuditEvent).order_by(AuditEvent.at.desc()).limit(5000)):
+        writer.writerow([ev.at.isoformat(), ev.source, ev.actor, ev.action, ev.target, ev.details, ev.ip])
+    return StreamingResponse(
+        iter([buf.getvalue()]),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="cslvpn-audit.csv"'},
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Настройки
+# --------------------------------------------------------------------------- #
+@web.get("/settings", response_class=HTMLResponse)
+def settings_page(request: Request, admin: AdminUser = Depends(current_admin), db: Session = Depends(get_db)):
+    admins = list(db.scalars(select(AdminUser).order_by(AdminUser.username)))
+    keys = server_keys(db)
+    api_token = make_api_token(admin.username, ttl=12 * 3600, scope="admin")
+    return templates.TemplateResponse(
+        request,
+        "settings.html",
+        _ctx(request, admin, "settings", admins=admins, server_pubkey=keys.public_key,
+             api_token=api_token, settings=settings),
+    )
+
+
+@web.post("/settings/admins")
+def settings_admin_create(
+    request: Request,
+    username: str = Form(...),
+    password: str = Form(...),
+    role: str = Form("operator"),
+    csrf: str = Form(""),
+    admin: AdminUser = Depends(require_superadmin),
+    db: Session = Depends(get_db),
+):
+    _check_csrf(request, csrf)
+    if role not in {"admin", "operator", "readonly"}:
+        return _redirect("/settings", err="Неизвестная роль")
+    if db.scalar(select(AdminUser).where(AdminUser.username == username.strip())):
+        return _redirect("/settings", err="Пользователь уже существует")
+    if len(password) < 10:
+        return _redirect("/settings", err="Пароль должен быть не короче 10 символов")
+    db.add(AdminUser(username=username.strip(), password_hash=hash_password(password), role=role))
+    audit(db, actor=admin.username, action="admin.create", target=username, details=f"role={role}")
+    db.commit()
+    return _redirect("/settings", msg="Администратор добавлен")
+
+
+@web.post("/settings/admins/{admin_id}/toggle")
+def settings_admin_toggle(
+    admin_id: int,
+    request: Request,
+    csrf: str = Form(""),
+    admin: AdminUser = Depends(require_superadmin),
+    db: Session = Depends(get_db),
+):
+    _check_csrf(request, csrf)
+    target = db.get(AdminUser, admin_id)
+    if not target:
+        raise HTTPException(404)
+    if target.id == admin.id:
+        return _redirect("/settings", err="Нельзя отключить самого себя")
+    target.is_active = not target.is_active
+    audit(db, actor=admin.username, action="admin.toggle", target=target.username,
+          details="active" if target.is_active else "disabled")
+    db.commit()
+    return _redirect("/settings", msg="Статус администратора изменён")
+
+
+# --------------------------------------------------------------------------- #
+# Загрузка клиента
+# --------------------------------------------------------------------------- #
+@web.get("/install", response_class=HTMLResponse)
+def install_page(request: Request):
+    """Публичная страница установки клиента (без авторизации)."""
+    return templates.TemplateResponse(
+        request, "install.html", {"request": request, "domain": settings.domain,
+                                  "client_version": settings.client_version}
+    )
+
+
+@web.get("/download", response_class=HTMLResponse)
+def download_page(request: Request, admin: AdminUser = Depends(current_admin)):
+    files = []
+    for p in sorted(settings.downloads_dir.glob("*")):
+        if p.is_file() and not p.name.startswith("."):
+            files.append({"name": p.name, "size": p.stat().st_size})
+    return templates.TemplateResponse(
+        request, "download.html", _ctx(request, admin, "download", files=files)
+    )
+
+
+@web.get("/download/{filename}")
+def download_file(filename: str):
+    path = (settings.downloads_dir / Path(filename).name).resolve()
+    if not str(path).startswith(str(settings.downloads_dir)) or not path.exists():
+        raise HTTPException(404)
+    return Response(
+        path.read_bytes(),
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": f'attachment; filename="{path.name}"'},
+    )

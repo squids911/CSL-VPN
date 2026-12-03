@@ -1,0 +1,249 @@
+"""Ядро клиента: общая логика для GUI и CLI (без зависимостей от GUI)."""
+from __future__ import annotations
+
+import threading
+import time
+from dataclasses import dataclass, field
+
+from .api import ApiError, ServerApi
+from .settings import ClientState, device_id, hostname, platform_arch, platform_os
+from .tunnel import make_tunnel
+
+
+@dataclass
+class ClientEvents:
+    """Колбэки для GUI (все опциональны)."""
+
+    on_networks: object = None
+    on_status: object = None
+    on_enrolled: object = None
+    on_error: object = None
+    on_stats: object = None
+
+
+@dataclass
+class Status:
+    state: str = "idle"  # idle | connecting | connected | error
+    text: str = "Не подключено"
+    rx: int = 0
+    tx: int = 0
+    detail: str = ""
+    meta: dict = field(default_factory=dict)
+
+
+class ClientCore:
+    def __init__(self, state: ClientState | None = None, events: ClientEvents | None = None,
+                 heartbeat_interval: int = 30):
+        self.state = state or ClientState.load()
+        self.events = events or ClientEvents()
+        self.api = ServerApi(self.state.server)
+        self._tunnel = None
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.heartbeat_interval = heartbeat_interval
+
+    # ------------------------------------------------------------------ #
+    # Сеть и регистрация
+    # ------------------------------------------------------------------ #
+    def set_server(self, url: str) -> None:
+        self.state.server = url.rstrip("/")
+        self.api = ServerApi(self.state.server)
+
+    def load_networks(self) -> list[dict]:
+        try:
+            nets = self.api.networks()
+        except ApiError as exc:
+            self._error(str(exc))
+            raise
+        if self.events.on_networks:
+            self.events.on_networks(nets)
+        return nets
+
+    def request_network(self, name: str, cidr: str, description: str, email: str) -> dict:
+        return self.api.request_network(name, cidr, description, email)
+
+    def enroll(self, network_slug: str, protocol: str, token: str = "", email: str = "") -> dict:
+        result = self.api.enroll(
+            network_slug=network_slug,
+            hostname=hostname(),
+            device_os=platform_os(),
+            device_arch=platform_arch(),
+            device_id=device_id(),
+            protocol=protocol,
+            token=token,
+            email=email,
+        )
+        self.state.member_id = result["member_id"]
+        self.state.agent_token = result["agent_token"]
+        self.state.network_slug = result["network"]["slug"]
+        self.state.network_name = result["network"]["name"]
+        self.state.vpn_ip = result["vpn_ip"]
+        self.state.protocol = result.get("active_protocol", protocol)
+        self.state.configs = result.get("configs", {})
+        self.state.email = email
+        self.state.save()
+        if self.events.on_enrolled:
+            self.events.on_enrolled(result)
+        self.loaded_member(result)
+        return result
+
+    def refresh_config(self, protocol: str | None = None) -> dict:
+        if not self.state.enrolled:
+            raise ApiError("Устройство не зарегистрировано")
+        bundle = self.api.config(self.state.agent_token, self.state.member_id, protocol)
+        self.state.configs = bundle.get("configs", {})
+        if protocol:
+            self.state.protocol = protocol
+        self.state.save()
+        return bundle
+
+    # ------------------------------------------------------------------ #
+    # Подключение
+    # ------------------------------------------------------------------ #
+    def loaded_member(self, result: dict) -> None:
+        """Подготовка туннеля после регистрации/обновления профиля."""
+        self._prepare_tunnel(result.get("configs", {}), protocol=result.get("active_protocol", self.state.protocol))
+
+    def _prepare_tunnel(self, configs: dict, protocol: str) -> None:
+        proto = protocol or self.state.protocol
+        cfg = configs.get(proto)
+        if not cfg:
+            return
+        tunnel = make_tunnel(proto)
+        self._tunnel = tunnel
+        self._last_config = cfg
+        if proto == "wireguard":
+            tunnel.write_config(cfg["config"])
+        elif proto == "softether-l2tp":
+            params = _softether_params(cfg["config"])
+            if params.get("psk"):
+                tunnel.configure(host=params["host"], username=params["username"],
+                                 password=params["password"], psk=params["psk"])
+        else:
+            params = _softether_params(cfg["config"])
+            if params.get("host"):
+                tunnel.configure(host=params["host"], port=params.get("port", 443),
+                                 hub=params.get("hub", "VPN"), username=params["username"],
+                                 password=params["password"])
+
+    def connect(self) -> Status:
+        if not self.state.enrolled:
+            st = Status("error", "Сначала выберите сеть и зарегистрируйте устройство")
+            self._status(st)
+            return st
+        self._status(Status("connecting", "Подключение…"))
+        try:
+            bundle = self.refresh_config(self.state.protocol)
+        except ApiError as exc:
+            st = Status("error", f"Сервер отклонил подключение: {exc}")
+            self._status(st)
+            return st
+        self._prepare_tunnel(bundle.get("configs", {}), self.state.protocol)
+        if not self._tunnel:
+            st = Status("error", f"Сервер не выдал конфигурацию для {self.state.protocol}")
+            self._status(st)
+            return st
+        cfg = bundle["configs"][self.state.protocol]
+        if self.state.protocol == "wireguard":
+            res = self._tunnel.up(cfg["config"])
+        else:
+            res = self._tunnel.up()
+        if not res.ok:
+            st = Status("error", f"Не удалось подключиться: {res.message}", detail=res.detail)
+            self._status(st)
+            return st
+        st = Status("connected", f"Подключено · {self.state.network_name} · {self.state.vpn_ip}")
+        self._status(st)
+        self._start_heartbeat()
+        return st
+
+    def disconnect(self) -> Status:
+        self._stop.set()
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=3)
+        if self._tunnel:
+            self._tunnel.down()
+        st = Status("idle", "Не подключено")
+        self._status(st)
+        return st
+
+    # ------------------------------------------------------------------ #
+    # Heartbeat и статистика
+    # ------------------------------------------------------------------ #
+    def send_heartbeat(self) -> None:
+        if not self.state.enrolled:
+            return
+        stats = self._tunnel.stats() if self._tunnel else {}
+        try:
+            self.api.heartbeat(
+                self.state.agent_token,
+                self.state.member_id or 0,
+                stats.get("rx", 0),
+                stats.get("tx", 0),
+                endpoint=stats.get("endpoint", ""),
+                protocol=self.state.protocol,
+            )
+        except ApiError as exc:
+            if exc.status in {401, 403}:
+                self._error(f"Доступ закрыт сервером: {exc}")
+        if self.events.on_stats:
+            self.events.on_stats(stats)
+
+    def _start_heartbeat(self) -> None:
+        if self._thread and self._thread.is_alive():
+            return
+        self._stop.clear()
+
+        def loop():
+            while not self._stop.is_set():
+                self.send_heartbeat()
+                self._stop.wait(self.heartbeat_interval)
+
+        self._thread = threading.Thread(target=loop, name="cslvpn-heartbeat", daemon=True)
+        self._thread.start()
+
+    # ------------------------------------------------------------------ #
+    def _status(self, st: Status) -> None:
+        if self.events.on_status:
+            self.events.on_status(st)
+
+    def _error(self, message: str) -> None:
+        self.state.last_error = message
+        if self.events.on_error:
+            self.events.on_error(message)
+
+
+def _softether_params(config_text: str) -> dict:
+    """Парсит профиль SoftEther в формате key=value (или «remote host port»)."""
+    params: dict = {}
+    for line in config_text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if "=" in line:
+            key, _, value = line.partition("=")
+            params[key.strip().lower()] = value.strip()
+        elif line.startswith("remote "):
+            parts = line.split()
+            if len(parts) >= 2:
+                params["host"] = parts[1]
+                if len(parts) >= 3:
+                    try:
+                        params["port"] = int(parts[2])
+                    except ValueError:
+                        pass
+    host = params.get("server") or params.get("hostname") or params.get("host", "")
+    if ":" in host:
+        h, _, p = host.partition(":")
+        host = h
+        try:
+            params["port"] = int(p)
+        except ValueError:
+            pass
+    params["host"] = host
+    if "port" in params:
+        try:
+            params["port"] = int(params["port"])
+        except (TypeError, ValueError):
+            params.pop("port")
+    return params

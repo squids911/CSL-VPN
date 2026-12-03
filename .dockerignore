@@ -1,0 +1,10 @@
+.git
+.venv
+__pycache__
+*.pyc
+data
+packaging/**/dist
+packaging/debian/build
+packaging/rpm/rpmbuild
+server/tests
+client/tests

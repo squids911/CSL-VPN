@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf_input %}
+{% block title %}Приглашения{% endblock %}
+{% block heading %}Приглашения и токены установки{% endblock %}
+{% block content %}
+<section class="grid-2">
+  <div class="card">
+    <h2>Активные приглашения</h2>
+    <table class="table">
+      <thead><tr><th>Сеть</th><th>Токен</th><th>Срок</th><th>Использовано</th><th>Примечание</th><th>Статус</th><th></th></tr></thead>
+      <tbody>
+      {% for t in tokens %}
+        {% set ok, reason = token_valid(t) %}
+        <tr>
+          <td>{{ t.network.name }}</td>
+          <td class="mono">{{ t.token }}</td>
+          <td class="muted">{{ t.expires_at.strftime('%d.%m.%Y') if t.expires_at else '—' }}</td>
+          <td>{{ t.uses }} / {{ t.max_uses }}</td>
+          <td class="muted">{{ t.note }}</td>
+          <td>{% if ok %}<span class="tag green">активен</span>{% else %}<span class="tag red">{{ reason }}</span>{% endif %}</td>
+          <td>
+            {% if ok and admin.can_write %}
+            <form method="post" action="/tokens/{{ t.id }}/revoke">{{ csrf_input(csrf) }}
+              <button class="btn small" type="submit">Отозвать</button></form>
+            {% endif %}
+          </td>
+        </tr>
+      {% else %}
+        <tr><td colspan="7" class="empty">Приглашений пока нет.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>Новое приглашение</h2>
+    {% if admin.can_write %}
+    <form method="post" action="/tokens" class="form">
+      {{ csrf_input(csrf) }}
+      <label>Сеть
+        <select name="network_id" required>
+          {% for n in networks %}<option value="{{ n.id }}" {% if request.query_params.get('net')==n.slug %}selected{% endif %}>{{ n.name }} — {{ n.cidr }}</option>{% endfor %}
+        </select>
+      </label>
+      <label>Срок действия, дней <input name="ttl_days" type="number" min="1" max="365" value="30"></label>
+      <label>Сколько устройств можно подключить <input name="max_uses" type="number" min="1" value="1"></label>
+      <label>Примечание <input name="note" placeholder="Например: ноутбук подрядчика"></label>
+      <button class="btn primary" type="submit">Создать приглашение</button>
+    </form>
+    <hr>
+    <h3>Как это работает</h3>
+    <ol class="steps">
+      <li>Администратор создаёт приглашение для сети.</li>
+      <li>Токен передаётся пользователю вместе со ссылкой установки <code class="mono">{{ domain }}/install</code>.</li>
+      <li>Установщик клиента показывает список сетей и поле «код приглашения».</li>
+      <li>Клиент регистрируется, получает IP и конфигурацию, токен помечается использованным.</li>
+    </ol>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

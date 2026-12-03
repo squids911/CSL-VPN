@@ -1,0 +1,115 @@
+# Установка и работа клиента CSL-VPN
+
+Клиент один и тот же на всех платформах: графический интерфейс на Python/Tkinter + CLI `cslvpn`.
+При первом запуске открывается **мастер установки**:
+
+1. адрес сервера (по умолчанию `https://v.csl.by`);
+2. **выпадающий список сетей (групп клиентов)** с числом устройств и онлайн;
+3. кнопка **«＋ Новая сеть»** — заявка на создание своей сети (одобряет администратор);
+4. поле **кода приглашения** (для закрытых сетей);
+5. выбор **протокола** (WireGuard / SSTP / L2TP);
+6. e-mail для учёта устройств (необязательно).
+
+После регистрации устройство получает IP, профили под все протоколы сети, и клиент начинает
+слать heartbeat (30 с) — в панели отображаются статус, трафик и endpoint.
+
+---
+
+## Windows 10 / 11 / Server 2016+
+
+### Установка
+
+1. Скачайте `CSL-VPN-Setup-0.1.0.exe` (Inno Setup) или `CSL-VPN-Client-0.1.0-x64.msi`.
+2. Запустите от имени администратора. Установщик:
+   * копирует клиент в `C:\Program Files\CSL-VPN`;
+   * ставит **WireGuard for Windows** (тихо) и распаковывает **SoftEther VPN Client**;
+   * создаёт ярлыки и (опционально) автозапуск;
+   * предлагает открыть мастер настройки.
+3. Мастер: выберите сеть → при необходимости введите код приглашения → «Зарегистрировать и подключиться».
+
+Служба `CslVpnClient` держит туннель и heartbeat после входа в систему.
+
+### Требования
+* x64, .NET не требуется (клиент — самостоятельный exe);
+* для L2TP — включённая служба «IPsec Policy Agent» (включена по умолчанию);
+* исходящие: `443/tcp`, `51821+/udp`, `1701/udp`, `500/udp`, `4500/udp`.
+
+### Сборка пакета
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build-client-windows.ps1 -Version 0.1.0
+```
+Нужны Python 3.11+, PyInstaller, WiX v4 (`dotnet tool install --global wix`), Inno Setup 6 (опционально).
+
+---
+
+## Ubuntu 24.04 / 26.04
+
+```bash
+sudo apt update
+sudo apt install ./cslvpn-client_0.1.0_amd64.deb
+sudo apt install -y wireguard-tools            # если не подтянулось зависимостями
+cslvpn setup                                   # мастер в терминале (или «CSL-VPN» из меню)
+```
+
+Графический запуск: меню приложений → **CSL-VPN** (`cslvpn-gui`), либо `cslvpn-gui --setup`.
+CLI: `cslvpn networks`, `cslvpn enroll --network ofis-minsk`, `cslvpn connect --foreground`.
+
+Служба для постоянного туннеля:
+```bash
+sudo systemctl enable --now cslvpn-client.service
+systemctl status cslvpn-client
+journalctl -u cslvpn-client -f
+```
+
+Сборка пакета: `./scripts/build-client-deb.sh 0.1.0` → `packaging/debian/dist/*.deb`.
+
+---
+
+## Rocky Linux 9 / 10
+
+```bash
+sudo dnf install -y ./cslvpn-client-0.1.0-1.noarch.rpm
+sudo dnf install -y wireguard-tools
+sudo cslvpn setup
+```
+
+Дальше — так же, как в Ubuntu. SELinux: пакет не требует отключения; если включаете
+`cslvpn-client.service`, разрешите чтение `/etc/cslvpn-client`:
+```bash
+sudo semanage fcontext -a -t etc_t "/etc/cslvpn-client(/.*)?"
+sudo restorecon -Rv /etc/cslvpn-client
+```
+
+Сборка пакета: `sudo dnf install rpm-build rpmdevtools && ./scripts/build-client-rpm.sh 0.1.0`.
+
+---
+
+## Где хранятся данные
+
+| ОС | Каталог | Содержимое |
+|---|---|---|
+| Windows | `C:\ProgramData\CSL-VPN` | `client.json` (состояние), `wireguard\cslvpn.conf` |
+| Linux | `/etc/cslvpn-client` (root) или `~/.config/cslvpn-client` | то же; файл `client.json` с правами `0600` |
+
+Переменная `CSLVPN_CLIENT_DATA` переопределяет каталог (используется в тестах и портативном режиме).
+
+## Переменные окружения клиента
+
+| Переменная | Назначение |
+|---|---|
+| `CSLVPN_SERVER` | адрес сервера по умолчанию |
+| `CSLVPN_CLIENT_DATA` | каталог состояния |
+| `CSLVPN_DRY_RUN=1` | не поднимать туннель (демо/тесты) |
+| `CSLVPN_VPNCMD` | путь к `vpncmd` SoftEther |
+
+## Устранение неполадок
+
+| Симптом | Решение |
+|---|---|
+| «Нет связи с сервером» | проверить `curl https://v.csl.by/api/v1/health`, прокси/файрвол |
+| «Не установлен wireguard-tools» | `apt install wireguard-tools` / `dnf install wireguard-tools` |
+| «Не установлен WireGuard for Windows» | переустановить пакет с компонентом WireGuard |
+| «Доступ закрыт сервером» | устройство заблокировано или истёк срок — обратиться к администратору |
+| Туннель поднялся, но нет интернета | проверить `ip route`, NAT на сервере, `AllowedIPs` сети |
+| SSTP не подключается | порт `443/tcp` занят другим сервисом на сервере (панель использует vhost по SNI) |
+| L2TP зависает на «Проверка подлинности» | Windows: включить IPsec Policy Agent; на сервере — `500/4500/1701 udp` |

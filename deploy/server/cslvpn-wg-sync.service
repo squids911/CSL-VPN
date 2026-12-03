@@ -1,0 +1,10 @@
+[Unit]
+Description=CSL-VPN · применение серверных конфигураций WireGuard
+After=network-online.target cslvpn-server.service
+
+[Service]
+Type=oneshot
+User=root
+EnvironmentFile=-/etc/cslvpn/server.env
+ExecStart=/opt/cslvpn/.venv/bin/python -m cslvpn.sync_wireguard
+WorkingDirectory=/opt/cslvpn/server

@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf_input %}
+{% block title %}Устройства{% endblock %}
+{% block heading %}Устройства{% endblock %}
+{% block content %}
+<section class="card">
+  <form class="filters" method="get" action="/members">
+    <input name="q" value="{{ q }}" placeholder="Поиск: имя, IP, HWID">
+    <select name="network">
+      <option value="">Все сети</option>
+      {% for n in networks %}<option value="{{ n.slug }}" {% if network_filter==n.slug %}selected{% endif %}>{{ n.name }}</option>{% endfor %}
+    </select>
+    <select name="status_f">
+      <option value="">Любой статус</option>
+      <option value="online" {% if status_filter=='online' %}selected{% endif %}>Онлайн</option>
+      <option value="offline" {% if status_filter=='offline' %}selected{% endif %}>Офлайн</option>
+      <option value="blocked" {% if status_filter=='blocked' %}selected{% endif %}>Заблокирован</option>
+    </select>
+    <button class="btn" type="submit">Фильтр</button>
+    <span class="muted">{{ members|length }} записей</span>
+  </form>
+</section>
+
+<section class="grid-2">
+  <div class="card wide">
+    <table class="table">
+      <thead><tr><th>Устройство</th><th>IP</th><th>Сеть</th><th>Протокол</th><th>Статус</th><th>Трафик</th><th>Активность</th></tr></thead>
+      <tbody>
+      {% for m in members %}
+        <tr>
+          <td><a href="/members/{{ m.id }}">{{ m.hostname }}</a><br><span class="muted">{{ m.device_os }} {{ m.device_arch }}</span></td>
+          <td class="mono">{{ m.vpn_ip }}</td>
+          <td>{{ m.network.name }}</td>
+          <td><span class="tag proto">{{ m.protocol.replace('softether-','se-') }}</span></td>
+          <td>
+            {% if m.status == 'online' %}<span class="dot on"></span>онлайн
+            {% elif m.status == 'blocked' %}<span class="dot blocked"></span>заблокирован
+            {% else %}<span class="dot off"></span>офлайн{% endif %}
+          </td>
+          <td class="mono muted">{{ (m.rx_bytes + m.tx_bytes)|bytes }}</td>
+          <td class="muted">{{ m.last_seen_at|ago }}</td>
+        </tr>
+      {% else %}
+        <tr><td colspan="7" class="empty">Устройств не найдено.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>Добавить устройство вручную</h2>
+    {% if admin.can_write %}
+    <form method="post" action="/members" class="form">
+      {{ csrf_input(csrf) }}
+      <label>Сеть
+        <select name="network_id" required>
+          {% for n in networks %}<option value="{{ n.id }}">{{ n.name }} — {{ n.cidr }}</option>{% endfor %}
+        </select>
+      </label>
+      <label>Имя устройства <input name="hostname" required placeholder="DESKTOP-01"></label>
+      <label>ОС
+        <select name="device_os">
+          <option value="windows">Windows 10/11/Server</option>
+          <option value="linux">Linux (Ubuntu/Rocky)</option>
+          <option value="macos">macOS</option>
+        </select>
+      </label>
+      <label>Основной протокол
+        <select name="protocol">
+          <option value="wireguard">WireGuard</option>
+          <option value="softether-sstp">SoftEther SSTP</option>
+          <option value="softether-l2tp">SoftEther L2TP/IPsec</option>
+        </select>
+      </label>
+      <label>Желаемый IP (необязательно) <input name="requested_ip" class="mono" placeholder="авто"></label>
+      <label>Срок доступа, дней (0 — бессрочно) <input name="expires_days" type="number" min="0" value="0"></label>
+      <label>Примечание <input name="notes"></label>
+      <button class="btn primary" type="submit">Создать и выдать конфиг</button>
+    </form>
+    {% else %}<p class="hint">Нет прав на изменение.</p>{% endif %}
+  </div>
+</section>
+{% endblock %}

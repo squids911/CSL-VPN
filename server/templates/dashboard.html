@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% block title %}Обзор{% endblock %}
+{% block heading %}Обзор{% endblock %}
+{% block actions %}
+  <a class="btn" href="/networks">Сети</a>
+  <a class="btn primary" href="/members">Устройства</a>
+{% endblock %}
+{% block content %}
+<section class="cards">
+  <div class="card stat"><span>Сети</span><strong>{{ stats.networks }}</strong><s>активных сегментов</s></div>
+  <div class="card stat"><span>Устройства</span><strong>{{ stats.members }}</strong><s>зарегистрировано</s></div>
+  <div class="card stat"><span>Заявки на сети</span><strong>{{ stats.requests }}</strong><s>ожидают решения</s></div>
+  <div class="card stat ok"><span>Онлайн</span><strong>{{ stats.online }}</strong><s>подключены сейчас</s></div>
+  <div class="card stat warn"><span>Заблокированы</span><strong>{{ stats.blocked }}</strong><s>доступ закрыт</s></div>
+  <div class="card stat"><span>Трафик</span><strong>{{ stats.traffic|bytes }}</strong><s>суммарно rx+tx</s></div>
+</section>
+
+<section class="grid-2">
+  <div class="card">
+    <h2>Сети</h2>
+    <table class="table">
+      <thead><tr><th>Сеть</th><th>Подсеть</th><th>Устройства</th><th>Онлайн</th><th></th></tr></thead>
+      <tbody>
+      {% for net in networks %}
+        <tr>
+          <td><a href="/networks/{{ net.id }}">{{ net.name }}</a>{% if net.is_hidden %} <span class="tag">скрытая</span>{% endif %}</td>
+          <td class="mono">{{ net.cidr }}</td>
+          <td>{{ member_count(net) }}</td>
+          <td>{% if members_online(net) %}<span class="dot on"></span>{{ members_online(net) }}{% else %}<span class="dot off"></span>0{% endif %}</td>
+          <td><a class="btn small" href="/networks/{{ net.id }}">Открыть</a></td>
+        </tr>
+      {% else %}
+        <tr><td colspan="5" class="empty">Сетей пока нет — создайте первую.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>Онлайн сейчас</h2>
+    <table class="table">
+      <thead><tr><th>Устройство</th><th>IP</th><th>Сеть</th><th>Активность</th></tr></thead>
+      <tbody>
+      {% for m in online_members %}
+        <tr>
+          <td><a href="/members/{{ m.id }}">{{ m.hostname }}</a><br><span class="muted">{{ m.device_os }}</span></td>
+          <td class="mono">{{ m.vpn_ip }}</td>
+          <td>{{ m.network.name }}</td>
+          <td class="muted">{{ m.last_seen_at|ago }}</td>
+        </tr>
+      {% else %}
+        <tr><td colspan="4" class="empty">Нет активных подключений.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="card">
+  <h2>Последние события</h2>
+  <table class="table compact">
+    <thead><tr><th>Время</th><th>Источник</th><th>Кто</th><th>Действие</th><th>Объект</th></tr></thead>
+    <tbody>
+    {% for ev in events %}
+      <tr>
+        <td class="mono muted">{{ ev.at.strftime('%d.%m %H:%M:%S') }}</td>
+        <td><span class="tag">{{ ev.source }}</span></td>
+        <td>{{ ev.actor }}</td>
+        <td class="mono">{{ ev.action }}</td>
+        <td>{{ ev.target }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endblock %}

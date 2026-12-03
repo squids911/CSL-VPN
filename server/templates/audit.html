@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Журнал{% endblock %}
+{% block heading %}Журнал событий{% endblock %}
+{% block actions %}<a class="btn" href="/audit.csv">Экспорт CSV</a>{% endblock %}
+{% block content %}
+<section class="card">
+  <form class="filters" method="get" action="/audit">
+    <input name="q" value="{{ q }}" placeholder="Поиск по актору, действию, объекту">
+    <select name="source">
+      <option value="">Все источники</option>
+      {% for s in ['web','api','agent','system'] %}
+      <option value="{{ s }}" {% if source==s %}selected{% endif %}>{{ s }}</option>{% endfor %}
+    </select>
+    <button class="btn" type="submit">Фильтр</button>
+  </form>
+  <table class="table compact">
+    <thead><tr><th>Время (UTC)</th><th>Источник</th><th>Актор</th><th>Действие</th><th>Объект</th><th>Детали</th><th>IP</th></tr></thead>
+    <tbody>
+    {% for ev in events %}
+      <tr>
+        <td class="mono muted">{{ ev.at.strftime('%d.%m.%Y %H:%M:%S') }}</td>
+        <td><span class="tag">{{ ev.source }}</span></td>
+        <td>{{ ev.actor }}</td>
+        <td class="mono">{{ ev.action }}</td>
+        <td>{{ ev.target }}</td>
+        <td class="muted">{{ ev.details }}</td>
+        <td class="mono muted">{{ ev.ip }}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="7" class="empty">Событий нет.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endblock %}

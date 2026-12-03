@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf_input %}
+{% block title %}Заявки на сети{% endblock %}
+{% block heading %}Заявки на новые сети{% endblock %}
+{% block content %}
+<section class="card">
+  <p class="hint">Пользователь в установщике клиента нажимает «＋ Добавить новую сеть» — здесь появляется заявка.
+    После одобрения сеть создаётся как скрытая (доступ только по коду приглашения), а код выдаётся автоматически.</p>
+  <p class="muted">Ожидают решения: <strong>{{ pending|length }}</strong></p>
+</section>
+
+<section class="card">
+  <table class="table">
+    <thead><tr><th>Заявка</th><th>Подсеть</th><th>Инициатор</th><th>Описание</th><th>Статус</th><th>Действия</th></tr></thead>
+    <tbody>
+    {% for r in items %}
+      <tr>
+        <td><strong>{{ r.name }}</strong><br><span class="muted mono">#{{ r.id }} · {{ r.created_at.strftime('%d.%m.%Y %H:%M') }}</span></td>
+        <td class="mono">{{ r.cidr }}</td>
+        <td>{{ r.email or '—' }}<br><span class="muted">{{ r.device_hostname }}</span></td>
+        <td class="muted">{{ r.description }}</td>
+        <td>
+          {% if r.status == 'pending' %}<span class="tag" style="color:var(--amber)">ожидает</span>
+          {% elif r.status == 'approved' %}<span class="tag green">одобрена</span>
+          {% else %}<span class="tag red">отклонена</span>{% endif %}
+          {% if r.reviewed_by %}<br><span class="muted">кем: {{ r.reviewed_by }}</span>{% endif %}
+        </td>
+        <td>
+          {% if r.status == 'pending' and admin.can_write %}
+          <div class="btn-row">
+            <form method="post" action="/requests/{{ r.id }}/approve">{{ csrf_input(csrf) }}
+              <label class="check" style="font-size:11px"><input type="checkbox" name="allow_internet" checked> выход в интернет</label>
+              <button class="btn small primary" type="submit">Одобрить</button>
+            </form>
+            <form method="post" action="/requests/{{ r.id }}/reject">{{ csrf_input(csrf) }}
+              <button class="btn small danger" type="submit">Отклонить</button></form>
+          </div>
+          {% elif r.network_id %}
+          <a class="btn small" href="/networks/{{ r.network_id }}">Открыть сеть</a>
+          {% endif %}
+        </td>
+      </tr>
+    {% else %}
+      <tr><td colspan="6" class="empty">Заявок нет.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endblock %}

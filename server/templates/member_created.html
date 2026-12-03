@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}Конфигурация {{ member.hostname }}{% endblock %}
+{% block heading %}{{ 'Ключи перевыпущены' if reissued else 'Устройство создано' }}: {{ member.hostname }}{% endblock %}
+{% block actions %}
+  <a class="btn" href="/members/{{ member.id }}">Карточка устройства</a>
+  <a class="btn" href="/networks/{{ member.network_id }}">К сети</a>
+{% endblock %}
+{% block content %}
+<div class="flash ok">Секреты показываются один раз. Сохраните их или передайте владельцу устройства по защищённому каналу.</div>
+
+<section class="cards">
+  <div class="card stat"><span>IP-адрес</span><strong class="mono">{{ member.vpn_ip }}</strong><s>{{ member.network.name }}</s></div>
+  <div class="card stat"><span>Сеть</span><strong class="mono">{{ member.network.cidr }}</strong><s>шлюз {{ member.network.gateway }}</s></div>
+  <div class="card stat"><span>Протокол по умолчанию</span><strong>{{ member.protocol.replace('softether-','SE ') }}</strong><s>{{ domain }}</s></div>
+</section>
+
+<section class="card">
+  <h2>Секреты WireGuard</h2>
+  <p class="kv"><span>Приватный ключ клиента</span><code class="mono">{{ secrets.wg_private_key }}</code></p>
+  <p class="kv"><span>Публичный ключ клиента</span><code class="mono">{{ secrets.wg_public_key }}</code></p>
+  <p class="kv"><span>PresharedKey</span><code class="mono">{{ secrets.wg_preshared_key }}</code></p>
+  <h3>Учётная запись SoftEther</h3>
+  <p class="kv"><span>Логин</span><code class="mono">{{ secrets.se_username }}</code></p>
+  <p class="kv"><span>Пароль</span><code class="mono">{{ secrets.se_password }}</code></p>
+  <button class="btn" onclick="copyAll()" type="button">Скопировать всё</button>
+</section>
+
+<section class="card">
+  <h2>Готовые конфигурации</h2>
+  {% for proto, item in bundle.configs.items() %}
+    <details class="cfg" {% if loop.first %}open{% endif %}>
+      <summary><strong>{{ item.protocol }}</strong> · {{ item.description }}
+        <span class="muted">{{ item.filename }}</span></summary>
+      <pre class="mono">{{ item.config }}</pre>
+      <button class="btn small" type="button" onclick="copyCfg(this)">Копировать</button>
+    </details>
+  {% endfor %}
+</section>
+
+<script>
+function copyCfg(btn) {
+  const pre = btn.parentElement.querySelector('pre');
+  navigator.clipboard.writeText(pre.innerText).then(() => { btn.textContent = 'Скопировано'; });
+}
+function copyAll() {
+  const text = Array.from(document.querySelectorAll('.kv code')).map(c => c.innerText).join('\n');
+  navigator.clipboard.writeText(text);
+}
+</script>
+{% endblock %}

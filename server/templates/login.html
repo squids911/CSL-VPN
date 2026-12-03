@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Вход · CSL-VPN</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+</head>
+<body class="auth">
+  <form class="card auth-card" method="post" action="/login">
+    <div class="auth-brand">
+      <img src="/static/logo.svg" alt="" width="46" height="46">
+      <div>
+        <strong>CSL-VPN</strong>
+        <span>Панель управления · {{ domain }}</span>
+      </div>
+    </div>
+    {% if error %}<div class="flash err">{{ error }}</div>{% endif %}
+    <label>Логин
+      <input name="username" autocomplete="username" required autofocus>
+    </label>
+    <label>Пароль
+      <input name="password" type="password" autocomplete="current-password" required>
+    </label>
+    <button class="btn primary" type="submit">Войти</button>
+    <p class="hint">Доступ только для администраторов VPN. Все входы фиксируются в журнале.</p>
+  </form>
+</body>
+</html>

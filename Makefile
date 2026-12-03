@@ -1,0 +1,38 @@
+.PHONY: help install dev test test-server test-client lint run build-deb build-rpm clean
+
+help:
+	@echo "CSL-VPN · цели:"
+	@echo "  make install       установка зависимостей сервера и клиента"
+	@echo "  make dev           запуск сервера с автоперезагрузкой (lab-режим)"
+	@echo "  make test          все тесты"
+	@echo "  make build-deb     сборка .deb клиента"
+	@echo "  make build-rpm     сборка .rpm клиента"
+	@echo "  make clean         очистка артефактов"
+
+install:
+	python3 -m venv .venv
+	.venv/bin/pip install -r server/requirements.txt pytest
+
+dev:
+	cd server && CSLVPN_DEMO=1 ../.venv/bin/uvicorn cslvpn.main:app --reload --host 0.0.0.0 --port 8000
+
+test: test-server test-client
+
+test-server:
+	cd server && python3 -m pytest -q
+
+test-client:
+	cd client && python3 -m pytest -q
+
+run:
+	cd server && python3 -m uvicorn cslvpn.main:app --host 0.0.0.0 --port 8000
+
+build-deb:
+	./scripts/build-client-deb.sh 0.1.0
+
+build-rpm:
+	./scripts/build-client-rpm.sh 0.1.0
+
+clean:
+	rm -rf packaging/debian/build packaging/debian/dist packaging/rpm/dist packaging/rpm/rpmbuild
+	find . -name __pycache__ -type d -prune -exec rm -rf {} +

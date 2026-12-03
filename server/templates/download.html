@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Сборки клиента{% endblock %}
+{% block heading %}Сборки клиента{% endblock %}
+{% block content %}
+<section class="cards">
+  <div class="card stat"><span>Windows</span><strong>10 / 11 / Server 2016+</strong><s>MSI, .exe-установщик</s></div>
+  <div class="card stat"><span>Ubuntu</span><strong>24.04 / 26.04</strong><s>.deb, apt-репозиторий</s></div>
+  <div class="card stat"><span>Rocky Linux</span><strong>9 / 10</strong><s>.rpm, dnf-репозиторий</s></div>
+</section>
+
+<section class="card">
+  <h2>Файлы в каталоге выгрузки</h2>
+  <table class="table">
+    <thead><tr><th>Файл</th><th>Размер</th><th></th></tr></thead>
+    <tbody>
+    {% for f in files %}
+      <tr><td class="mono">{{ f.name }}</td><td>{{ f.size|bytes }}</td>
+        <td><a class="btn small" href="/download/{{ f.name }}">Скачать</a></td></tr>
+    {% else %}
+      <tr><td colspan="3" class="empty">
+        Сборки ещё не выложены. Положите артефакты в <code class="mono">data/downloads/</code>
+        (см. <code class="mono">packaging/README.md</code>) — они появятся здесь автоматически.
+      </td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <h3>Публичные ссылки для пользователей</h3>
+  <p class="kv"><span>Страница установки</span><code class="mono">https://{{ domain }}/install</code></p>
+  <p class="kv"><span>API списка сетей</span><code class="mono">https://{{ domain }}/api/v1/networks</code></p>
+  <p class="kv"><span>Регистрация</span><code class="mono">POST https://{{ domain }}/api/v1/enroll</code></p>
+</section>
+{% endblock %}

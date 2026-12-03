@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}CSL-VPN{% endblock %} · {{ domain }}</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <a class="brand" href="/">
+      <img src="/static/logo.svg" alt="" class="brand-mark">
+      <div>
+        <strong>CSL-VPN</strong>
+        <span>{{ domain }}</span>
+      </div>
+    </a>
+    <nav>
+      <a href="/" class="{{ 'active' if page=='dashboard' }}">Обзор</a>
+      <a href="/networks" class="{{ 'active' if page=='networks' }}">Сети</a>
+      <a href="/members" class="{{ 'active' if page=='members' }}">Устройства</a>
+      <a href="/requests" class="{{ 'active' if page=='requests' }}">Заявки</a>
+      <a href="/tokens" class="{{ 'active' if page=='tokens' }}">Приглашения</a>
+      <a href="/audit" class="{{ 'active' if page=='audit' }}">Журнал</a>
+      <a href="/download" class="{{ 'active' if page=='download' }}">Сборки клиента</a>
+      <a href="/settings" class="{{ 'active' if page=='settings' }}">Настройки</a>
+    </nav>
+    <div class="sidebar-footer">
+      <div class="who">{{ admin.username }}<span class="role">{{ admin.role }}</span></div>
+      <form method="post" action="/logout"><button class="link">Выйти</button></form>
+      <div class="ver">v{{ client_version }}</div>
+    </div>
+  </aside>
+  <main class="main">
+    <header class="topbar">
+      <h1>{% block heading %}{% endblock %}</h1>
+      <div class="topbar-actions">{% block actions %}{% endblock %}</div>
+    </header>
+    {% if flash %}<div class="flash ok">{{ flash }}</div>{% endif %}
+    {% if error %}<div class="flash err">{{ error }}</div>{% endif %}
+    <div id="form-error" class="flash err" hidden></div>
+    {% block content %}{% endblock %}
+    <footer class="foot">CSL-VPN · WireGuard + SoftEther · {{ now().strftime('%d.%m.%Y %H:%M') }} UTC</footer>
+  </main>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>

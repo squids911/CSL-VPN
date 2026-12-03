@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  WiX v4/v5: установщик CSL-VPN Client (MSI).
+  Собирается скриптом scripts/build-client-windows.ps1:
+      wix build cslvpn-client.wxs -d Version=0.1.0 -o CSL-VPN-Client-0.1.0-x64.msi
+  Перед сборкой рядом должен лежать CSL-VPN.exe (PyInstaller).
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="CSL-VPN Client"
+           Manufacturer="CSL"
+           Version="$(var.Version)"
+           UpgradeCode="6D3B9B52-6F1E-4C6F-9A2E-6C0E7B9A2F11"
+           Scope="perMachine"
+           Compressed="yes"
+           InstallerVersion="500">
+
+    <MajorUpgrade DowngradeErrorMessage="Установлена более новая версия CSL-VPN Client." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Property Id="ARPPRODUCTICON" Value="CslVpnIcon" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <Icon Id="CslVpnIcon" SourceFile="assets\cslvpn.ico" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="CSL-VPN">
+        <Component Id="MainExe" Guid="*">
+          <File Id="CslVpnExe" Source="CSL-VPN.exe" KeyPath="yes">
+            <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuDir"
+                      Name="CSL-VPN" Icon="CslVpnIcon" Advertise="yes" />
+            <Shortcut Id="DesktopShortcut" Directory="DesktopFolder"
+                      Name="CSL-VPN" Icon="CslVpnIcon" Advertise="yes" />
+          </File>
+        </Component>
+
+        <!-- Клиент WireGuard (переустановка не требуется, если уже есть) -->
+        <Component Id="WireGuardMsi" Guid="*" Condition="NOT WIREGUARDINSTALLED">
+          <File Id="WireGuardMsiFile" Source="redist\wireguard-amd64.msi" />
+        </Component>
+
+        <!-- SoftEther VPN Client (тихая установка) -->
+        <Component Id="SoftEtherZip" Guid="*">
+          <File Id="SoftEtherZipFile" Source="redist\softether-client.zip" />
+        </Component>
+
+        <!-- Служба автозапуска клиента -->
+        <Component Id="ServiceHost" Guid="*">
+          <File Id="ServiceStub" Source="CSL-VPN.exe" Name="CSL-VPN-Service.exe" />
+          <ServiceInstall Id="CslVpnService" Name="CslVpnClient" DisplayName="CSL-VPN Client"
+                          Description="Хост клиента CSL-VPN (туннель и heartbeat)"
+                          Type="ownProcess" Start="auto" ErrorControl="normal"
+                          Arguments="--service" />
+          <ServiceControl Id="CslVpnServiceCtl" Name="CslVpnClient" Wait="yes"
+                          Stop="both" Remove="uninstall" />
+        </Component>
+
+        <Component Id="ServerUrlReg" Guid="*">
+          <RegistryValue Root="HKLM" Key="SOFTWARE\CSL\VPN" Name="ServerUrl"
+                         Type="string" Value="$(var.ServerUrl)" KeyPath="yes" />
+          <RegistryValue Root="HKLM" Key="SOFTWARE\CSL\VPN" Name="Version"
+                         Type="string" Value="$(var.Version)" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ProgramMenuDir" Name="CSL-VPN" />
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="Клиент CSL-VPN" Level="1" AllowAbsent="no">
+      <ComponentRef Id="MainExe" />
+      <ComponentRef Id="ServerUrlReg" />
+      <ComponentRef Id="SoftEtherZip" />
+      <ComponentRef Id="ServiceHost" />
+      <Feature Id="WireGuard" Title="WireGuard for Windows" Level="1">
+        <ComponentRef Id="WireGuardMsi" />
+      </Feature>
+    </Feature>
+
+    <CustomAction Id="InstallWireGuard" FileRef="WireGuardMsiFile"
+                  ExeCommand="/qn /norestart" Execute="deferred"
+                  Impersonate="no" Return="check" />
+    <CustomAction Id="UnpackSoftEther" Directory="INSTALLFOLDER"
+                  ExeCommand="powershell -NoProfile -Command &quot;Expand-Archive -Force 'softether-client.zip' 'C:\Program Files\CSL-VPN\softether'&quot;"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+
+    <InstallExecuteSequence>
+      <Custom Action="InstallWireGuard" After="InstallFiles" Condition="NOT Installed AND NOT WIREGUARDINSTALLED" />
+      <Custom Action="UnpackSoftEther" After="InstallWireGuard" Condition="NOT Installed" />
+    </InstallExecuteSequence>
+
+    <!-- Win10/11/Server2016+ x64 -->
+    <Launch Condition="Installed OR VersionNT64" Message="Требуется 64-битная Windows 10/11 или Server 2016 и новее." />
+  </Package>
+</Wix>

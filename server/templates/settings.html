@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf_input %}
+{% block title %}Настройки{% endblock %}
+{% block heading %}Настройки{% endblock %}
+{% block content %}
+<section class="grid-2">
+  <div class="card">
+    <h2>Администраторы панели</h2>
+    <table class="table">
+      <thead><tr><th>Логин</th><th>Роль</th><th>Последний вход</th><th>Статус</th><th></th></tr></thead>
+      <tbody>
+      {% for a in admins %}
+        <tr>
+          <td>{{ a.username }}</td>
+          <td><span class="tag">{{ a.role }}</span></td>
+          <td class="muted">{{ a.last_login_at.strftime('%d.%m.%Y %H:%M') if a.last_login_at else '—' }}</td>
+          <td>{% if a.is_active %}<span class="tag green">активен</span>{% else %}<span class="tag red">отключён</span>{% endif %}</td>
+          <td>
+            {% if admin.is_admin and a.id != admin.id %}
+            <form method="post" action="/settings/admins/{{ a.id }}/toggle">{{ csrf_input(csrf) }}
+              <button class="btn small" type="submit">{{ 'Отключить' if a.is_active else 'Включить' }}</button></form>
+            {% endif %}
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+
+    {% if admin.is_admin %}
+    <h3>Добавить администратора</h3>
+    <form method="post" action="/settings/admins" class="form">
+      {{ csrf_input(csrf) }}
+      <label>Логин <input name="username" required></label>
+      <label>Пароль (мин. 10 символов) <input name="password" type="password" minlength="10" required></label>
+      <label>Роль
+        <select name="role">
+          <option value="operator">operator — управление сетями и клиентами</option>
+          <option value="readonly">readonly — только просмотр</option>
+          <option value="admin">admin — полный доступ</option>
+        </select>
+      </label>
+      <button class="btn primary" type="submit">Создать</button>
+    </form>
+    {% endif %}
+  </div>
+
+  <div class="card">
+    <h2>Параметры сервера</h2>
+    <p class="kv"><span>Домен</span><code class="mono">{{ settings.domain }}</code></p>
+    <p class="kv"><span>Публичный ключ WireGuard</span><code class="mono">{{ server_pubkey }}</code></p>
+    <p class="kv"><span>Режим WireGuard</span><code class="mono">{{ settings.wg_mode }}</code></p>
+    <p class="kv"><span>Режим SoftEther</span><code class="mono">{{ settings.softether_mode }}</code></p>
+    <p class="kv"><span>Версия клиента</span><code class="mono">{{ settings.client_version }}</code></p>
+    <p class="kv"><span>База данных</span><code class="mono">{{ settings.resolved_db_url.split('///')[-1] }}</code></p>
+
+    <h3>Токен административного API (12 ч)</h3>
+    <p class="hint">Для интеграций и CI: <code>Authorization: Bearer &lt;token&gt;</code></p>
+    <pre class="mono small">{{ api_token }}</pre>
+
+    <h3>Переменные окружения</h3>
+    <pre class="mono small">CSLVPN_DOMAIN={{ settings.domain }}
+CSLVPN_WG_MODE=real|lab
+CSLVPN_SE_MODE=real|lab
+CSLVPN_ADMIN_USER / CSLVPN_ADMIN_PASSWORD
+CSLVPN_DEMO=0 для боевого контура</pre>
+  </div>
+</section>
+{% endblock %}

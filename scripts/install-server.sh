@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+# Установка серверной части CSL-VPN на Ubuntu 26.04 LTS.
+#
+#   sudo ./scripts/install-server.sh --domain v.csl.by --email admin@csl.by
+#
+# Скрипт идемпотентен: повторный запуск обновляет код и перезапускает сервис.
+set -Eeuo pipefail
+
+DOMAIN="${CSLVPN_DOMAIN:-v.csl.by}"
+EMAIL="${CSLVPN_EMAIL:-admin@csl.by}"
+APPDIR="${CSLVPN_APPDIR:-/opt/cslvpn}"
+REPO="${CSLVPN_REPO:-https://github.com/squids911/CSL-VPN.git}"
+WG_PORT_BASE="${CSLVPN_WG_PORT:-51820}"
+WITH_SOFTETHER="${CSLVPN_SOFTETHER:-1}"
+WITH_CERTBOT="${CSLVPN_CERTBOT:-1}"
+
+log() { printf '\033[1;34m[cslvpn]\033[0m %s\n' "$*"; }
+die() { printf '\033[1;31m[ошибка]\033[0m %s\n' "$*" >&2; exit 1; }
+
+[[ $EUID -eq 0 ]] || die "запустите от root (sudo)"
+
+# ---------------------------------------------------------------- пакеты
+log "Установка системных пакетов"
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq \
+  python3 python3-venv python3-pip git curl ca-certificates \
+  wireguard wireguard-tools iptables nftables iproute2 \
+  nginx certbot python3-certbot-nginx \
+  strongswan strongswan-pki libstrongswan-extra-plugins \
+  build-essential libssl-dev libsodium-dev libreadline-dev zlib1g-dev \
+  chrony unattended-upgrades
+
+# ---------------------------------------------------------------- пользователь
+if ! id cslvpn >/dev/null 2>&1; then
+  log "Создание системного пользователя cslvpn"
+  useradd --system --home "$APPDIR" --shell /usr/sbin/nologin cslvpn
+fi
+
+# ---------------------------------------------------------------- код
+log "Развёртывание кода в $APPDIR"
+if [[ -d "$APPDIR/.git" ]]; then
+  git -C "$APPDIR" fetch --quiet origin main
+  git -C "$APPDIR" checkout --quiet main
+  git -C "$APPDIR" pull --quiet --ff-only origin main
+else
+  git clone --quiet --depth 1 "$REPO" "$APPDIR"
+fi
+
+python3 -m venv "$APPDIR/.venv"
+"$APPDIR/.venv/bin/pip" install --quiet --upgrade pip wheel
+"$APPDIR/.venv/bin/pip" install --quiet -r "$APPDIR/server/requirements.txt"
+chown -R cslvpn:cslvpn "$APPDIR"
+mkdir -p /var/lib/cslvpn /etc/cslvpn "$APPDIR/data/downloads"
+chown -R cslvpn:cslvpn /var/lib/cslvpn "$APPDIR/data"
+
+# ---------------------------------------------------------------- секреты
+if [[ ! -f /etc/cslvpn/server.env ]]; then
+  ADMIN_PASSWORD="$(openssl rand -base64 18 | tr -d '/+=' | cut -c1-18)"
+  SECRET="$(openssl rand -hex 32)"
+  cat > /etc/cslvpn/server.env <<EOF
+# CSL-VPN · конфигурация сервера (сгенерировано $(date -u +%FT%TZ))
+CSLVPN_DOMAIN=$DOMAIN
+CSLVPN_PUBLIC_URL=https://$DOMAIN
+CSLVPN_DATA=/var/lib/cslvpn
+CSLVPN_DOWNLOADS=/var/lib/cslvpn/downloads
+CSLVPN_DB=sqlite:////var/lib/cslvpn/cslvpn.db
+CSLVPN_SECRET=$SECRET
+CSLVPN_ADMIN_USER=admin
+CSLVPN_ADMIN_PASSWORD=$ADMIN_PASSWORD
+CSLVPN_WG_MODE=real
+CSLVPN_SE_MODE=$([[ "$WITH_SOFTETHER" == "1" ]] && echo real || echo lab)
+CSLVPN_COOKIE_SECURE=1
+CSLVPN_DEMO=0
+CSLVPN_WG_PORT=$WG_PORT_BASE
+EOF
+  chmod 600 /etc/cslvpn/server.env
+  chown root:root /etc/cslvpn/server.env
+  log "Пароль администратора панели: $ADMIN_PASSWORD  (сохранён в /etc/cslvpn/server.env)"
+  log "Смените его после первого входа: /settings"
+fi
+set -a; source /etc/cslvpn/server.env; set +a
+
+# ---------------------------------------------------------------- systemd
+log "Установка systemd-юнитов"
+install -m 644 "$APPDIR/deploy/server/cslvpn-server.service" /etc/systemd/system/
+install -m 644 "$APPDIR/deploy/server/cslvpn-wg-sync.service" /etc/systemd/system/ 2>/dev/null || true
+install -m 644 "$APPDIR/deploy/server/cslvpn-wg-sync.timer" /etc/systemd/system/ 2>/dev/null || true
+systemctl daemon-reload
+systemctl enable --now cslvpn-server.service
+systemctl enable --now cslvpn-wg-sync.timer 2>/dev/null || true
+
+# ---------------------------------------------------------------- WireGuard
+log "Подготовка ядра и iptables для WireGuard"
+install -d -m 700 /etc/wireguard
+echo "net.ipv4.ip_forward=1" > /etc/sysctl.d/90-cslvpn.conf
+echo "net.ipv6.conf.all.forwarding=0" >> /etc/sysctl.d/90-cslvpn.conf
+sysctl --system >/dev/null
+
+# ---------------------------------------------------------------- SoftEther (опционально)
+if [[ "$WITH_SOFTETHER" == "1" ]]; then
+  if [[ ! -x /usr/local/vpnserver/vpnserver ]]; then
+    log "Сборка SoftEther VPN Server из исходников (это занимает несколько минут)"
+    tmp="$(mktemp -d)"
+    git clone --quiet --depth 1 https://github.com/SoftEtherVPN/SoftEtherVPN.git "$tmp/src"
+    pushd "$tmp/src" >/dev/null
+    ./configure --prefix=/usr/local >/dev/null
+    make -j"$(nproc)" >/dev/null
+    make install >/dev/null
+    popd >/dev/null
+    rm -rf "$tmp"
+    # системный юнит для vpnserver
+    install -m 644 "$APPDIR/deploy/server/softether-vpnserver.service" /etc/systemd/system/ || true
+    systemctl daemon-reload
+    systemctl enable --now softether-vpnserver.service || true
+    log "SoftEther установлен. Хабы создаются автоматически при создании сети в панели."
+  fi
+fi
+
+# ---------------------------------------------------------------- nginx + TLS
+log "Настройка nginx для $DOMAIN"
+sed "s/__DOMAIN__/$DOMAIN/g" "$APPDIR/deploy/server/nginx-cslvpn.conf" \
+  > "/etc/nginx/sites-available/cslvpn.conf"
+ln -sf /etc/nginx/sites-available/cslvpn.conf /etc/nginx/sites-enabled/cslvpn.conf
+rm -f /etc/nginx/sites-enabled/default
+nginx -t && systemctl reload nginx
+
+if [[ "$WITH_CERTBOT" == "1" ]]; then
+  log "Выпуск сертификата Let's Encrypt"
+  certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos -m "$EMAIL" --redirect || \
+    log "certbot не смог выпустить сертификат — настройте DNS A-запись $DOMAIN и повторите: certbot --nginx -d $DOMAIN"
+fi
+
+# ---------------------------------------------------------------- firewall
+log "Настройка ufw"
+if command -v ufw >/dev/null; then
+  ufw allow 22/tcp >/dev/null || true
+  ufw allow 80/tcp >/dev/null || true
+  ufw allow 443/tcp >/dev/null || true
+  ufw allow 443/udp >/dev/null || true
+  ufw allow "${WG_PORT_BASE}:$((WG_PORT_BASE + 200))/udp" >/dev/null || true
+  ufw allow 1701/udp >/dev/null || true
+  ufw --force enable >/dev/null || true
+fi
+
+log "Готово. Панель: https://$DOMAIN  (логин admin, пароль — в /etc/cslvpn/server.env)"
+log "Проверка: curl -s https://$DOMAIN/api/v1/health"

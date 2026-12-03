@@ -1,0 +1,21 @@
+[Unit]
+Description=CSL-VPN control plane (admin UI + API)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=cslvpn
+Group=cslvpn
+WorkingDirectory=/opt/cslvpn
+EnvironmentFile=-/etc/cslvpn/server.env
+ExecStart=/opt/cslvpn/.venv/bin/uvicorn cslvpn.main:app --host 0.0.0.0 --port 8080 --proxy-headers --forwarded-allow-ips=127.0.0.1
+Restart=always
+RestartSec=3
+NoNewPrivileges=false
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+StateDirectory=cslvpn
+ReadWritePaths=/opt/cslvpn/data /etc/wireguard
+
+[Install]
+WantedBy=multi-user.target

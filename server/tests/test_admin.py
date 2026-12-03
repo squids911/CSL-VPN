@@ -1,0 +1,177 @@
+import re
+
+from sqlalchemy import select
+
+from cslvpn.models import AdminUser, Member, Network
+from cslvpn.service import create_member, create_network
+
+
+class TestAuth:
+    def test_login_page_ok(self, client):
+        r = client.get("/login")
+        assert r.status_code == 200 and "CSL-VPN" in r.text
+
+    def test_wrong_password(self, client):
+        client.get("/login")
+        r = client.post("/login", data={"username": "admin", "password": "wrong"})
+        assert r.status_code == 401
+
+    def test_dashboard_redirects_anonymous(self, client):
+        r = client.get("/", follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"] == "/login"
+
+    def test_login_logout(self, admin_client):
+        assert admin_client.get("/").status_code == 200
+        admin_client.post("/logout")
+        assert admin_client.get("/", follow_redirects=False).status_code == 303
+
+
+class TestPages:
+    def test_all_pages_render(self, admin_client):
+        for path in ["/", "/networks", "/members", "/requests", "/tokens", "/audit",
+                     "/settings", "/download"]:
+            assert admin_client.get(path).status_code == 200, path
+
+    def test_detail_pages(self, admin_client, db):
+        net = db.scalar(select(Network))
+        if not net:
+            net = create_network(db, name="Страницы", cidr="10.240.0.0/24", admin="test")
+        member = db.scalar(select(Member))
+        if not member:
+            member, _ = create_member(db, network=net, hostname="page-host", admin="test")
+        assert admin_client.get(f"/networks/{net.id}").status_code == 200
+        assert admin_client.get(f"/networks/{net.id}/server-config").status_code == 200
+        assert admin_client.get(f"/members/{member.id}").status_code == 200
+        assert admin_client.get(f"/networks/{net.id}/server-config/wireguard.txt").status_code == 200
+
+    def test_404_for_unknown(self, admin_client):
+        assert admin_client.get("/networks/99999").status_code == 404
+        assert admin_client.get("/members/99999").status_code == 404
+
+
+class TestNetworkCrud:
+    def test_create_network_form(self, admin_client, csrf, db):
+        r = admin_client.post("/networks", data={
+            "name": "Форма-сеть", "cidr": "10.220.0.0/24", "dns_servers": "1.1.1.1",
+            "allow_internet": "on", "protocols": ["wireguard"], "csrf": csrf,
+        }, follow_redirects=False)
+        assert r.status_code == 303 and "ok=" in r.headers["location"]
+        assert db.scalar(select(Network).where(Network.name == "Форма-сеть"))
+
+    def test_csrf_required(self, admin_client):
+        r = admin_client.post("/networks", data={"name": "X", "cidr": "10.221.0.0/24"})
+        assert r.status_code == 400
+
+    def test_invalid_cidr_reports_error(self, admin_client, csrf):
+        r = admin_client.post("/networks", data={
+            "name": "Плохая", "cidr": "300.1.1.0/24", "csrf": csrf,
+        }, follow_redirects=False)
+        assert r.status_code == 303 and "err=" in r.headers["location"]
+
+    def test_update_network(self, admin_client, csrf, db):
+        net = create_network(db, name="Обновление", cidr="10.222.0.0/24", admin="test")
+        r = admin_client.post(f"/networks/{net.id}/update", data={
+            "name": "Обновление-2", "description": "d", "dns_servers": "8.8.8.8",
+            "allow_internet": "on", "is_active": "on", "csrf": csrf,
+        }, follow_redirects=False)
+        assert r.status_code == 303
+        db.expire_all()
+        assert db.get(Network, net.id).name == "Обновление-2"
+
+    def test_delete_network_with_members_blocked(self, admin_client, csrf, db):
+        net = create_network(db, name="С-устройством", cidr="10.223.0.0/24", admin="test")
+        create_member(db, network=net, hostname="m", admin="test")
+        r = admin_client.post(f"/networks/{net.id}/delete", data={"csrf": csrf},
+                              follow_redirects=False)
+        assert "err=" in r.headers["location"]
+
+
+class TestMemberCrud:
+    def test_create_member_shows_secrets_once(self, admin_client, csrf, db):
+        net = create_network(db, name="Клиенты", cidr="10.224.0.0/24", admin="test")
+        r = admin_client.post("/members", data={
+            "network_id": net.id, "hostname": "pc-1", "device_os": "windows",
+            "protocol": "wireguard", "expires_days": 0, "csrf": csrf,
+        })
+        assert r.status_code == 200
+        assert "Приватный ключ клиента" in r.text
+        assert "10.224.0.2" in r.text
+
+    def test_block_and_unblock(self, admin_client, csrf, db):
+        net = create_network(db, name="Блокировка", cidr="10.225.0.0/24", admin="test")
+        member, _ = create_member(db, network=net, hostname="blk", admin="test")
+        r = admin_client.post(f"/members/{member.id}/status",
+                              data={"action": "block", "csrf": csrf}, follow_redirects=False)
+        assert r.status_code == 303
+        db.expire_all()
+        assert db.get(Member, member.id).status == "blocked"
+        admin_client.post(f"/members/{member.id}/status",
+                          data={"action": "unblock", "csrf": csrf})
+        db.expire_all()
+        assert db.get(Member, member.id).status == "offline"
+
+    def test_reissue_changes_keys(self, admin_client, csrf, db):
+        net = create_network(db, name="Перевыпуск", cidr="10.226.0.0/24", admin="test")
+        member, _ = create_member(db, network=net, hostname="reissue", admin="test")
+        old = member.wg_public_key
+        r = admin_client.post(f"/members/{member.id}/reissue", data={"csrf": csrf})
+        assert r.status_code == 200 and "перевыпущены" in r.text
+        db.expire_all()
+        assert db.get(Member, member.id).wg_public_key != old
+
+    def test_delete_member(self, admin_client, csrf, db):
+        net = create_network(db, name="Удаление", cidr="10.227.0.0/24", admin="test")
+        member, _ = create_member(db, network=net, hostname="del", admin="test")
+        mid = member.id
+        r = admin_client.post(f"/members/{mid}/delete", data={"csrf": csrf}, follow_redirects=False)
+        assert r.status_code == 303
+        db.expire_all()
+        assert db.get(Member, mid) is None
+
+
+class TestTokensAndAudit:
+    def test_token_create_and_revoke(self, admin_client, csrf, db):
+        net = create_network(db, name="Токены", cidr="10.228.0.0/24", admin="test")
+        r = admin_client.post("/tokens", data={
+            "network_id": net.id, "ttl_days": 10, "max_uses": 3, "note": "тест", "csrf": csrf,
+        }, follow_redirects=False)
+        assert r.status_code == 303 and "ok=" in r.headers["location"]
+        page = admin_client.get("/tokens").text
+        assert "тест" in page
+
+    def test_audit_records_admin_actions(self, admin_client, csrf, db):
+        net = create_network(db, name="Аудит", cidr="10.229.0.0/24", admin="test")
+        admin_client.post(f"/members/{0}/delete", data={"csrf": csrf})  # 404 — не пишет
+        page = admin_client.get("/audit").text
+        assert "network.create" in page
+        assert admin_client.get("/audit.csv").status_code == 200
+
+    def test_request_approval_creates_hidden_network(self, admin_client, csrf, db):
+        r = admin_client.post("/api/v1/networks/request", json={
+            "name": "Заявка-форма", "cidr": "10.230.0.0/24", "email": "z@csl.by",
+        })
+        rid = r.json()["request_id"]
+        resp = admin_client.post(f"/requests/{rid}/approve",
+                                 data={"allow_internet": "on", "csrf": csrf},
+                                 follow_redirects=False)
+        assert resp.status_code == 303
+        db.expire_all()
+        created = db.scalar(select(Network).where(Network.name == "Заявка-форма"))
+        assert created is not None and created.is_hidden
+
+
+class TestSettings:
+    def test_add_operator_role(self, admin_client, csrf, db):
+        r = admin_client.post("/settings/admins", data={
+            "username": "operator1", "password": "OperatorPass123", "role": "operator",
+            "csrf": csrf,
+        }, follow_redirects=False)
+        assert r.status_code == 303 and "ok=" in r.headers["location"]
+        user = db.scalar(select(AdminUser).where(AdminUser.username == "operator1"))
+        assert user.role == "operator" and user.can_write and not user.is_admin
+
+    def test_short_password_rejected(self, admin_client, csrf):
+        r = admin_client.post("/settings/admins", data={
+            "username": "weak", "password": "short", "role": "operator", "csrf": csrf,
+        }, follow_redirects=False)
+        assert "err=" in r.headers["location"]
