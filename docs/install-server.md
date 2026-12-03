@@ -153,6 +153,21 @@ cmake, make, gcc, pkg-config, libssl-dev, libsodium-dev, libreadline-dev, zlib1g
 SoftEther: cmake pkg-config … Установите: apt-get install -y …` — без десятиминутного
 ожидания и разбора логов cmake.
 
+Сборка идёт через CMake (их `./configure` — только обёртка), поэтому Makefile лежит
+в подкаталоге `build/`, и все команды выполняются с `-C build`:
+
+```bash
+cmake -S <src> -B <src>/build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_INSTALL_PREFIX=/usr/local
+make -C <src>/build -j$(nproc)
+make -C <src>/build install
+```
+
+Бинарники ставятся в `${CMAKE_INSTALL_LIBEXECDIR}/softether/vpnserver` —
+на Debian/Ubuntu это `/usr/local/libexec/softether/vpnserver/vpnserver`
+(не `/usr/local/vpnserver`). Установщик ищет их, создаёт симлинк
+`/usr/local/vpnserver`, подставляет пути в systemd-юнит и `CSLVPN_VPNCMD` в
+`/etc/cslvpn/server.env`.
+
 ```bash
 sudo ./scripts/install-server.sh              # ставит cmake, собирает SoftEther
 sudo ./scripts/install-server.sh --no-softether   # пропустить сборку

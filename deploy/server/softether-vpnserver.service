@@ -4,7 +4,9 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+# Установщик подставляет реальный каталог (CMake ставит в libexec/softether/vpnserver)
 Type=forking
+WorkingDirectory=/usr/local/vpnserver
 ExecStart=/usr/local/vpnserver/vpnserver start
 ExecStop=/usr/local/vpnserver/vpnserver stop
 Restart=on-failure

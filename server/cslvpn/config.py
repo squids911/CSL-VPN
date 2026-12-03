@@ -65,7 +65,7 @@ class Settings:
     require_master_password: bool = _env_bool("CSLVPN_MASTER_PASSWORD_REQUIRED", True)
     public_network_requests_fallback: bool = _env_bool("CSLVPN_REQUESTS_FALLBACK", False)
     store_client_keys: bool = _env_bool("CSLVPN_STORE_KEYS", True)
-    vpncmd_path: str = os.getenv("CSLVPN_VPNCMD", "/usr/local/vpnserver/vpncmd")
+    vpncmd_path: str = os.getenv("CSLVPN_VPNCMD", "/usr/local/libexec/softether/vpncmd/vpncmd")
     heartbeat_online_seconds: int = _env_int("CSLVPN_HEARTBEAT_ONLINE", 120)
 
     # --- клиентские сборки ---

@@ -171,27 +171,80 @@ if [[ "$WITH_SOFTETHER" == "1" ]]; then
     # -a: автоопределение сжатия (tar.xz по умолчанию, .tar.gz — через CSLVPN_SE_TARBALL)
     tar -xaf "$tmp/se.tar.xz" -C "$tmp/src" --strip-components=1 || die "архив SoftEther повреждён"
 
-    pushd "$tmp/src" >/dev/null
-    if ! ./configure --prefix=/usr/local >"$tmp/configure.log" 2>&1; then
-      tail -30 "$tmp/configure.log"
-      die "configure SoftEther завершился ошибкой (лог выше)"
+    # Проект на CMake: configure создаёт Makefile в подкаталоге build/,
+    # поэтому и собираем, и устанавливаем через "make -C build".
+    log "cmake: конфигурация (Makefile появится в build/)"
+    if ! cmake -S "$tmp/src" -B "$tmp/src/build" \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_INSTALL_PREFIX=/usr/local \
+            >"$tmp/configure.log" 2>&1; then
+      tail -25 "$tmp/configure.log"
+      die "cmake-конфигурация SoftEther завершилась ошибкой (лог выше)"
     fi
-    if ! make -j"$(nproc)" >"$tmp/make.log" 2>&1; then
+    [[ -f "$tmp/src/build/Makefile" ]] || die "cmake не создал build/Makefile — см. $tmp/configure.log"
+
+    log "Сборка (make -j$(nproc))"
+    if ! make -C "$tmp/src/build" -j"$(nproc)" >"$tmp/make.log" 2>&1; then
       tail -40 "$tmp/make.log"
-      die "сборка SoftEther завершилась ошибкой (лог выше). Хост без SoftEther: WireGuard,
-нативный L2TP/IPsec и панель работают, а протоколы SSTP/OpenVPN/SE-UDP — нет."
+      die "сборка SoftEther завершилась ошибкой (лог выше)"
     fi
-    make install >"$tmp/install.log" 2>&1 || { tail -20 "$tmp/install.log"; die "make install SoftEther"; }
-    popd >/dev/null
+
+    log "Установка SoftEther (make install)"
+    if ! make -C "$tmp/src/build" install >"$tmp/install.log" 2>&1; then
+      tail -25 "$tmp/install.log"
+      die "make install SoftEther завершился ошибкой"
+    fi
     rm -rf "$tmp"
 
-    install -m 644 "$APPDIR/deploy/server/softether-vpnserver.service" /etc/systemd/system/ || true
-    systemctl daemon-reload
-    systemctl enable --now softether-vpnserver.service 2>/dev/null || true
-    if [[ -x /usr/local/vpnserver/vpnserver ]] && [[ -x /usr/local/vpnserver/vpncmd ]]; then
-      log "SoftEther установлен: /usr/local/vpnserver/vpnserver (хабы создаются панелью)"
+    # Куда установились бинарники: libexec (GNUInstallDirs) на Debian/Ubuntu
+    SE_DIR=""
+    for cand in /usr/local/libexec/softether/vpnserver /usr/local/lib/softether/vpnserver; do
+      [[ -x "$cand/vpnserver" ]] && SE_DIR="$cand" && break
+    done
+    if [[ -z "$SE_DIR" ]]; then
+      SE_DIR="$(dirname "$(find /usr/local -maxdepth 5 -type f -name vpnserver -perm -u+x 2>/dev/null | head -1)")"
+    fi
+
+    if [[ -x "$SE_DIR/vpnserver" ]]; then
+      # Симлинк для совместимости: и приложение, и документация ждут /usr/local/vpnserver
+      ln -sfn "$SE_DIR" /usr/local/vpnserver
+      VPNCMD="$(command -v vpncmd || true)"
+      [[ -z "$VPNCMD" ]] && VPNCMD="$SE_DIR/vpncmd"
+      mkdir -p /etc/cslvpn
+      # приложение вызывает vpncmd — фиксируем найденный путь в server.env
+      if [[ -f /etc/cslvpn/server.env ]]; then
+        if grep -q "^CSLVPN_VPNCMD=" /etc/cslvpn/server.env; then
+          sed -i "s|^CSLVPN_VPNCMD=.*|CSLVPN_VPNCMD=$VPNCMD|" /etc/cslvpn/server.env
+        else
+          echo "CSLVPN_VPNCMD=$VPNCMD" >> /etc/cslvpn/server.env
+        fi
+      fi
+      cat > /etc/cslvpn/softether.conf <<EOF
+# Сгенерировано установщиком CSL-VPN
+SE_DIR=$SE_DIR
+VPNCMD=$VPNCMD
+EOF
+      log "SoftEther установлен: $SE_DIR (симлинк /usr/local/vpnserver, vpncmd: $VPNCMD)"
+
+      # systemd-юнит: подставляем реальные пути (у проекта свой формат каталогов)
+      sed -e "s|/usr/local/vpnserver|$SE_DIR|g" \
+          "$APPDIR/deploy/server/softether-vpnserver.service" \
+          > /etc/systemd/system/softether-vpnserver.service
+      grep -q "^WorkingDirectory=" /etc/systemd/system/softether-vpnserver.service ||
+        sed -i "/^\[Service\]/a WorkingDirectory=$SE_DIR" /etc/systemd/system/softether-vpnserver.service
+      systemctl daemon-reload
+      systemctl enable softether-vpnserver.service 2>/dev/null || true
+      systemctl restart softether-vpnserver.service 2>/dev/null \
+        || log "SoftEther не стартовал — смотрите: journalctl -u softether-vpnserver -n 50"
+      sleep 2
+      if systemctl is-active --quiet softether-vpnserver.service; then
+        log "Служба SoftEther активна"
+      else
+        log "Служба SoftEther не активна. Проверьте вручную: $SE_DIR/vpnserver start"
+      fi
+      systemctl restart cslvpn-server.service 2>/dev/null || true
     else
-      log "SoftEther собран, но бинарники не найдены в /usr/local/vpnserver — проверьте make install"
+      log "SoftEther собран, но бинарник не найден (искали в /usr/local/lib*/softether) —"
+      log "проверьте вывод make install выше. WireGuard и нативный L2TP/IPsec работают и без него."
     fi
   else
     log "SoftEther уже установлен: пропускаю сборку"
