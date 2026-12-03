@@ -76,6 +76,37 @@ function Write-Step($m) { Write-Host "[cslvpn] $m" -ForegroundColor Cyan }
 function Write-Warn($m) { Write-Host "[cslvpn] $m" -ForegroundColor Yellow }
 function Fail($m) { Write-Host "[cslvpn] ОШИБКА: $m" -ForegroundColor Red; exit 1 }
 
+# --- host key: принимаем смену ключа так же, как новый хост --------------------
+# StrictHostKeyChecking=accept-new принимает НОВЫЙ хост, но НЕ смену ключа
+# («has changed and you have requested strict checking»). Для узла за VPN это
+# лишний барьер, поэтому: убираем старую запись (с бэкапом known_hosts) и
+# сканируем ключ заново. Сообщаем, как проверить, что узел тот самый.
+function Update-NodeHostKey([string]$hostName, [int]$sshPort) {
+    $known = Join-Path $env:USERPROFILE ".ssh\known_hosts"
+    $hasOld = $false
+    if (Test-Path $known) {
+        $hasOld = [bool](Select-String -Path $known -Pattern ([regex]::Escape($hostName)) -Quiet)
+        if ($hasOld) {
+            Copy-Item $known "$known.bak-$(Get-Date -Format yyyyMMdd-HHmmss)" -Force
+        }
+    }
+    foreach ($h in @($hostName, "[${hostName}]:$sshPort")) {
+        & ssh-keygen -R $h 2>&1 | ForEach-Object { Write-Host "  $_" }
+    }
+    Write-Step "старая запись ключа для $hostName обновлена (бэкап known_hosts сохранён)"
+
+    $scan = & ssh-keyscan -T 5 -p $sshPort -t rsa,ecdsa,ed25519 $hostName 2>$null
+    if ($scan) {
+        $tmp = Join-Path $env:TEMP ("scan-" + [guid]::NewGuid().ToString("N"))
+        Set-Content -Path $tmp -Value $scan
+        $fps = & ssh-keygen -lf $tmp 2>$null
+        Remove-Item $tmp -ErrorAction SilentlyContinue
+        Write-Step "узел ${hostName}:$sshPort отдаёт:"
+        foreach ($f in $fps) { Write-Host "    $f" }
+        Write-Host "  Сверьте отпечаток с узлом: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub" -ForegroundColor DarkYellow
+    }
+}
+
 # --- проверки -----------------------------------------------------------------
 if ($Server -notmatch '^[A-Za-z0-9_.:-]+$') { Fail "недопустимый адрес сервера: $Server" }
 if ($User -notmatch '^[a-z_][a-z0-9_-]*$') { Fail "недопустимый пользователь: $User" }
@@ -96,7 +127,7 @@ if ($ArtifactsDir -and -not (Test-Path $ArtifactsDir)) { Fail "нет катал
 # Ключ узла: по умолчанию не блокируем подключение, если ключ уже менялся
 # (узел за VPN, переустановка ОС, dhcp-адрес). Но ключ всё равно печатаем и
 # сравниваем: --StrictHostKey вернёт строгую проверку с понятной ошибкой.
-$hostKeyPolicy = if ($StrictHostKey) { "yes" } else { "accept-new" }
+$hostKeyPolicy = if ($StrictHostKey) { "yes" } else { "no" }   # запись ключа обновляется в блоке 0
 $sshBase = @("-p", "$Port", "-o", "BatchMode=yes",
              "-o", "StrictHostKeyChecking=$hostKeyPolicy",
              "-o", "UpdateHostKeys=no")
@@ -112,33 +143,17 @@ $target = "$User@$Server"
 
 Write-Step "Узел: ${target}:$Port, домен: $Domain"
 
-# --- 0. host key: показать, чем представляется узел ---------------------------
+# --- 0. host key --------------------------------------------------------------
 $known = Join-Path $env:USERPROFILE ".ssh\known_hosts"
-$keyLine = @()
-if (Test-Path $known) {
-    $keyLine = Select-String -Path $known -Pattern ([regex]::Escape($Server)) -SimpleMatch:$false |
-        Where-Object { $_.Line -notmatch '^#' }
-}
-if ($keyLine.Count -gt 0) {
-    Write-Step "Для $Server в known_hosts уже есть ключ(и) — ожидаемый отпечаток:"
-    foreach ($l in $keyLine) {
-        $parts = $l.Line -split '\s+'
-        if ($parts.Length -ge 2) {
-            $tmp = Join-Path $env:TEMP ("hk-" + [guid]::NewGuid().ToString("N"))
-            Set-Content -Path $tmp -Value ($parts[0] + " " + $parts[1]) -NoNewline
-            $fp = & ssh-keygen -l -f $tmp 2>$null
-            Remove-Item $tmp -ErrorAction SilentlyContinue
-            if ($fp) { Write-Host "    $fp" }
-        }
-    }
-    Write-Warn "Если ниже ssh предупредит «REMOTE HOST IDENTIFICATION HAS CHANGED» —"
-    Write-Warn "убедитесь, что узел переустанавливали/меняли. Принять новый ключ:"
-    Write-Warn "  ssh-keygen -R $Server"
-    Write-Warn "и запустите скрипт снова (или добавьте -StrictHostKey, чтобы запретить смену)."
+if (-not $StrictHostKey) {
+    Update-NodeHostKey -hostName $Server -sshPort $Port
+} else {
+    Write-Step "StrictHostKey: смена ключа узла не принимается (сбросить: -FixHostKey)"
 }
 
 # --- 1a. по запросу: показать ключи узла или сбросить старую запись ----------
 if ($ShowHostKeys -or $FixHostKey) {
+    # явный запрос: показать ключи узла и/или сбросить запись (см. Update-NodeHostKey)
     Write-Step "Ключи, которые отдаёт узел ${Server}:$Port (ssh-keyscan):"
     $scan = & ssh-keyscan -T 5 -p $Port -t rsa,ecdsa,ed25519 $Server 2>$null
     if (-not $scan) {
@@ -152,14 +167,8 @@ if ($ShowHostKeys -or $FixHostKey) {
     }
 
     if ($FixHostKey) {
-        if (Test-Path $known) {
-            Copy-Item $known "$known.bak-$(Get-Date -Format yyyyMMdd-HHmmss)" -Force
-            Write-Step "Резервная копия known_hosts сохранена рядом"
-        }
-        foreach ($h in @($Server, "[$Server]:$Port")) {
-            & ssh-keygen -R $h 2>&1 | ForEach-Object { Write-Host "  $_" }
-        }
-        Write-Step "Старые записи для $Server удалены — новый ключ будет принят при подключении"
+        # запись уже обновлена в блоке 0 (Update-NodeHostKey делает бэкап known_hosts)
+        Write-Step "запись ключа для $Server сброшена (бэкап known_hosts рядом)"
     }
     if (-not $FixHostKey -and $ShowHostKeys) { exit 0 }
 }

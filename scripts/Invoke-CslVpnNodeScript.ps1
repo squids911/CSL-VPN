@@ -69,6 +69,37 @@ function Invoke-Native([string[]]$argv) {
 function Write-Step($m) { Write-Host "[node] $m" -ForegroundColor Cyan }
 function Fail($m) { Write-Host "[node] ОШИБКА: $m" -ForegroundColor Red; exit 1 }
 
+# --- host key: принимаем смену ключа так же, как новый хост --------------------
+# StrictHostKeyChecking=accept-new принимает НОВЫЙ хост, но НЕ смену ключа
+# («has changed and you have requested strict checking»). Для узла за VPN это
+# лишний барьер, поэтому: убираем старую запись (с бэкапом known_hosts) и
+# сканируем ключ заново. Сообщаем, как проверить, что узел тот самый.
+function Update-NodeHostKey([string]$hostName, [int]$sshPort) {
+    $known = Join-Path $env:USERPROFILE ".ssh\known_hosts"
+    $hasOld = $false
+    if (Test-Path $known) {
+        $hasOld = [bool](Select-String -Path $known -Pattern ([regex]::Escape($hostName)) -Quiet)
+        if ($hasOld) {
+            Copy-Item $known "$known.bak-$(Get-Date -Format yyyyMMdd-HHmmss)" -Force
+        }
+    }
+    foreach ($h in @($hostName, "[${hostName}]:$sshPort")) {
+        & ssh-keygen -R $h 2>&1 | ForEach-Object { Write-Host "  $_" }
+    }
+    Write-Step "старая запись ключа для $hostName обновлена (бэкап known_hosts сохранён)"
+
+    $scan = & ssh-keyscan -T 5 -p $sshPort -t rsa,ecdsa,ed25519 $hostName 2>$null
+    if ($scan) {
+        $tmp = Join-Path $env:TEMP ("scan-" + [guid]::NewGuid().ToString("N"))
+        Set-Content -Path $tmp -Value $scan
+        $fps = & ssh-keygen -lf $tmp 2>$null
+        Remove-Item $tmp -ErrorAction SilentlyContinue
+        Write-Step "узел ${hostName}:$sshPort отдаёт:"
+        foreach ($f in $fps) { Write-Host "    $f" }
+        Write-Host "  Сверьте отпечаток с узлом: ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub" -ForegroundColor DarkYellow
+    }
+}
+
 # --- имя скрипта: только имя файла, без путей и кавычек ------------------------
 if ($Script -notmatch '^[A-Za-z0-9._-]+\.(sh)$') {
     Fail "ожидается имя .sh-файла без пути, например reset-ssh-host-keys.sh (получено: $Script)"
@@ -100,7 +131,9 @@ if (Test-Path $local) {
     }
 }
 
-$content = Get-Content $tempFile -Raw
+# PS 5.1 читает файл без BOM как ANSI (cp1251) — читаем явно как UTF-8,
+# иначе в проверке ниже видна «кракозябра» вместо комментария.
+$content = [System.IO.File]::ReadAllText($tempFile, [System.Text.Encoding]::UTF8)
 if ($content -notmatch '#!/usr/bin/env bash') { Fail "скачанный файл не похож на bash-скрипт: $tempFile" }
 Write-Step ("размер: {0:N0} байт, первая строка после shebang: {1}" -f `
     (Get-Item $tempFile).Length, (($content -split "`n")[1]))
@@ -115,7 +148,7 @@ if ($LocalOnly) {
 foreach ($cmd in @("ssh", "scp")) {
     if (-not (Get-Command $cmd -ErrorAction SilentlyContinue)) { Fail "не найден $cmd (включите OpenSSH Client)" }
 }
-$policy = if ($StrictHostKey) { "yes" } else { "accept-new" }
+$policy = if ($StrictHostKey) { "yes" } else { "no" }   # запись ключа обновляется перед подключением
 $sshBase = @("-p", "$Port", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=$policy", "-o", "UpdateHostKeys=no")
 $scpBase = @("-P", "$Port", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=$policy", "-o", "UpdateHostKeys=no")
 if ($Key) {
@@ -125,6 +158,10 @@ if ($Key) {
 }
 $target = "$User@$Server"
 $remotePath = "/tmp/cslvpn-$Script"
+
+if (-not $StrictHostKey) {
+    Update-NodeHostKey -hostName $Server -sshPort $Port
+}
 
 Write-Step "проверяю связь с ${target}:$Port"
 $rc = Invoke-Native (@("ssh") + $sshBase + @($target, "echo ok"))
