@@ -158,6 +158,9 @@ jobs:
       # check-run — они доступны и видны в интерфейсе PR/Actions.
       - name: Сборка (PyInstaller + MSI + Setup.exe)
         shell: pwsh
+        env:
+          # WiX пишет прогресс в stderr — не считаем это ошибкой шага.
+          WIX_NOLOGO: "1"
         run: |
           $version = if ("${{ vars.CSLVPN_VERSION }}") { "${{ vars.CSLVPN_VERSION }}" } else { "0.1.0" }
           $log = Join-Path $env:RUNNER_TEMP "win-build.log"
@@ -169,6 +172,12 @@ jobs:
           } catch {
             Write-Host "::error::Исключение: $($_.Exception.Message)"
             $code = 1
+          }
+          if (Test-Path "packaging/windows/redist") {
+            Write-Host "redist:"
+            Get-ChildItem "packaging/windows/redist" | Format-Table Name, Length | Out-String | Write-Host
+          } else {
+            Write-Host "::warning::redist пуст — MSI соберётся без WireGuard/SoftEther"
           }
           if ($code -ne 0) {
             $bad = Select-String -Path $log -Pattern "error|Error|ERROR|не удалось|Traceback|Exception|cannot|Cannot|failed" -SimpleMatch:$false |

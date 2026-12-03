@@ -115,9 +115,13 @@ if ($wix) {
     $msi = Join-Path $dist "CSL-VPN-Client-$Version-x64.msi"
     $wgFlag = if ($hasWg) { "1" } else { "0" }
     $seFlag = if ($hasSe) { "1" } else { "0" }
+    # -bindpath обязателен: относительные Source="CSL-VPN.exe", "assets\...",
+    # "redist\..." WiX ищет от текущего каталога, а не от .wxs — без этого
+    # сборка падает с WIX0103 «Cannot find the File file».
     $wixRc = Invoke-Native @("wix", "build", $wxs,
         "-d", "Version=$Version", "-d", "ServerUrl=$ServerUrl",
-        "-d", "HasWireGuard=$wgFlag", "-d", "HasSoftEther=$seFlag", "-o", $msi)
+        "-d", "HasWireGuard=$wgFlag", "-d", "HasSoftEther=$seFlag",
+        "-bindpath", $pkg, "-o", $msi)
     if ($wixRc -ne 0) { throw "wix build завершился с ошибкой ($wixRc)" }
     if (-not (Test-Path $msi)) { throw "wix build не создал $msi" }
 } else {
