@@ -52,11 +52,17 @@ jobs:
           python-version: "3.11"
           architecture: x64
       - name: Установить Inno Setup
-        run: choco install innosetup --no-progress -y
-      - name: Установить WiX v4
+        shell: pwsh
         run: |
-          dotnet tool install --global wix
-          echo "$env:USERPROFILE\.dotnet\tools" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          choco install innosetup --no-progress -y
+          if ($LASTEXITCODE -ne 0) { Write-Host "::warning::choco innosetup не установился ($LASTEXITCODE) — Setup.exe не будет" }
+      # WiX v7 требует OSMF-EULA (WIX7015) — фиксируем v5, как в CI.
+      - name: Установить WiX v5
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          if ($LASTEXITCODE -ne 0) { throw "dotnet tool install wix не удался ($LASTEXITCODE)" }
+          "$env:USERPROFILE\.dotnet\tools" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Сборка
         shell: pwsh
         run: ./scripts/build-client-windows.ps1 -Version "${{ needs.version.outputs.version }}" -ServerUrl "https://v.csl.by"
