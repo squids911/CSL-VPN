@@ -21,6 +21,7 @@ REPO="${CSLVPN_REPO:-git@github.com:squids911/CSL-VPN.git}"
 BRANCH="${CSLVPN_BRANCH:-arena/4ce070d3-csl-vpn}"
 APPDIR="${CSLVPN_APPDIR:-/opt/cslvpn}"
 SSH_KEY="${CSLVPN_GIT_SSH_KEY:-}"
+REPO_SET="${CSLVPN_REPO:+1}"; REPO_SET="${REPO_SET:-0}"
 DOMAIN="${CSLVPN_DOMAIN:-v.csl.by}"
 EMAIL="${CSLVPN_EMAIL:-admin@csl.by}"
 UPDATE_ONLY=0
@@ -28,13 +29,25 @@ INSTALL_ARGS=()
 
 log()  { printf '\033[1;34m[cslvpn]\033[0m %s\n' "$*"; }
 die()  { printf '\033[1;31m[ошибка]\033[0m %s\n' "$*" >&2; exit 1; }
+# Подсказка при неудачном git fetch: чаще всего это https-remote без токена
+fetch_help() {
+  local origin key_hint
+  origin="$(git -C "$APPDIR" remote get-url origin 2>/dev/null || echo "не задан")"
+  if [[ -n "$SSH_KEY" ]]; then key_hint="ssh -i $SSH_KEY -T git@github.com"
+  else key_hint="bash $0 --update --ssh-key /root/.ssh/cslvpn_deploy"; fi
+  printf 'git fetch не удался (origin: %s).\n' "$origin"
+  printf '  Проверка ключа: %s\n' "$key_hint"
+  printf '  Если origin начинается с https:// — GitHub не принимает пароль, переключите на SSH:\n'
+  printf '    git -C %s remote set-url origin git@github.com:squids911/CSL-VPN.git\n' "$APPDIR"
+  printf '  Либо задайте другой адрес: --repo <url> (например с токеном)\n'
+}
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --update)    UPDATE_ONLY=1; shift ;;
     --refetch)   INSTALL_ARGS+=("--refetch"); shift ;;
     --ssh-key)   SSH_KEY="$2"; shift 2 ;;
-    --repo)      REPO="$2"; shift 2 ;;
+    --repo)      REPO="$2"; REPO_SET=1; shift 2 ;;
     --branch)    BRANCH="$2"; shift 2 ;;
     --app-dir)   APPDIR="$2"; shift 2 ;;
     --domain)    DOMAIN="$2"; INSTALL_ARGS+=("--domain" "$2"); shift 2 ;;
@@ -57,10 +70,15 @@ fi
 # ---------------------------------------------------------------- код
 mkdir -p "$APPDIR"
 if [[ -d "$APPDIR/.git" ]]; then
+  CUR_ORIGIN="$(git -C "$APPDIR" remote get-url origin 2>/dev/null || true)"
+  if [[ -n "$CUR_ORIGIN" && "$REPO_SET" != "1" ]]; then
+    REPO="$CUR_ORIGIN"
+    log "origin уже настроен ($REPO) — использую его"
+  else
+    git -C "$APPDIR" remote set-url origin "$REPO" 2>/dev/null || git -C "$APPDIR" remote add origin "$REPO"
+  fi
   log "Обновляю код: $APPDIR (ветка $BRANCH)"
-  git -C "$APPDIR" remote set-url origin "$REPO" 2>/dev/null || git -C "$APPDIR" remote add origin "$REPO"
-  git -C "$APPDIR" fetch --quiet --depth 1 origin "$BRANCH" \
-    || die "git fetch не удался. Проверьте ключ: ssh -i $SSH_KEY -T git@github.com"
+  git -C "$APPDIR" fetch --quiet --depth 1 origin "$BRANCH" || die "$(fetch_help)"
   git -C "$APPDIR" checkout -f -q -B "$BRANCH" FETCH_HEAD
 elif [[ -f "$APPDIR/scripts/install-server.sh" ]]; then
   # Старая копия без .git (распакованный архив) — подключаем к git, файлы не удаляем.
@@ -68,8 +86,7 @@ elif [[ -f "$APPDIR/scripts/install-server.sh" ]]; then
   git -C "$APPDIR" init --quiet
   git -C "$APPDIR" remote remove origin >/dev/null 2>&1 || true
   git -C "$APPDIR" remote add origin "$REPO"
-  git -C "$APPDIR" fetch --quiet --depth 1 origin "$BRANCH" \
-    || die "git fetch не удался. Проверьте ключ: ssh -i $SSH_KEY -T git@github.com"
+  git -C "$APPDIR" fetch --quiet --depth 1 origin "$BRANCH" || die "$(fetch_help)"
   git -C "$APPDIR" checkout -f -q -B "$BRANCH" FETCH_HEAD
 else
   log "Клонирую $REPO → $APPDIR (ветка $BRANCH)"

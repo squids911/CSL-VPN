@@ -40,7 +40,7 @@ while [[ $# -gt 0 ]]; do
     --branch) BRANCH="$2"; shift 2 ;;
     --no-certbot) WITH_CERTBOT=0; shift ;;
     --no-softether) WITH_SOFTETHER=0; shift ;;
-    --repo) REPO="$2"; shift 2 ;;
+    --repo) REPO="$2"; REPO_EXPLICIT=1; shift 2 ;;
     --ssh-key) GIT_SSH_KEY="$2"; shift 2 ;;
     --refetch) REFETCH=1; shift ;;
     --code-ready) CODE_READY=1; shift ;;   # внутренний: код уже обновлён
@@ -55,7 +55,13 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 APPDIR="${CSLVPN_APPDIR:-/opt/cslvpn}"
-REPO="${CSLVPN_REPO:-https://github.com/squids911/CSL-VPN.git}"
+# Адрес репозитория НЕ перетираем: если в /opt/cslvpn уже настроен origin
+# (например git@github.com:… с deploy key), работаем с ним. Явный --repo
+# имеет приоритет, https — только значение по умолчанию для чистого каталога.
+REPO="${CSLVPN_REPO:-}"
+REPO_EXPLICIT=0
+[[ -n "$REPO" ]] && REPO_EXPLICIT=1
+[[ -n "$REPO" ]] || REPO="https://github.com/squids911/CSL-VPN.git"
 WG_PORT_BASE="${CSLVPN_WG_PORT:-51820}"
 # Ветка репозитория: по умолчанию рабочая ветка проекта (в main код ещё не слит)
 BRANCH="${CSLVPN_BRANCH:-arena/4ce070d3-csl-vpn}"
@@ -120,9 +126,22 @@ elif [[ -f "$APPDIR/.cslvpn-source" && "$REFETCH" != "1" && ! -d "$APPDIR/.git" 
 elif [[ "$WITH_GIT" == "0" ]]; then
   log "Код обновлять не нужно (--no-git)"
 elif [[ -d "$APPDIR/.git" ]]; then
-  log "Обновление кода из git (ветка $BRANCH)"
-  git -C "$APPDIR" remote set-url origin "$REPO" 2>/dev/null || git -C "$APPDIR" remote add origin "$REPO"
-  git -C "$APPDIR" fetch --quiet origin "$BRANCH"
+  CUR_ORIGIN="$(git -C "$APPDIR" remote get-url origin 2>/dev/null || true)"
+  if [[ "$REPO_EXPLICIT" == "1" || -z "$CUR_ORIGIN" ]]; then
+    git -C "$APPDIR" remote set-url origin "$REPO" 2>/dev/null \
+      || git -C "$APPDIR" remote add origin "$REPO"
+    CUR_ORIGIN="$REPO"
+  else
+    log "origin уже настроен ($CUR_ORIGIN) — не меняю, использую его"
+  fi
+  log "Обновление кода из git: $CUR_ORIGIN (ветка $BRANCH)"
+  if ! git -C "$APPDIR" fetch --quiet origin "$BRANCH"; then
+    die "не удалось получить ветку $BRANCH из $CUR_ORIGIN.
+       Если адрес https:// — GitHub не принимает пароль, нужен токен или SSH-ключ:
+         git -C $APPDIR remote set-url origin git@github.com:squids911/CSL-VPN.git
+         bash $APPDIR/scripts/install-server.sh --ssh-key /root/.ssh/cslvpn_deploy …
+       Полный сброс к рабочему варианту: bash $APPDIR/scripts/bootstrap-ssh.sh --update --ssh-key /root/.ssh/cslvpn_deploy"
+  fi
   git -C "$APPDIR" checkout -f -q -B "$BRANCH" FETCH_HEAD  # -f: перезаписать старые копии
   rm -f "$APPDIR/.cslvpn-source"                           # маркер больше не актуален
   log "Код: $(git -C "$APPDIR" rev-parse --abbrev-ref HEAD) @ $(git -C "$APPDIR" rev-parse --short HEAD)"
@@ -132,8 +151,11 @@ elif [[ -d "$APPDIR" && -n "$(ls -A "$APPDIR" 2>/dev/null)" ]]; then
   # обновятся, посторонние останутся, ничего не удаляем.
   log "Каталог $APPDIR не пуст — подключаю его к git (файлы не удаляю)"
   git -C "$APPDIR" init --quiet
-  git -C "$APPDIR" remote remove origin >/dev/null 2>&1 || true
-  git -C "$APPDIR" remote add origin "$REPO"
+  CUR_ORIGIN="$(git -C "$APPDIR" remote get-url origin 2>/dev/null || true)"
+  if [[ "$REPO_EXPLICIT" == "1" || -z "$CUR_ORIGIN" ]]; then
+    git -C "$APPDIR" remote remove origin >/dev/null 2>&1 || true
+    git -C "$APPDIR" remote add origin "$REPO"
+  fi
   if ! git -C "$APPDIR" fetch --quiet --depth 1 origin "$BRANCH"; then
     die "не удалось получить ветку $BRANCH из $REPO.
        Приватный репозиторий требует ключ: --ssh-key /root/.ssh/cslvpn_deploy

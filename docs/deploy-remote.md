@@ -492,7 +492,49 @@ sudo bash scripts/install-server.sh --domain v.csl.by --no-certbot --refetch
 Если во время обновления изменился сам `install-server.sh`, скрипт продолжит работу
 с копии в `/tmp` (bash читает файл по мере выполнения — подменять себя на ходу нельзя).
 
-### 5.4. Установка (после любого из 5.1–5.3d)
+### 5.3e. `Username for 'https://github.com'` → «Password authentication is not supported»
+
+Установщик (или `bootstrap-ssh.sh`) сам поставил `origin` на `https://…`, и git стал
+спрашивать логин/пароль. GitHub **не принимает пароль** — нужен токен или SSH-ключ.
+
+Почему так вышло: раньше установщик всегда перезаписывал `origin` значением по
+умолчанию (`https://…`), затирая ваш рабочий SSH-адрес. Исправлено: `origin`
+меняется только если задан `--repo` (или remote вообще отсутствует), иначе
+используется существующий. В логе видно строку
+`origin уже настроен (git@github.com:…) — не меняю, использую его`.
+
+**Починить сейчас (одна строка) — вернуть SSH-адрес:**
+
+```bash
+cd /opt/cslvpn
+git remote set-url origin git@github.com:squids911/CSL-VPN.git
+GIT_SSH_COMMAND='ssh -i /root/.ssh/cslvpn_deploy -o IdentitiesOnly=yes' \
+  git fetch --depth 1 origin arena/4ce070d3-csl-vpn
+git checkout -f -B arena/4ce070d3-csl-vpn FETCH_HEAD
+```
+
+Чтобы ключ подхватывался и дальше, пропишите его для этого репозитория:
+
+```bash
+git config core.sshCommand 'ssh -i /root/.ssh/cslvpn_deploy -o IdentitiesOnly=yes'
+git fetch                     # уже без GIT_SSH_COMMAND
+```
+
+**Если предпочитаете HTTPS** — нужен токен, а не пароль:
+
+```bash
+git remote set-url origin https://x-access-token:<ТОКЕН>@github.com/squids911/CSL-VPN.git
+git config credential.helper store     # необязательно: сохранит токен в ~/.git-credentials
+```
+
+Проверка, что доступ есть (без приватных данных в выводе):
+
+```bash
+ssh -i /root/.ssh/cslvpn_deploy -T git@github.com     # → "Hi squids911/CSL-VPN! …"
+git ls-remote --heads origin arena/4ce070d3-csl-vpn   # → строка с хешем
+```
+
+### 5.4. Установка (после любого из 5.1–5.3e)
 
 ```bash
 cd /opt/cslvpn
