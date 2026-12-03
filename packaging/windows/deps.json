@@ -5,17 +5,27 @@
       "kind": "msi",
       "url": "https://download.wireguard.com/windows-client/wireguard-amd64-0.5.3.msi",
       "file": "wireguard-amd64.msi",
-      "required_for": ["wireguard"],
+      "required_for": [
+        "wireguard"
+      ],
       "note": "Официальный клиент WireGuard (wireguard.com/install). Нужен только для протокола WireGuard."
     },
     "SoftEther VPN Client": {
-      "kind": "zip",
-      "url": "https://www.softether-download.com/files/softether/v4.42-9798-rtm-2023.06.30-tree/Windows/SoftEther_VPN_Client/softether-vpnclient-v4.42-9798-rtm-2023.06.30-windows-x64_x86.zip",
-      "file": "softether-client.zip",
-      "required_for": ["softether-sstp", "softether-l2tp", "softether-openvpn", "softether-udp"],
-      "note": "Клиент SoftEther нужен для SSTP/OpenVPN/SE-UDP/L2TP-хаба. Нативный L2TP/IPsec и WireGuard работают без него."
+      "kind": "exe",
+      "url": "https://github.com/SoftEtherVPN/SoftEtherVPN_Stable/releases/download/v4.44-9807-rtm/softether-vpnclient-v4.44-9807-rtm-2025.04.16-windows-x86_x64-intel.exe",
+      "file": "softether-vpnclient.exe",
+      "required_for": [
+        "softether-sstp",
+        "softether-l2tp",
+        "softether-openvpn",
+        "softether-udp"
+      ],
+      "note": "Официальный установщик SoftEther VPN Client 4.44 (GitHub Releases). Тихих ключей у него НЕТ — в установщике запускается интерактивно, в GUI клиента есть кнопка «Установить». Нативный L2TP/IPsec и WireGuard работают без него.",
+      "silent_args": null
     }
   },
-  "no_dependency_needed": ["l2tp-ipsec"],
+  "no_dependency_needed": [
+    "l2tp-ipsec"
+  ],
   "note": "Нативный L2TP/IPsec настраивается штатным стеком Windows (RAS) — стороннее ПО не требуется."
 }

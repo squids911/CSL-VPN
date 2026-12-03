@@ -50,11 +50,17 @@ cslvpn enroll --network ofis-minsk --password CSL-OFFICE-2026 --device-os androi
 |---|---|---|
 | **L2TP/IPsec (нативный)** | ничего — штатный VPN Windows (RAS) | клиент сам создаёт подключение + маршруты |
 | **WireGuard** | WireGuard for Windows (MSI, ~10 МБ) | кнопка **«Установить»** в клиенте или [wireguard.com/install](https://www.wireguard.com/install/) |
-| **SSTP / OpenVPN / SE-UDP / L2TP (SoftEther)** | SoftEther VPN Client | `packaging\windows\deps.json` → `redist\softether-client.zip` |
+| **SSTP / OpenVPN / SE-UDP / L2TP (SoftEther)** | SoftEther VPN Client 4.44 | кнопка **«Установить»** в клиенте (официальный установщик с GitHub Releases) или `packaging\windows\deps.json` → `redist\softether-vpnclient.exe` |
 
 Клиент сам проверяет окружение при запуске и показывает, чего не хватает:
-«⚠ WireGuard for Windows не найден» с кнопкой установки и
-«⚠ Нужны права администратора» с кнопкой перезапуска через UAC (`Start-Process -Verb RunAs`).
+«⚠ WireGuard for Windows не найден» с кнопкой установки,
+«⚠ SoftEther VPN Client не найден» с кнопкой установки (установщик SoftEther
+**интерактивный** — тихих ключей у него нет, поэтому открывается его мастер; так же
+он ведёт себя при установке из MSI/Setup.exe) и «⚠ Нужны права администратора»
+с кнопкой перезапуска через UAC (`Start-Process -Verb RunAs`).
+
+Если SoftEther нет, всё равно работают **WireGuard** и **нативный L2TP/IPsec**
+(штатный стек Windows, без стороннего ПО).
 
 Ссылки и версии зависимостей лежат в одном месте — `packaging/windows/deps.json`
 (их использует и сборка: `build-client-windows.ps1` качает оттуда в `redist/`).

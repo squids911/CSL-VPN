@@ -27,7 +27,7 @@ NS = {"wix": "http://wixtoolset.org/schemas/v4/wxs"}
 GENERATED = {
     "CSL-VPN.exe": "создаётся PyInstaller (scripts/build-client-windows.ps1)",
     r"redist\wireguard-amd64.msi": "скачивается из packaging/windows/deps.json",
-    r"redist\softether-client.zip": "скачивается из packaging/windows/deps.json",
+    r"redist\softether-vpnclient.exe": "скачивается из packaging/windows/deps.json",
 }
 
 

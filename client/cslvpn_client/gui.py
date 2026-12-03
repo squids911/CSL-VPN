@@ -24,8 +24,8 @@ from tkinter import messagebox, ttk
 
 from .core import ClientCore, Status, _softether_params
 from .settings import APP_NAME, PROTOCOLS, ClientState, data_dir, is_windows
-from .tunnel import (WIREGUARD_WINDOWS_URL, dry_run, is_admin, platform_banner,
-                     wireguard_exe)
+from .tunnel import (SOFTETHER_WINDOWS_URL, WIREGUARD_WINDOWS_URL, dry_run, is_admin,
+                     platform_banner, softether_vpncmd, wireguard_exe)
 
 BG = "#0f151c"
 BG2 = "#151d26"
@@ -190,6 +190,14 @@ class CslVpnApp(tk.Tk):
             ttk.Button(row, text="Открыть сайт",
                        command=lambda: self._open_url(WIREGUARD_WINDOWS_URL)).pack(
                 side="left", padx=(6, 0))
+        if is_windows() and not softether_vpncmd():
+            row = ttk.Frame(self.env_notice)
+            row.pack(fill="x", pady=(4, 0))
+            ttk.Label(row, text="⚠  SoftEther VPN Client не найден (нужен для SSTP/SE-UDP/OpenVPN;"
+                                " L2TP/WireGuard работают без него).",
+                      foreground="#e8b339").pack(side="left")
+            ttk.Button(row, text="Установить", command=self._download_softether).pack(
+                side="left", padx=(8, 0))
 
     def _open_url(self, url: str) -> None:
         import webbrowser
@@ -241,6 +249,44 @@ class CslVpnApp(tk.Tk):
 
         threading.Thread(target=worker, daemon=True).start()
         self._set_setup_status("Скачиваю WireGuard (около 10 МБ) и устанавливаю…")
+
+    def _download_softether(self) -> None:
+        """Скачать и запустить официальный установщик SoftEther VPN Client.
+
+        Тихих ключей у него нет (см. issue SoftEtherVPN/SoftEtherVPN#195), поэтому
+        запускаем интерактивно и ждём завершения, после чего обновляем состояние.
+        """
+        if not is_windows():
+            messagebox.showinfo(APP_NAME, "Установите пакет softether-vpnclient из репозитория.")
+            return
+        if not is_admin():
+            messagebox.showwarning(
+                APP_NAME,
+                "Для установки нужны права администратора — перезапустите клиент от имени администратора.",
+            )
+            return
+        target = Path(os.getenv("TEMP", ".")) / "softether-vpnclient.exe"
+
+        def worker():
+            try:
+                import urllib.request
+
+                self._queue.put(("note", "Скачиваю SoftEther VPN Client (~56 МБ)…"))
+                urllib.request.urlretrieve(SOFTETHER_WINDOWS_URL, target)
+                self._queue.put(("note", "Запускаю установщик SoftEther — пройдите мастер…"))
+                subprocess.run([str(target)], check=False, timeout=1800)
+                if softether_vpncmd():
+                    self._queue.put(("info", "SoftEther VPN Client установлен. Нажмите «Подключиться»."))
+                else:
+                    self._queue.put(("error", "Установщик завершён, но vpncmd.exe не найден — "
+                                              "проверьте установку SoftEther VPN Client."))
+            except Exception as exc:  # noqa: BLE001
+                self._queue.put(("error", f"Не удалось установить SoftEther: {exc}"))
+            finally:
+                self._queue.put(("refresh_env", None))
+
+        threading.Thread(target=worker, daemon=True).start()
+        self._set_setup_status("Скачиваю SoftEther VPN Client…")
 
     def _reload_networks(self) -> None:
         self.core.set_server(self.server_var.get())
@@ -648,6 +694,9 @@ class CslVpnApp(tk.Tk):
                 elif kind == "enable_enroll":
                     if hasattr(self, "enroll_btn"):
                         self.enroll_btn.configure(state="normal", text="Зарегистрировать и подключиться")
+                elif kind == "note":
+                    # текст прогресса из рабочего потока (очередь → UI-поток)
+                    self._set_setup_status(str(payload))
                 elif kind == "info":
                     messagebox.showinfo(APP_NAME, payload)
                     self._set_setup_status(str(payload))

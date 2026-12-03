@@ -35,6 +35,18 @@ _WG_CANDIDATES = (
     r"C:\Program Files (x86)\WireGuard\wireguard.exe",
 )
 
+# SoftEther VPN Client: официальный установщик (интерактивный — тихой установки
+# у него нет), флаг /S он игнорирует, поэтому в установщике клиента его запускаем
+# обычным образом. vpncmd используется клиентом для аккаунтов SSTP/SE-UDP.
+SOFTETHER_WINDOWS_URL = (
+    "https://github.com/SoftEtherVPN/SoftEtherVPN_Stable/releases/download/"
+    "v4.44-9807-rtm/softether-vpnclient-v4.44-9807-rtm-2025.04.16-windows-x86_x64-intel.exe"
+)
+_SOFTETHER_VPNCMD_CANDIDATES = (
+    r"C:\Program Files\SoftEther VPN Client\vpncmd.exe",
+    r"C:\Program Files (x86)\SoftEther VPN Client\vpncmd.exe",
+)
+
 
 def dry_run() -> bool:
     return os.getenv("CSLVPN_DRY_RUN", "").strip().lower() in {"1", "true", "yes"}
@@ -82,6 +94,17 @@ def wireguard_exe() -> str | None:
     if found:
         return found
     for candidate in _WG_CANDIDATES:
+        if Path(candidate).exists():
+            return candidate
+    return None
+
+
+def softether_vpncmd() -> str | None:
+    """Путь к vpncmd.exe клиента SoftEther (Windows) — признак, что он установлен."""
+    found = shutil.which("vpncmd") or shutil.which("vpncmd.exe")
+    if found:
+        return found
+    for candidate in _SOFTETHER_VPNCMD_CANDIDATES:
         if Path(candidate).exists():
             return candidate
     return None
@@ -202,8 +225,7 @@ class SoftEtherTunnel:
     def _vpncmd(self) -> str:
         candidates = [
             os.getenv("CSLVPN_VPNCMD", ""),
-            r"C:\Program Files\SoftEther VPN Client\vpncmd.exe",
-            r"C:\Program Files (x86)\SoftEther VPN Client\vpncmd.exe",
+            *_SOFTETHER_VPNCMD_CANDIDATES,
             "/usr/local/vpnclient/vpncmd",
             "/usr/lib/softether/vpnclient/vpncmd",
         ]

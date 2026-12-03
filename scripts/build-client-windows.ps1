@@ -106,7 +106,7 @@ Copy-Item $exe (Join-Path $pkg "CSL-VPN.exe") -Force
 # Состав MSI зависит от того, что реально скачалось в redist\: WiX не умеет
 # пропускать отсутствующий Source, поэтому передаём флаги -d Has*=0/1.
 $hasWg = Test-Path (Join-Path $pkg "redist\wireguard-amd64.msi")
-$hasSe = Test-Path (Join-Path $pkg "redist\softether-client.zip")
+$hasSe = Test-Path (Join-Path $pkg "redist\softether-vpnclient.exe")
 Write-Host ("[cslvpn] Компоненты MSI: WireGuard={0}, SoftEther={1}" -f $hasWg, $hasSe)
 $wix = Get-Command wix -ErrorAction SilentlyContinue
 if ($wix) {
@@ -156,5 +156,5 @@ if ($iscc) {
 Write-Host "[cslvpn] Готово: $dist" -ForegroundColor Green
 Write-Host "  Протоколы без зависимостей: L2TP/IPsec (нативный) — штатный стек Windows"
 Write-Host "  WireGuard: нужен wireguard-amd64.msi (кнопка «Установить» в клиенте или redist)"
-Write-Host "  SSTP/OpenVPN/SE-UDP: нужен SoftEther VPN Client (redist\softether-client.zip)"
+Write-Host "  SSTP/OpenVPN/SE-UDP: нужен SoftEther VPN Client (redist\softether-vpnclient.exe)"
 Get-ChildItem $dist | Format-Table Name, Length

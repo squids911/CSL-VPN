@@ -42,7 +42,8 @@ Name: "softether"; Description: "Установить SoftEther VPN Client (SSTP
 Source: "CSL-VPN.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; WireGuard: если MSI нет в redist — задача недоступна (см. deps.json), сборка не падает
 Source: "redist\wireguard-amd64.msi"; DestDir: "{tmp}"; Flags: deleteafterinstall skipifsourcedoesntexist; Tasks: wireguard
-Source: "redist\softether-client.zip"; DestDir: "{app}\softether"; Flags: onlyifdoesntexist skipifsourcedoesntexist; Tasks: softether
+; Установщик SoftEther интерактивный (тихих ключей нет) — кладём рядом и запускаем.
+Source: "redist\softether-vpnclient.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall skipifsourcedoesntexist; Tasks: softether
 
 [Icons]
 Name: "{group}\CSL-VPN"; Filename: "{app}\{#MyAppExeName}"
@@ -55,6 +56,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "msiexec.exe"; Parameters: "/i ""{tmp}\wireguard-amd64.msi"" /qn /norestart"; StatusMsg: "Установка WireGuard…"; Tasks: wireguard; Flags: waituntilterminated
+Filename: "{tmp}\softether-vpnclient.exe"; StatusMsg: "Установка SoftEther VPN Client…"; Description: "Мастер установки SoftEther (нужен для SSTP/SE-UDP/OpenVPN)"; Tasks: softether; Flags: waituntilterminated skipifsilent
 Filename: "{app}\{#MyAppExeName}"; Description: "Открыть мастер настройки"; Flags: nowait postinstall skipifsilent; Parameters: "--setup"
 
 [UninstallRun]

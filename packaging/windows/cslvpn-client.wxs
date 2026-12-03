@@ -53,10 +53,10 @@
         </Component>
         <?endif?>
 
-        <!-- SoftEther VPN Client (тихая установка) -->
+        <!-- SoftEther VPN Client: официальный установщик .exe (интерактивный) -->
         <?if $(var.HasSoftEther) = 1 ?>
-        <Component Id="SoftEtherZip" Guid="*">
-          <File Id="SoftEtherZipFile" Source="redist\softether-client.zip" />
+        <Component Id="SoftEtherSetup" Guid="*">
+          <File Id="SoftEtherSetupFile" Source="redist\softether-vpnclient.exe" />
         </Component>
         <?endif?>
 
@@ -89,7 +89,7 @@
       <ComponentRef Id="ServerUrlReg" />
       <ComponentRef Id="ServiceHost" />
       <?if $(var.HasSoftEther) = 1 ?>
-      <ComponentRef Id="SoftEtherZip" />
+      <ComponentRef Id="SoftEtherSetup" />
       <?endif?>
       <?if $(var.HasWireGuard) = 1 ?>
       <Feature Id="WireGuard" Title="WireGuard for Windows" Level="1">
@@ -104,9 +104,11 @@
                   Impersonate="no" Return="check" />
     <?endif?>
     <?if $(var.HasSoftEther) = 1 ?>
-    <CustomAction Id="UnpackSoftEther" Directory="INSTALLFOLDER"
-                  ExeCommand="powershell -NoProfile -Command &quot;Expand-Archive -Force 'softether-client.zip' 'C:\Program Files\CSL-VPN\softether'&quot;"
-                  Execute="deferred" Impersonate="no" Return="ignore" />
+    <!-- Установщик SoftEther интерактивный (тихих ключей у него нет), поэтому
+         Return="asyncNoWait": MSI не ждёт мастера и не считает его код возврата. -->
+    <CustomAction Id="RunSoftEtherSetup" FileRef="SoftEtherSetupFile"
+                  ExeCommand="" Execute="deferred" Impersonate="yes"
+                  Return="asyncNoWait" />
     <?endif?>
 
     <InstallExecuteSequence>
@@ -115,9 +117,9 @@
       <?endif?>
       <?if $(var.HasSoftEther) = 1 ?>
       <!-- After="InstallFiles", а не "InstallWireGuard": этот action может быть
-           выключен (нет redist\softether-client.zip), и тогда After на него ломает
-           расписание MSI. -->
-      <Custom Action="UnpackSoftEther" After="InstallFiles" Condition="NOT Installed" />
+           выключен (нет redist\softether-vpnclient.exe), и тогда After на него
+           ломает расписание MSI. -->
+      <Custom Action="RunSoftEtherSetup" After="InstallFiles" Condition="NOT Installed" />
       <?endif?>
     </InstallExecuteSequence>
 
