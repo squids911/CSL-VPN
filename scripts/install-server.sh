@@ -11,15 +11,16 @@ set -Eeuo pipefail
 DOMAIN="${CSLVPN_DOMAIN:-v.csl.by}"
 EMAIL="${CSLVPN_EMAIL:-admin@csl.by}"
 
-# Разбор аргументов: --domain, --email, --no-certbot, --no-softether
+# Разбор аргументов: --domain, --email, --branch, --no-certbot, --no-softether
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --domain) DOMAIN="$2"; shift 2 ;;
     --email) EMAIL="$2"; shift 2 ;;
+    --branch) BRANCH="$2"; shift 2 ;;
     --no-certbot) WITH_CERTBOT=0; shift ;;
     --no-softether) WITH_SOFTETHER=0; shift ;;
     -h|--help)
-      echo "usage: $0 [--domain v.csl.by] [--email admin@csl.by] [--no-certbot] [--no-softether]"
+      echo "usage: $0 [--domain v.csl.by] [--email admin@csl.by] [--branch <ветка>] [--no-certbot] [--no-softether]"
       exit 0 ;;
     *) echo "неизвестный аргумент: $1"; exit 2 ;;
   esac
@@ -27,6 +28,8 @@ done
 APPDIR="${CSLVPN_APPDIR:-/opt/cslvpn}"
 REPO="${CSLVPN_REPO:-https://github.com/squids911/CSL-VPN.git}"
 WG_PORT_BASE="${CSLVPN_WG_PORT:-51820}"
+# Ветка репозитория: по умолчанию рабочая ветка проекта (в main код ещё не слит)
+BRANCH="${CSLVPN_BRANCH:-arena/4ce070d3-csl-vpn}"
 WITH_SOFTETHER="${CSLVPN_SOFTETHER:-1}"
 WITH_CERTBOT="${CSLVPN_CERTBOT:-1}"
 
@@ -54,13 +57,16 @@ if ! id cslvpn >/dev/null 2>&1; then
 fi
 
 # ---------------------------------------------------------------- код
-log "Развёртывание кода в $APPDIR"
-if [[ -d "$APPDIR/.git" ]]; then
-  git -C "$APPDIR" fetch --quiet origin main
-  git -C "$APPDIR" checkout --quiet main
-  git -C "$APPDIR" pull --quiet --ff-only origin main
+log "Развёртывание кода в $APPDIR (ветка $BRANCH)"
+if [[ -f "$APPDIR/.cslvpn-source" ]]; then
+  # Исходники залиты с ПК через Deploy-CslVpn.ps1 (репозиторий приватный — git не нужен)
+  log "Код уже загружен с ПК (маркер .cslvpn-source) — git не используется"
+elif [[ -d "$APPDIR/.git" ]]; then
+  git -C "$APPDIR" fetch --quiet origin "$BRANCH"
+  git -C "$APPDIR" checkout --quiet "$BRANCH"
+  git -C "$APPDIR" pull --quiet --ff-only origin "$BRANCH"
 else
-  git clone --quiet --depth 1 "$REPO" "$APPDIR"
+  git clone --quiet --depth 1 --branch "$BRANCH" "$REPO" "$APPDIR"
 fi
 
 python3 -m venv "$APPDIR/.venv"
