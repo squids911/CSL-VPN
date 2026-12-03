@@ -160,7 +160,8 @@ def login_page(request: Request, db: Session = Depends(get_db)):
     )
     if not request.cookies.get("cslvpn_csrf"):
         
-        resp.set_cookie("cslvpn_csrf", safe_token(16), httponly=True, samesite="lax")
+        resp.set_cookie("cslvpn_csrf", safe_token(16), httponly=True, samesite="lax",
+                        secure=settings.cookie_secure_for(request))
     return resp
 
 
@@ -194,7 +195,7 @@ def login_submit(
         max_age=settings.session_ttl,
         httponly=True,
         samesite="lax",
-        secure=settings.cookie_secure,
+        secure=settings.cookie_secure_for(request),
     )
     return resp
 

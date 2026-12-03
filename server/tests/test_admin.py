@@ -300,3 +300,34 @@ class TestListenerPorts:
             data[f"port_{l.id}"] = str(l.port)
         r = admin_client.post(f"/networks/{net.id}/listeners", data=data, follow_redirects=False)
         assert "err=" in r.headers["location"]
+
+class TestCookieSecurity:
+    """CSLVPN_COOKIE_SECURE=auto: Secure только за HTTPS (иначе вход по http://IP:8080 не работает)."""
+
+    def test_auto_mode_follows_scheme(self):
+        from types import SimpleNamespace
+
+        from cslvpn.config import Settings
+
+        s_auto = Settings(cookie_secure_mode="auto")
+        http_req = SimpleNamespace(url=SimpleNamespace(scheme="http"))
+        https_req = SimpleNamespace(url=SimpleNamespace(scheme="https"))
+        assert s_auto.cookie_secure_for(http_req) is False
+        assert s_auto.cookie_secure_for(https_req) is True
+
+    def test_forced_modes(self):
+        from types import SimpleNamespace
+
+        from cslvpn.config import Settings
+
+        req = SimpleNamespace(url=SimpleNamespace(scheme="http"))
+        assert Settings(cookie_secure_mode="1").cookie_secure_for(req) is True
+        assert Settings(cookie_secure_mode="always").cookie_secure_for(req) is True
+        assert Settings(cookie_secure_mode="0").cookie_secure_for(req) is False
+
+    def test_login_by_http_sets_session_cookie(self, client):
+        client.get("/login")
+        r = client.post("/login", data={"username": "admin", "password": "Admin!2345"})
+        assert r.status_code in (200, 303)
+        assert "cslvpn_session" in client.cookies
+        assert client.get("/", follow_redirects=False).status_code == 200

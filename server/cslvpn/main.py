@@ -62,7 +62,7 @@ async def ensure_csrf_cookie(request, call_next):
         from .crypto import safe_token
 
         response.set_cookie("cslvpn_csrf", safe_token(16), httponly=True, samesite="lax",
-                            secure=settings.cookie_secure)
+                            secure=settings.cookie_secure_for(request))
     return response
 
 

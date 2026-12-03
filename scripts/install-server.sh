@@ -99,7 +99,8 @@ CSLVPN_WG_MODE=real
 CSLVPN_SE_MODE=$([[ "$WITH_SOFTETHER" == "1" ]] && echo real || echo lab)
 CSLVPN_L2TP_MODE=real
 CSLVPN_MASTER_PASSWORD_REQUIRED=1
-CSLVPN_COOKIE_SECURE=1
+# auto: Secure-cookie только за HTTPS (NPM). Для прямого http://<IP>:8080 подходит
+CSLVPN_COOKIE_SECURE=auto
 CSLVPN_DEMO=0
 CSLVPN_WG_PORT=$WG_PORT_BASE
 # SSL-порт 443 занят Nginx Proxy Manager → SSTP слушает 4443 (меняется в панели)
@@ -271,6 +272,11 @@ fi
 # TLS обслуживает внешний Nginx Proxy Manager (свой сертификат), поэтому на узле
 # нет ни nginx, ни certbot: приложение слушает 8080 и доступно напрямую по IP.
 # Проверка host-заголовка отключена, чтобы работать за reverse-proxy заказчика.
+# Старые установки: CSLVPN_COOKIE_SECURE=1 ломал вход по http://<IP>:8080
+if grep -qE '^CSLVPN_COOKIE_SECURE=(1|true|yes|on)$' /etc/cslvpn/server.env 2>/dev/null; then
+  sed -i "s|^CSLVPN_COOKIE_SECURE=.*|CSLVPN_COOKIE_SECURE=auto|" /etc/cslvpn/server.env
+  log "CSLVPN_COOKIE_SECURE переведён в auto (Secure только за HTTPS)"
+fi
 if grep -q "^CSLVPN_TRUSTED_HOSTS=" /etc/cslvpn/server.env 2>/dev/null; then
   sed -i "s|^CSLVPN_TRUSTED_HOSTS=.*|CSLVPN_TRUSTED_HOSTS=*|" /etc/cslvpn/server.env
 else

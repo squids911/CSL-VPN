@@ -109,7 +109,7 @@ TLS: на узле nginx/certbot не требуются — сертифика�
 | `CSLVPN_MASTER_PASSWORD_REQUIRED` | `1` | `0` — разрешить сети без мастер-пароля |
 | `CSLVPN_SSTP_PORT` | `4443` | порт SSTP для новых сетей (443 занят Nginx Proxy Manager) |
 | `CSLVPN_WG_PORT` | `51820` | базовый UDP-порт (сеть N → 51820+N) |
-| `CSLVPN_COOKIE_SECURE` | `0` | `1` за HTTPS |
+| `CSLVPN_COOKIE_SECURE` | `auto` | `auto` — Secure только за HTTPS; `1` — всегда; `0` — никогда |
 | `CSLVPN_DEMO` | `1` | демо-сети; **выключить в бою** |
 | `CSLVPN_TRUSTED_HOSTS` | пусто | `*` за Nginx Proxy Manager или список доменов через запятую |
 | `CSLVPN_STORE_KEYS` | `1` | хранить приватные ключи клиентов в зашифрованном виде |
@@ -201,6 +201,12 @@ SoftEther (`vpnserver`/`vpncmd`), WireGuard, IPsec, NAT/`ip_forward`, место
 `WorkingDirectory=/opt/cslvpn/server` (и `Environment=PYTHONPATH=/opt/cslvpn/server`),
 иначе uvicorn падает с `ModuleNotFoundError: No module named 'cslvpn'`.
 Статические файлы и шаблоны находятся рядом с пакетом и подхватываются автоматически.
+
+**Вход не пускает, хотя пароль верный?** Почти всегда это `CSLVPN_COOKIE_SECURE=1`
+при заходе по `http://<IP>:8080`: браузер не присылает Secure-cookie и сессия не создаётся.
+С версии `0af5c82`+ значение по умолчанию — `auto`: cookie помечается Secure только когда
+запрос реально пришёл по HTTPS (за Nginx Proxy Manager). Проверка в браузере:
+DevTools → Application → Cookies → `cslvpn_session` содержит `Secure`?
 
 Быстрая проверка вручную:
 

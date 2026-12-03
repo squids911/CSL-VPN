@@ -44,9 +44,27 @@ class Settings:
     session_ttl: int = _env_int("CSLVPN_SESSION_TTL", 8 * 3600)
     access_token_ttl: int = _env_int("CSLVPN_TOKEN_TTL", 3600)
     enroll_token_ttl: int = _env_int("CSLVPN_ENROLL_TTL", 30 * 24 * 3600)
-    # За Nginx Proxy Manager (HTTPS) — 1. На прямом http://<IP>:8080 оставьте 0,
-    # иначе браузер не пришлёт cookie и вход «не сработает».
-    cookie_secure: bool = _env_bool("CSLVPN_COOKIE_SECURE", False)
+    # Secure у cookie сессии:
+    #   auto (по умолчанию) — Secure только если запрос пришёл по HTTPS;
+    #   1 / always         — всегда (только за HTTPS-прокси);
+    #   0 / never          — никогда (стенд по http://<IP>:8080).
+    # «auto» избавляет от классической ошибки: включили Secure, зашли по http —
+    # браузер молча выбрасывает cookie и вход не срабатывает.
+    cookie_secure_mode: str = os.getenv("CSLVPN_COOKIE_SECURE", "auto").strip().lower()
+
+    @property
+    def cookie_secure(self) -> bool:
+        return self.cookie_secure_mode in {"1", "true", "yes", "on", "always"}
+
+    def cookie_secure_for(self, request) -> bool:
+        """Secure-флаг для конкретного запроса."""
+        if self.cookie_secure_mode in {"0", "false", "no", "off", "never"}:
+            return False
+        if self.cookie_secure_mode in {"1", "true", "yes", "on", "always"}:
+            return True
+        # auto: ориентируемся на фактическую схему (учитывая X-Forwarded-Proto
+        # от Nginx Proxy Manager — uvicorn запущен с --proxy-headers)
+        return request.url.scheme == "https"
     login_max_attempts: int = _env_int("CSLVPN_LOGIN_ATTEMPTS", 8)
     login_lock_seconds: int = _env_int("CSLVPN_LOGIN_LOCK", 900)
 
