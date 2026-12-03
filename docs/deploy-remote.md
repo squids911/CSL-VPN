@@ -152,6 +152,36 @@ cd CSL-VPN
 Проверка перед запуском без Windows: `make check-ps` (или `python3 scripts/check-ps1.py`) —
 проверяет BOM, «умные» кавычки, парность строк и скобок во всех `scripts/*.ps1`.
 
+## 0.6b. «Имя ".\scripts\Bootstrap-CslVpn.ps1" не распознано» — что это значит
+
+`CommandNotFoundException` — это **не** ошибка скрипта: PowerShell не нашёл файл по
+указанному пути. Скрипт лежит в ветке `arena/4ce070d3-csl-vpn`, а `main` — пустая
+заготовка с одним `README.md`, поэтому после `git pull` в ветке `main` папки `scripts\`
+просто нет.
+
+Проверка в текущей папке:
+
+```powershell
+Test-Path .\scripts\Bootstrap-CslVpn.ps1   # False → вы не в той папке/ветке
+git rev-parse --abbrev-ref HEAD            # должно быть arena/4ce070d3-csl-vpn
+```
+
+Лечение — перейти в папку проекта и на нужную ветку:
+
+```powershell
+cd E:\!Github\CSL-VPN-repo
+git fetch origin
+git checkout arena/4ce070d3-csl-vpn
+git pull
+Test-Path .\scripts\Bootstrap-CslVpn.ps1   # True
+.\scripts\Bootstrap-CslVpn.ps1 -Server 37.17.55.196 -Port 55777 -AdminPassword "Ex4mple*(+"
+```
+
+Если папка называется иначе (`CSL-VPN` вместо `CSL-VPN-repo`) — сначала `cd` в неё;
+подсказка: `Get-ChildItem -Recurse -Filter Bootstrap-CslVpn.ps1` (искать от `E:\!Github`).
+Запускать можно и по полному пути, но **только** из корня проекта либо из `scripts\`
+(скрипт сам ищет корень вверх по дереву).
+
 ## 1. Вариант «уже есть SSH-доступ» (рекомендуется)
 
 Если SSH слушает нестандартный порт (например `55777`), указывайте его явно:

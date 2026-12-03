@@ -234,7 +234,16 @@ sudo bash /opt/cslvpn/scripts/reset-admin-password.sh admin 'МойНовыйП�
 
 Скрипт правит `password_hash` в БД, включает учётку, пишет событие `admin.password.reset`
 в журнал и обновляет `CSLVPN_ADMIN_PASSWORD` в `/etc/cslvpn/server.env`.
-Перезапуск службы не требуется.
+Перезапуск службы не требуется. Пароль можно брать в одинарные кавычки и вставлять
+любые символы — `|`, `&`, `$`, `\`, `"` обрабатываются корректно (`server.env`
+перезаписывается Python-ом, а не `sed`).
+
+Сброс пароля **одной командой с ПК** (пароль SSH уже не нужен, если стоит ключ):
+
+```powershell
+ssh -p 55777 root@37.17.55.196 "sudo bash /opt/cslvpn/scripts/reset-admin-password.sh admin 'Ex4mple*(+'"
+```
+
 
 ## 6. PostgreSQL вместо SQLite (свыше ~500 устройств)
 

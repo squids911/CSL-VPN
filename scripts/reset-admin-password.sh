@@ -47,9 +47,30 @@ with SessionLocal() as db:
     print(f"пароль изменён: {user.username}")
 PY
 
-# чтобы не запутаться: обновим и пароль в server.env (его читает установщик при первом старте)
+# чтобы не запутаться: обновим и пароль в server.env (его читает установщик при первом старте).
+# Файл перезаписываем python-ом: в пароле допустимы | & \ $ " и любые другие символы.
 if grep -q '^CSLVPN_ADMIN_PASSWORD=' "$ENV_FILE" && [[ "$USERNAME" == "$(grep -oP '(?<=^CSLVPN_ADMIN_USER=).*' "$ENV_FILE" || echo admin)" ]]; then
-  sed -i "s|^CSLVPN_ADMIN_PASSWORD=.*|CSLVPN_ADMIN_PASSWORD=$PASSWORD|" "$ENV_FILE"
+  CSLVPN_NEW_PASSWORD="$PASSWORD" ENV_FILE="$ENV_FILE" python3 - <<'PY'
+import os
+
+env_file = os.environ["ENV_FILE"]
+password = os.environ["CSLVPN_NEW_PASSWORD"]
+line = "CSLVPN_ADMIN_PASSWORD=" + password + "\n"
+with open(env_file, encoding="utf-8") as fh:
+    lines = fh.readlines()
+found = False
+for i, old in enumerate(lines):
+    if old.startswith("CSLVPN_ADMIN_PASSWORD="):
+        lines[i] = line
+        found = True
+if not found:
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n"
+    lines.append(line)
+with open(env_file, "w", encoding="utf-8") as fh:
+    fh.writelines(lines)
+os.chmod(env_file, 0o600)
+PY
 fi
 
 echo "логин:  $USERNAME"
