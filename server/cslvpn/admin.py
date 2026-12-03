@@ -379,6 +379,97 @@ def network_delete(
     return _redirect("/networks", msg=f"Сеть «{name}» удалена")
 
 
+# Протоколы, у которых порт уникален для каждой сети (остальные слушают один общий
+# порт узла: SSTP/443, OpenVPN/1194, SE-UDP/5555, L2TP/1701 — там порт общий).
+PER_NETWORK_PORT_PROTOCOLS = {"wireguard", "l2tp-ipsec"}
+
+
+def all_protocols_transport(protocol: str) -> str:
+    return (ALL_PROTOCOLS.get(protocol, {}) or {}).get("transport", "UDP")
+
+
+@web.post("/networks/{net_id}/listeners")
+async def network_listeners(
+    net_id: int,
+    request: Request,
+    csrf: str = Form(""),
+    admin: AdminUser = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    """Смена портов и включение/выключение протоколов сети.
+
+    Порт SSTP по умолчанию 443 занят HTTPS панели — здесь его можно перевести,
+    например, на 4443 (или 992 — стандартный SSTP-порт IANA).
+    """
+    _check_csrf(request, csrf)
+    net = db.get(Network, net_id)
+    if not net:
+        raise HTTPException(404)
+    raw_form = await request.form()
+    form: dict[str, str] = {k: str(v) for k, v in raw_form.items() if isinstance(v, str)}
+    listeners = list(db.scalars(select(Listener).where(Listener.network_id == net.id)))
+
+    # 1) проверяем введённые порты до изменений
+    ports_by_id = {lst.id: lst.port for lst in listeners}
+    wanted: dict[int, int] = {}
+    for lst in listeners:
+        raw = (form.get(f"port_{lst.id}") or "").strip()
+        if not raw:
+            continue
+        if not raw.isdigit() or not 1 <= int(raw) <= 65535:
+            return _redirect(f"/networks/{net_id}",
+                             err=f"Порт для {lst.protocol} должен быть в диапазоне 1–65535")
+        new_port = int(raw)
+        # порт может совпадать с другим протоколом, только если это тот же транспорт
+        # (например L2TP через SoftEther и нативный L2TP оба слушают 1701/udp —
+        # фактически его обрабатывает один обработчик на узле)
+        transport = all_protocols_transport(lst.protocol)
+        for other in listeners:
+            if other.id == lst.id or all_protocols_transport(other.protocol) != transport:
+                continue
+            other_port = wanted.get(other.id, ports_by_id[other.id])
+            if other_port == new_port:
+                return _redirect(
+                    f"/networks/{net_id}",
+                    err=f"Порт {new_port}/{transport} уже занят протоколом "
+                        f"«{PROTOCOL_LABELS.get(other.protocol, other.protocol)}»",
+                )
+        if new_port == 22:
+            return _redirect(f"/networks/{net_id}", err="Порт 22 зарезервирован под SSH")
+        wanted[lst.id] = new_port
+    # порты других сетей учитываем отдельно по транспорту: 1701/udp у L2TP-сетей
+    # повторяется легитимно, а 443/tcp у SSTP — нет
+    other_ports = {
+        (l.port, all_protocols_transport(l.protocol))
+        for l in db.scalars(select(Listener).where(Listener.network_id != net.id))
+        if l.enabled and l.protocol in PER_NETWORK_PORT_PROTOCOLS
+    }
+
+    # 2) применяем
+    updated = []
+    for lst in listeners:
+        new_port = wanted.get(lst.id, lst.port)
+        if (lst.protocol in PER_NETWORK_PORT_PROTOCOLS
+                and (new_port, all_protocols_transport(lst.protocol)) in other_ports):
+            return _redirect(f"/networks/{net_id}",
+                             err=f"Порт {new_port}/{all_protocols_transport(lst.protocol)} "
+                                 f"уже используется другой сетью")
+        if new_port != lst.port:
+            updated.append(f"{lst.protocol}={new_port}")
+            lst.port = new_port
+        lst.enabled = bool(form.get(f"enabled_{lst.id}"))
+    if not any(lst.enabled for lst in listeners):
+        return _redirect(f"/networks/{net_id}", err="Нужно оставить хотя бы один протокол включённым")
+    audit(db, actor=admin.username, action="network.listeners", target=net.name,
+          details=", ".join(updated) or "без изменений")
+    db.commit()
+    try:
+        render_network_server_config(db, net)
+    except Exception as exc:  # noqa: BLE001
+        return _redirect(f"/networks/{net_id}", err=f"Сохранено, но конфиг не применён: {exc}")
+    return _redirect(f"/networks/{net_id}", msg="Порты и протоколы обновлены")
+
+
 @web.post("/networks/{net_id}/master-password")
 def network_master_password(
     net_id: int,

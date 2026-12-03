@@ -52,7 +52,10 @@ class Settings:
     wg_base_port: int = _env_int("CSLVPN_WG_PORT", 51820)
     softether_mode: str = os.getenv("CSLVPN_SE_MODE", "lab")  # lab | real
     l2tp_mode: str = os.getenv("CSLVPN_L2TP_MODE", "lab")  # lab | real (xl2tpd + strongSwan)
-    l2tp_psk: str = os.getenv("CSLVPN_L2TP_PSK", "cslvpn-l2tp-psk")  # общий PSK IPsec, меняется в панели
+    l2tp_psk: str = os.getenv("CSLVPN_L2TP_PSK", "cslvpn-l2tp-psk")
+    # Порт SSTP по умолчанию для новых сетей. 443 удобен (обход DPI), но занимает
+    # HTTPS-порт панели — при установке на один IP выберите, например, 4443.
+    sstp_port: int = _env_int("CSLVPN_SSTP_PORT", 443)
     # Мастер-пароль сети: единый секрет на присоединение (аналог пароля сети в Radmin VPN)
     require_master_password: bool = _env_bool("CSLVPN_MASTER_PASSWORD_REQUIRED", True)
     public_network_requests_fallback: bool = _env_bool("CSLVPN_REQUESTS_FALLBACK", False)

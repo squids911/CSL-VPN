@@ -84,6 +84,7 @@ nginx: скопируйте `deploy/server/nginx-cslvpn.conf`, замените 
 | `CSLVPN_SE_MODE` | `lab` | `real` — управлять SoftEther через `vpncmd` |
 | `CSLVPN_L2TP_MODE` | `lab` | `real` — применять нативный L2TP/IPsec (xl2tpd+strongSwan) |
 | `CSLVPN_MASTER_PASSWORD_REQUIRED` | `1` | `0` — разрешить сети без мастер-пароля |
+| `CSLVPN_SSTP_PORT` | `443` | порт SSTP для новых сетей (443 занят HTTPS панели → 4443/992) |
 | `CSLVPN_WG_PORT` | `51820` | базовый UDP-порт (сеть N → 51820+N) |
 | `CSLVPN_COOKIE_SECURE` | `0` | `1` за HTTPS |
 | `CSLVPN_DEMO` | `1` | демо-сети; **выключить в бою** |
@@ -153,6 +154,7 @@ sudo tar czf /root/cslvpn-$(date +%F).tgz /var/lib/cslvpn /etc/cslvpn /etc/wireg
 |---|---|
 | «wg(8) не найден» в панели | не установлен `wireguard-tools` → `apt install wireguard-tools` |
 | интерфейс не поднимается | `wg-quick up /etc/wireguard/cslN.conf` вручную, смотреть вывод |
+| SSTP и панель делят 443 | на одном IP порт занят nginx | панель → Сеть → «Протоколы и порты» → SSTP **4443** (или `CSLVPN_SSTP_PORT=4443` до создания сетей) |
 | `certbot` не выпустил сертификат | нет A-записи `v.csl.by` → DNS, затем `certbot --nginx -d v.csl.by` |
 | клиенты не подключаются по L2TP | открыть `500/udp`, `4500/udp`, `1701/udp`; в Windows разрешить IPsec-службу |
 | панель отдаёт 500 после обновления | `journalctl -u cslvpn-server`; чаще всего несовпадение схемы БД (пересоздать dev-БД) |

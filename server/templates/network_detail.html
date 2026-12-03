@@ -39,19 +39,39 @@
       {% endif %}
     </div>
     <div>
-      <h3>Протоколы сети</h3>
+      <h3>Протоколы и порты</h3>
+      {% if admin.can_write %}
+      <form method="post" action="/networks/{{ network.id }}/listeners" class="form">
+        {{ csrf_input(csrf) }}
+        <table class="table compact">
+          <thead><tr><th>Вкл.</th><th>Протокол</th><th>Порт</th><th>Транспорт</th><th>Режим</th></tr></thead>
+          <tbody>
+          {% for l in network.listeners %}
+            <tr>
+              <td><input type="checkbox" name="enabled_{{ l.id }}" {% if l.enabled %}checked{% endif %}></td>
+              <td><span class="tag proto">{{ protocol_labels.get(l.protocol, l.protocol) }}</span></td>
+              <td><input name="port_{{ l.id }}" value="{{ l.port }}" class="mono" style="width:90px"></td>
+              <td class="mono">{{ all_protocols.get(l.protocol, {}).get('transport', '') }}</td>
+              <td class="muted">{{ l.mode }}</td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+        <p class="hint">Порт 443 по умолчанию занят HTTPS панели: для SSTP удобно 4443 или 992.
+          Нативный L2TP слушает 1701/udp вместе с IPsec (500/4500/udp) — эти порты общие для узла.</p>
+        <button class="btn primary" type="submit">Сохранить порты</button>
+      </form>
+      {% else %}
       <table class="table compact">
         <tbody>
         {% for l in network.listeners %}
-          <tr>
-            <td><span class="tag proto">{{ protocol_labels.get(l.protocol, l.protocol) }}</span></td>
-            <td class="mono">{{ l.port }}/{{ all_protocols.get(l.protocol, {}).get('transport', '') }}</td>
-            <td class="muted">{{ 'применяется' if l.enabled else 'выключен' }} · {{ l.mode }}</td>
-          </tr>
+          <tr><td><span class="tag proto">{{ protocol_labels.get(l.protocol, l.protocol) }}</span></td>
+              <td class="mono">{{ l.port }}/{{ all_protocols.get(l.protocol, {}).get('transport', '') }}</td></tr>
         {% endfor %}
         </tbody>
       </table>
-      <a class="btn" href="/networks/{{ network.id }}/android">Android: QR-коды</a>
+      {% endif %}
+      <p><a class="btn" href="/networks/{{ network.id }}/android">Android: QR-коды</a></p>
     </div>
   </div>
 </section>

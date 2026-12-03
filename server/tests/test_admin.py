@@ -232,3 +232,48 @@ class TestAndroidAdmin:
         net = create_network(db, name="Android-auth", cidr="10.246.0.0/24", admin="test")
         r = client.get(f"/networks/{net.id}/android", follow_redirects=False)
         assert r.status_code == 303
+
+
+class TestListenerPorts:
+    def test_change_sstp_port(self, admin_client, csrf, db):
+        net = create_network(db, name="Порты", cidr="10.247.0.0/24", admin="test")
+        sstp = db.scalar(select(Listener).where(
+            Listener.network_id == net.id, Listener.protocol == "softether-sstp"))
+        data = {"csrf": csrf}
+        for lst in db.scalars(select(Listener).where(Listener.network_id == net.id)):
+            data[f"port_{lst.id}"] = str(lst.port)
+            data[f"enabled_{lst.id}"] = "on"
+        data[f"port_{sstp.id}"] = "4443"
+        r = admin_client.post(f"/networks/{net.id}/listeners", data=data, follow_redirects=False)
+        assert r.status_code == 303 and "ok=" in r.headers["location"]
+        db.expire_all()
+        assert db.get(Listener, sstp.id).port == 4443
+
+    def test_invalid_port_rejected(self, admin_client, csrf, db):
+        net = create_network(db, name="Порты-ошибка", cidr="10.248.0.0/24", admin="test")
+        lst = db.scalar(select(Listener).where(Listener.network_id == net.id))
+        r = admin_client.post(f"/networks/{net.id}/listeners",
+                              data={"csrf": csrf, f"port_{lst.id}": "70000",
+                                    f"enabled_{lst.id}": "on"}, follow_redirects=False)
+        assert "err=" in r.headers["location"]
+
+    def test_tcp_port_conflict_rejected(self, admin_client, csrf, db):
+        net = create_network(db, name="Порты-конфликт", cidr="10.249.0.0/24", admin="test")
+        data = {"csrf": csrf}
+        for l in db.scalars(select(Listener).where(Listener.network_id == net.id)):
+            data[f"port_{l.id}"] = str(l.port)
+            data[f"enabled_{l.id}"] = "on"
+        # «softether-udp» — UDP; ставим ему порт SSH
+        udp = db.scalar(select(Listener).where(Listener.network_id == net.id,
+                                              Listener.protocol == "softether-udp"))
+        data[f"port_{udp.id}"] = "22"
+        r = admin_client.post(f"/networks/{net.id}/listeners", data=data, follow_redirects=False)
+        assert "err=" in r.headers["location"]
+
+    def test_disable_all_protocols_rejected(self, admin_client, csrf, db):
+        net = create_network(db, name="Порты-выкл", cidr="10.250.0.0/24", admin="test")
+        data = {"csrf": csrf}
+        for l in db.scalars(select(Listener).where(Listener.network_id == net.id)):
+            data[f"port_{l.id}"] = str(l.port)
+        r = admin_client.post(f"/networks/{net.id}/listeners", data=data, follow_redirects=False)
+        assert "err=" in r.headers["location"]

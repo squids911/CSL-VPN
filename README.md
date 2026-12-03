@@ -25,6 +25,8 @@
 | Android: WireGuard (QR/.conf), L2TP/IPsec PSK, OpenVPN, SSTP | ✅ onboarding-страница и API |
 | Клиент: GUI (Tkinter) + CLI, Win/Ubuntu/Rocky, dry-run | ✅ (GUI требует графической сессии) |
 | Удалённое развёртывание с ПК по SSH (PowerShell) | ✅ `scripts/Deploy-CslVpn.ps1`, `Connect-CslServer.ps1` |
+| Агент настройки клиента на ПК + диагностика | ✅ `scripts/Start-CslVpnAgent.ps1`, `Get-CslVpnDiagnostics.ps1` |
+| Смена портов протоколов (SSTP 443 → 4443/992 и др.) | ✅ панель → Сеть → «Протоколы и порты» |
 | Пакеты: MSI/Inno Setup, .deb, .rpm, systemd, polkit | ✅ сборочные скрипты |
 | Тесты | ✅ 91 серверный + 25 клиентских |
 | Документация | `docs/` — архитектура, адресация, API, установка, безопасность, roadmap |

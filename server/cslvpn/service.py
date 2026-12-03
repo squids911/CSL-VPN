@@ -232,11 +232,14 @@ def create_network(
         if proto == "wireguard":
             db.add(Listener(network_id=net.id, protocol=proto, port=port, mode=settings.wg_mode))
         elif proto in SOFTETHER_PROTOCOLS:
+            port_for_protocol = SOFTETHER_PROTOCOLS[proto]["port"]
+            if proto == "softether-sstp":
+                port_for_protocol = settings.sstp_port
             db.add(
                 Listener(
                     network_id=net.id,
                     protocol=proto,
-                    port=SOFTETHER_PROTOCOLS[proto]["port"],
+                    port=port_for_protocol,
                     mode=settings.softether_mode,
                     options={"hub": f"CSL_{net.slug.upper().replace('-', '_')}"},
                 )
