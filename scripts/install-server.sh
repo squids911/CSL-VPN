@@ -73,6 +73,12 @@ elif [[ -d "$APPDIR/.git" ]]; then
   git -C "$APPDIR" fetch --quiet origin "$BRANCH"
   git -C "$APPDIR" checkout --quiet "$BRANCH"
   git -C "$APPDIR" pull --quiet --ff-only origin "$BRANCH"
+elif [[ -f "$APPDIR/server/cslvpn/main.py" ]]; then
+  # Установка прямо на узле по SSH: исходники распакованы из архива вручную
+  # (репозиторий приватный, git clone без токена не сработает).
+  log "Код уже распакован в $APPDIR — использую его как есть (git не нужен)"
+  printf 'распаковано вручную: %s, ветка: %s\n' "$(date -u +%FT%TZ)" "$BRANCH" \
+    | tee "$APPDIR/.cslvpn-source" >/dev/null
 else
   git clone --quiet --depth 1 --branch "$BRANCH" "$REPO" "$APPDIR"
 fi

@@ -22,6 +22,10 @@
 Пароль в переписке присылать не нужно: скрипт запросит его интерактивно,
 либо вы один раз ставите SSH-ключ (см. ниже). **Никогда не передавайте пароль в чат.**
 
+> **Быстрый путь через обычный SSH-терминал** (без PowerShell-скриптов):
+> залить архив и запустить установщик — §5 «Ручной запуск по SSH».
+> `git clone` на сервере не сработает: репозиторий приватный.
+
 ## 0.1. Агент для ПК (PowerShell) — установка и отладка клиента
 
 ```powershell
@@ -327,15 +331,60 @@ cd CSL-VPN\scripts
 * не трогают чужие конфиги nginx/ipsec/xl2tpd — добавляют `include`-директивы с пометкой
   `cslvpn managed`, перед изменением делают `.bak`.
 
-## 5. Ручной запуск (если PowerShell недоступен)
+## 5. Ручной запуск по SSH (без PowerShell)
+
+Репозиторий **приватный**, поэтому `git clone` на сервере без токена не сработает.
+Рабочая схема: залить архив с ПК и распаковать на узле.
+
+### 5.1. Залить код (одна команда с ПК)
+
+```powershell
+cd E:\!Github\CSL-VPN-repo
+tar.exe -czf "$env:TEMP\cslvpn-src.tgz" --exclude=.git --exclude=node_modules `
+        --exclude=__pycache__ --exclude=.venv .
+scp -P 55777 "$env:TEMP\cslvpn-src.tgz" root@37.17.55.196:/tmp/
+```
 
 ```bash
-ssh root@185.10.20.30
-apt-get update && apt-get install -y git
-git clone --depth 1 https://github.com/squids911/CSL-VPN.git /opt/cslvpn
-bash /opt/cslvpn/scripts/install-server.sh --domain v.csl.by --email admin@csl.by
-grep CSLVPN_ADMIN_PASSWORD /etc/cslvpn/server.env
+# на сервере
+mkdir -p /opt/cslvpn && tar -xzf /tmp/cslvpn-src.tgz -C /opt/cslvpn && rm -f /tmp/cslvpn-src.tgz
+ls /opt/cslvpn            # scripts/  server/  docs/ …
 ```
+
+### 5.2. Установка на сервере
+
+```bash
+cd /opt/cslvpn
+bash scripts/install-server.sh --domain v.csl.by --email admin@csl.by --no-certbot
+```
+
+* идти может 10–25 минут: `apt-get`, venv, сборка SoftEther из исходников;
+* `--no-certbot` обязателен — TLS делает Nginx Proxy Manager на другом сервере;
+* повторный запуск безопасен (идемпотентно): уже стоит — значит обновится;
+* установщик сам находит распакованный код (`/opt/cslvpn/server/cslvpn/main.py`) и
+  не пытается делать `git clone`.
+
+### 5.3. Что смотреть после установки
+
+```bash
+systemctl status cslvpn-server --no-pager        # active (running)
+curl -s http://127.0.0.1:8080/api/v1/health      # {"status":"ok"}
+grep -E '^CSLVPN_ADMIN_(USER|PASSWORD)=' /etc/cslvpn/server.env
+ss -lntup | grep -E ':(8080|4443|500|4500|1701|51820)\b'
+```
+
+Панель по IP: `http://37.17.55.196:8080` (логин `admin`). Публично — `https://v.csl.by`
+через NPM. Полная диагностика одной командой:
+
+```bash
+bash /opt/cslvpn/deploy/server/cslvpn-diagnose.sh
+```
+
+### 5.4. Обновление кода по SSH
+
+Повторите 5.1 → 5.2: архив перезапишет файлы, установщик поставит зависимости и
+перезапустит службу. Данные (`/var/lib/cslvpn`) и секреты (`/etc/cslvpn/server.env`)
+не затрагиваются.
 
 ## 6. Проверка после развёртывания
 
