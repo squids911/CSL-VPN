@@ -1,13 +1,26 @@
-# PowerShell-скрипты: UTF-8 с BOM прямо в файле (без BOM PowerShell 5.1 ломает
-# кириллицу), переводы строк CRLF — как ожидает Windows PowerShell.
+# Кодировки и переводы строк.
+#
+# Все текстовые файлы в репозитории — UTF-8 (без перекодирования на лету:
+# working-tree-encoding ломает git и ломает BOM).
+#
+# .ps1/.psm1/.psd1 — UTF-8 **с BOM** и CRLF: без BOM Windows PowerShell 5.1
+# читает файл как ANSI, кириллица превращается в «умные кавычки» и парсер
+# падает с «Непредвиденная лексема». BOM — это байты в самом файле, он
+# сохраняется при checkout; проверка — python3 scripts/check-ps1.py.
 *.ps1   text eol=crlf
 *.psm1  text eol=crlf
 *.psd1  text eol=crlf
 
-# Остальное храним в UTF-8/LF, но не ломаем уже лежащие в репозитории файлы.
+# Остальное — UTF-8/LF.
 *.sh    text eol=lf
 *.py    text eol=lf
 *.md    text eol=lf
 *.html  text eol=lf
+*.css   text eol=lf
+*.js    text eol=lf
 *.yml   text eol=lf
 *.toml  text eol=lf
+*.service text eol=lf
+*.timer text eol=lf
+*.conf  text eol=lf
+Dockerfile text eol=lf

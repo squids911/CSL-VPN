@@ -4,6 +4,11 @@
 # (пароли из server.env маскируются).
 set -uo pipefail
 
+# Кодировка вывода: кириллица в консоли Windows PowerShell (см. docs/§0.2b).
+if locale -a 2>/dev/null | grep -qi '^C.utf-\?8$'; then
+  export LC_ALL=C.UTF-8 LANG=C.UTF-8
+fi
+
 line() { printf '\n===== %s =====\n' "$*"; }
 
 line "ОС и версии"

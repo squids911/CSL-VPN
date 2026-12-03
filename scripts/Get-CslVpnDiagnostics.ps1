@@ -15,6 +15,14 @@
 #>
 param([string]$Server = "https://v.csl.by")
 
+# консоль в UTF-8: иначе кириллица приходит как «╨Я╤А╨╛╨▓╨╡╤А╨║╨░»
+try {
+    [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+    [Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false)
+    $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+    & cmd.exe /c chcp 65001 > $null
+} catch { }
+
 $out = [ordered]@{}
 function Add($k, $v) { $out[$k] = $v }
 

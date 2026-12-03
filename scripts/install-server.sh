@@ -10,6 +10,12 @@
 # Скрипт идемпотентен: повторный запуск обновляет код и перезапускает сервис.
 set -Eeuo pipefail
 
+# Кодировка вывода: скрипт ругается по-русски, а PowerShell на той стороне ждёт
+# UTF-8. Без этого в консоли Windows видно «╨Я╤А╨╛╨▓╨╡╤А╨║╨░» вместо кириллицы.
+if locale -a 2>/dev/null | grep -qi '^C.utf-\?8$'; then
+  export LC_ALL=C.UTF-8 LANG=C.UTF-8
+fi
+
 DOMAIN="${CSLVPN_DOMAIN:-v.csl.by}"
 EMAIL="${CSLVPN_EMAIL:-admin@csl.by}"
 

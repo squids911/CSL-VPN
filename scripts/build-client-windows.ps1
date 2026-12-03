@@ -23,6 +23,18 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+# --- консоль в UTF-8 -------------------------------------------------------
+# Windows PowerShell 5.1 декодирует вывод ssh.exe/scp.exe по кодовой странице
+# консоли (cp866/cp1251), а сервер отдаёт UTF-8 — кириллица превращается в
+# «╨Я╤А╨╛╨▓╨╡╤А╨║╨░». Переключаем консоль на UTF-8 (65001) и задаём кодировки
+# вывода/ввода; в PowerShell 7 это no-op.
+try {
+    [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+    [Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false)
+    $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+    & cmd.exe /c chcp 65001 > $null
+} catch { }
 $root = Split-Path -Parent $PSScriptRoot
 $pkg  = Join-Path $root "packaging\windows"
 $dist = Join-Path $pkg "dist"

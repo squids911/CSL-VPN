@@ -15,6 +15,12 @@
 # Файлы конкретных сетей генерирует приложение (NativeL2TPAdapter) в режиме real.
 set -Eeuo pipefail
 
+# Кодировка вывода: скрипт ругается по-русски, а PowerShell на той стороне ждёт
+# UTF-8. Без этого в консоли Windows видно «╨Я╤А╨╛╨▓╨╡╤А╨║╨░» вместо кириллицы.
+if locale -a 2>/dev/null | grep -qi '^C.utf-\?8$'; then
+  export LC_ALL=C.UTF-8 LANG=C.UTF-8
+fi
+
 log() { printf '\033[1;34m[l2tp]\033[0m %s\n' "$*"; }
 
 [[ $EUID -eq 0 ]] || { echo "нужен root (sudo)"; exit 1; }

@@ -56,6 +56,18 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+# --- консоль в UTF-8 -------------------------------------------------------
+# Windows PowerShell 5.1 декодирует вывод ssh.exe/scp.exe по кодовой странице
+# консоли (cp866/cp1251), а сервер отдаёт UTF-8 — кириллица превращается в
+# «╨Я╤А╨╛╨▓╨╡╤А╨║╨░». Переключаем консоль на UTF-8 (65001) и задаём кодировки
+# вывода/ввода; в PowerShell 7 это no-op.
+try {
+    [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+    [Console]::InputEncoding = New-Object System.Text.UTF8Encoding($false)
+    $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+    & cmd.exe /c chcp 65001 > $null
+} catch { }
 function Write-Step($m) { Write-Host "[cslvpn] $m" -ForegroundColor Cyan }
 function Write-Err($m)  { Write-Host "[cslvpn] $m" -ForegroundColor Red }
 
@@ -241,7 +253,8 @@ finally {
 # 3. Установка — одна короткая команда без переносов строк
 # ---------------------------------------------------------------------------
 Write-Step "Установка на сервере — запрос пароля SSH 2/2 (10-25 минут)"
-$rc = Invoke-Native { ssh @sshArgs $target "sudo bash /tmp/cslvpn-deploy.sh '$Domain' '$Email' '$Branch'; rc=`$?; rm -f /tmp/cslvpn-deploy.sh; exit `$rc" }
+# LC_ALL=C.UTF-8: одинаковая кодировка вывода независимо от локали сервера
+$rc = Invoke-Native { ssh @sshArgs $target "export LC_ALL=C.UTF-8 LANG=C.UTF-8; sudo bash /tmp/cslvpn-deploy.sh '$Domain' '$Email' '$Branch'; rc=`$?; rm -f /tmp/cslvpn-deploy.sh; exit `$rc" }
 if ($rc -ne 0) {
     Write-Err "Установка завершилась ошибкой (код $LASTEXITCODE). Смотрите вывод выше."
     Write-Err "Скрипт идемпотентен: повторный запуск безопасен."

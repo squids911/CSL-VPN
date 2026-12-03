@@ -4,6 +4,12 @@
 # Без аргументов: логин admin, пароль генерируется и печатается.
 set -Eeuo pipefail
 
+# Кодировка вывода: скрипт ругается по-русски, а PowerShell на той стороне ждёт
+# UTF-8. Без этого в консоли Windows видно «╨Я╤А╨╛╨▓╨╡╤А╨║╨░» вместо кириллицы.
+if locale -a 2>/dev/null | grep -qi '^C.utf-\?8$'; then
+  export LC_ALL=C.UTF-8 LANG=C.UTF-8
+fi
+
 USERNAME="${1:-admin}"
 PASSWORD="${2:-}"
 [[ $EUID -eq 0 ]] || { echo "нужен root (sudo)"; exit 1; }
