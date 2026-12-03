@@ -66,6 +66,8 @@ class Settings:
         # от Nginx Proxy Manager — uvicorn запущен с --proxy-headers)
         return request.url.scheme == "https"
     login_max_attempts: int = _env_int("CSLVPN_LOGIN_ATTEMPTS", 8)
+    # Минимальная длина пароля администратора панели (по умолчанию 8)
+    password_min_length: int = _env_int("CSLVPN_PASSWORD_MIN", 8)
     login_lock_seconds: int = _env_int("CSLVPN_LOGIN_LOCK", 900)
 
     # --- сеть / протоколы ---

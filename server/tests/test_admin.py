@@ -397,3 +397,33 @@ class TestPasswordChange:
         db.expire_all()
         other = db.get(AdminUser, other.id)
         assert verify_password("R3set-Pass!X", other.password_hash)
+
+class TestPasswordPolicy:
+    """Минимальная длина пароля администратора — 8 символов (CSLVPN_PASSWORD_MIN)."""
+
+    def test_min_length_is_eight(self):
+        from cslvpn.config import Settings
+
+        assert Settings(password_min_length=8).password_min_length == 8
+
+    def test_seven_chars_rejected(self, admin_client, csrf):
+        r = admin_client.post("/settings/password", data={
+            "csrf": csrf, "current_password": "Admin!2345",
+            "new_password": "Abc1234", "new_password2": "Abc1234"}, follow_redirects=False)
+        assert "err=" in r.headers["location"]
+
+    def test_eight_chars_accepted(self, admin_client, csrf):
+        from cslvpn.crypto import verify_password
+        from cslvpn.models import AdminUser
+
+        r = admin_client.post("/settings/password", data={
+            "csrf": csrf, "current_password": "Admin!2345",
+            "new_password": "Abcd1234", "new_password2": "Abcd1234"}, follow_redirects=False)
+        assert "ok=" in r.headers["location"]
+        with __import__("cslvpn.db", fromlist=["SessionLocal"]).SessionLocal() as db:
+            user = db.scalar(select(AdminUser).where(AdminUser.username == "admin"))
+            assert verify_password("Abcd1234", user.password_hash)
+        # возвращаем исходный пароль
+        admin_client.post("/settings/password", data={
+            "csrf": csrf, "current_password": "Abcd1234",
+            "new_password": "Admin!2345", "new_password2": "Admin!2345"}, follow_redirects=False)

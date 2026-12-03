@@ -21,7 +21,7 @@
               <form method="post" action="/settings/admins/{{ a.id }}/toggle">{{ csrf_input(csrf) }}
                 <button class="btn small" type="submit">{{ 'Отключить' if a.is_active else 'Включить' }}</button></form>
               <form method="post" action="/settings/admins/{{ a.id }}/password" class="inline-form">{{ csrf_input(csrf) }}
-                <input name="new_password" type="password" minlength="10" placeholder="новый пароль"
+                <input name="new_password" type="password" minlength="{{ settings.password_min_length }}" placeholder="новый пароль"
                        autocomplete="new-password" style="width:150px">
                 <button class="btn small" type="submit">Сбросить пароль</button></form>
             </div>
@@ -37,7 +37,7 @@
     <form method="post" action="/settings/admins" class="form">
       {{ csrf_input(csrf) }}
       <label>Логин <input name="username" required></label>
-      <label>Пароль (мин. 10 символов) <input name="password" type="password" minlength="10" required></label>
+      <label>Пароль (мин. {{ settings.password_min_length }} символов) <input name="password" type="password" minlength="{{ settings.password_min_length }}" required></label>
       <label>Роль
         <select name="role">
           <option value="operator">operator — управление сетями и клиентами</option>
@@ -53,12 +53,12 @@
   <div class="card">
     <h2>Мой пароль</h2>
     <p class="hint">Вход в панель: <b>{{ admin.username }}</b>.
-      Минимум 10 символов; после смены текущая сессия остаётся активной.</p>
+      Минимум {{ settings.password_min_length }} символов; после смены текущая сессия остаётся активной.</p>
     <form method="post" action="/settings/password" class="form">
       {{ csrf_input(csrf) }}
       <label>Текущий пароль <input name="current_password" type="password" required autocomplete="current-password"></label>
-      <label>Новый пароль <input name="new_password" type="password" minlength="10" required autocomplete="new-password"></label>
-      <label>Новый пароль ещё раз <input name="new_password2" type="password" minlength="10" required autocomplete="new-password"></label>
+      <label>Новый пароль <input name="new_password" type="password" minlength="{{ settings.password_min_length }}" required autocomplete="new-password"></label>
+      <label>Новый пароль ещё раз <input name="new_password2" type="password" minlength="{{ settings.password_min_length }}" required autocomplete="new-password"></label>
       <button class="btn primary" type="submit">Сменить пароль</button>
     </form>
     <p class="hint">Забыли пароль? На сервере:

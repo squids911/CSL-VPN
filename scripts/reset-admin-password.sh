@@ -11,8 +11,9 @@ PASSWORD="${2:-}"
 if [[ -z "$PASSWORD" ]]; then
   PASSWORD="$(openssl rand -base64 18 | tr -d '/+=' | cut -c1-18)"
 fi
-if [[ ${#PASSWORD} -lt 10 ]]; then
-  echo "пароль должен быть не короче 10 символов" >&2; exit 2
+MIN_LEN="${CSLVPN_PASSWORD_MIN:-8}"
+if [[ ${#PASSWORD} -lt $MIN_LEN ]]; then
+  echo "пароль должен быть не короче $MIN_LEN символов" >&2; exit 2
 fi
 
 ENV_FILE=/etc/cslvpn/server.env

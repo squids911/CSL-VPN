@@ -1038,8 +1038,8 @@ def settings_change_own_password(
     _check_csrf(request, csrf)
     if not verify_password(current_password, admin.password_hash):
         return _redirect("/settings", err="Текущий пароль указан неверно")
-    if len(new_password) < 10:
-        return _redirect("/settings", err="Новый пароль должен быть не короче 10 символов")
+    if len(new_password) < settings.password_min_length:
+        return _redirect("/settings", err=f"Новый пароль должен быть не короче {settings.password_min_length} символов")
     if new_password != new_password2:
         return _redirect("/settings", err="Пароли не совпадают")
     if new_password == current_password:
@@ -1065,8 +1065,8 @@ def settings_reset_admin_password(
     target = db.get(AdminUser, admin_id)
     if not target:
         raise HTTPException(404)
-    if len(new_password) < 10:
-        return _redirect("/settings", err="Пароль должен быть не короче 10 символов")
+    if len(new_password) < settings.password_min_length:
+        return _redirect("/settings", err=f"Пароль должен быть не короче {settings.password_min_length} символов")
     target.password_hash = hash_password(new_password)
     audit(db, actor=admin.username, action="admin.password.reset", target=target.username)
     db.commit()
@@ -1088,8 +1088,8 @@ def settings_admin_create(
         return _redirect("/settings", err="Неизвестная роль")
     if db.scalar(select(AdminUser).where(AdminUser.username == username.strip())):
         return _redirect("/settings", err="Пользователь уже существует")
-    if len(password) < 10:
-        return _redirect("/settings", err="Пароль должен быть не короче 10 символов")
+    if len(password) < settings.password_min_length:
+        return _redirect("/settings", err=f"Пароль должен быть не короче {settings.password_min_length} символов")
     db.add(AdminUser(username=username.strip(), password_hash=hash_password(password), role=role))
     audit(db, actor=admin.username, action="admin.create", target=username, details=f"role={role}")
     db.commit()
