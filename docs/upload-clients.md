@@ -68,8 +68,10 @@ cd E:\!Github\CSL-VPN-repo
     -Branch arena/4ce070d3-csl-vpn -UseServerToken
 
 # ВАРИАНТ 2: вы скачали zip в браузере (Actions -> запуск -> Artifacts)
+# можно несколько сразу; имена можно не указывать — возьмутся свежие
+# cslvpn-*.zip из Downloads, а скрипт напечатает, что именно нашёл
 .\scripts\Upload-CslVpnClients.ps1 -Server 10.254.100.252 `
-    -ArtifactsZip "$env:USERPROFILE\Downloads\cslvpn-windows-client.zip"
+    -ArtifactsZip cslvpn-windows-client.zip, cslvpn-linux-packages.zip
 
 # ВАРИАНТ 3: несколько zip/файлов распакованы в каталог
 .\scripts\Upload-CslVpnClients.ps1 -Server 10.254.100.252 -ArtifactsDir C:\Temp\artifacts
@@ -89,7 +91,9 @@ cd E:\!Github\CSL-VPN-repo
 > **Совет про копирование команд из чата.** Ссылки из ответов вставляются в
 > терминал как `[файл](http://файл)` — Windows ищет файл со скобками в имени и
 > пишет `No such file or directory`. Копируйте текст из блока кода (кнопка
-> «копировать») или набирайте имя файла вручную.
+> «копировать») или набирайте имя файла вручную. Обёртка выгрузки такие строки
+> понимает сама: `-ArtifactsZip "[a.zip](http://a.zip), [b.zip](http://b.zip)"`
+> разбирается на имена, лишние кавычки и типографские символы снимаются.
 
 ### Если ssh пишет «REMOTE HOST IDENTIFICATION HAS CHANGED»
 
@@ -191,8 +195,13 @@ scp -P 22 CSL-VPN-Artifacts.zip root@<IP srv-vpn>:/root/
 
 # на srv-vpn — разложить из архива (или из распакованного каталога):
 bash /tmp/upload.sh --from-file /root/CSL-VPN-Artifacts.zip
+bash /tmp/upload.sh --from-file /root/cslvpn-windows-client.zip,/root/cslvpn-linux-packages.zip
 bash /tmp/upload.sh --from-dir /root/artifacts
 ```
+
+Проще всего — обёртка из §2а: она скопирует zip на узел и вызовет `--from-file`
+за вас (несколько архивов через запятую); `bash /tmp/upload.sh` — это и есть
+скопированный `scripts/upload-client-artifacts.sh`.
 
 **Нужен `unzip`** (на минимальных серверах его нет): `apt install -y unzip`.
 
