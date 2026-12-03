@@ -38,9 +38,10 @@ while [[ $# -gt 0 ]]; do
     --no-certbot) WITH_CERTBOT=0; shift ;;
     --no-softether) WITH_SOFTETHER=0; shift ;;
     --repo) REPO="$2"; shift 2 ;;
+    --ssh-key) GIT_SSH_KEY="$2"; shift 2 ;;
     --no-git) WITH_GIT=0; shift ;;
     -h|--help)
-      echo "usage: $0 [--domain v.csl.by] [--email admin@csl.by] [--branch <ветка>] [--repo <url>] [--no-git] [--no-certbot] [--no-softether]"
+      echo "usage: $0 [--domain v.csl.by] [--email admin@csl.by] [--branch <ветка>] [--repo <url>] [--ssh-key <ключ>] [--no-git] [--no-certbot] [--no-softether]"
       exit 0 ;;
     *) echo "неизвестный аргумент: $1"; exit 2 ;;
   esac
@@ -54,6 +55,12 @@ WITH_SOFTETHER="${CSLVPN_SOFTETHER:-1}"
 WITH_CERTBOT="${CSLVPN_CERTBOT:-1}"
 # 0 — никогда не трогать git (код уже на месте: залит с ПК или распакован вручную)
 WITH_GIT="${CSLVPN_GIT:-1}"
+GIT_SSH_KEY="${CSLVPN_GIT_SSH_KEY:-}"
+if [[ -n "$GIT_SSH_KEY" ]]; then
+  [[ -f "$GIT_SSH_KEY" ]] || { echo "нет ключа $GIT_SSH_KEY" >&2; exit 2; }
+  # sudo вычищает окружение, поэтому GIT_SSH_COMMAND задаём здесь, а не снаружи
+  export GIT_SSH_COMMAND="ssh -i $GIT_SSH_KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+fi
 
 
 log() { printf '\033[1;34m[cslvpn]\033[0m %s\n' "$*"; }
@@ -90,10 +97,20 @@ elif [[ -d "$APPDIR/.git" ]]; then
   git -C "$APPDIR" fetch --quiet origin "$BRANCH"
   git -C "$APPDIR" checkout --quiet "$BRANCH"
   git -C "$APPDIR" pull --quiet --ff-only origin "$BRANCH"
-elif [[ -f "$APPDIR/server/cslvpn/main.py" ]]; then
-  # Установка прямо на узле: скрипт уже лежит в распакованном каталоге
-  # (копия с ПК или git clone вручную).
-  log "Код уже на месте в $APPDIR — использую его как есть (git не нужен)"
+elif [[ -d "$APPDIR" && -n "$(ls -A "$APPDIR" 2>/dev/null)" ]]; then
+  # Каталог уже занят (остался от прошлой попытки или распакован из архива).
+  # «Усыновляем» его: git init + fetch + checkout -f — файлы из репозитория
+  # обновятся, посторонние останутся, ничего не удаляем.
+  log "Каталог $APPDIR не пуст — подключаю его к git (файлы не удаляю)"
+  git -C "$APPDIR" init --quiet
+  git -C "$APPDIR" remote remove origin >/dev/null 2>&1 || true
+  git -C "$APPDIR" remote add origin "$REPO"
+  if ! git -C "$APPDIR" fetch --quiet --depth 1 origin "$BRANCH"; then
+    die "не удалось получить ветку $BRANCH из $REPO.
+       Приватный репозиторий требует ключ: --ssh-key /root/.ssh/cslvpn_deploy
+       либо токен: --repo \"https://x-access-token:<token>@github.com/squids911/CSL-VPN.git\""
+  fi
+  git -C "$APPDIR" checkout -f -q -B "$BRANCH" FETCH_HEAD
 elif ! git clone --quiet --depth 1 --branch "$BRANCH" "$REPO" "$APPDIR"; then
   # Типичная причина — приватный репозиторий без токена на сервере.
   die "не удалось склонировать $REPO (ветка $BRANCH).

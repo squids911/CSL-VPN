@@ -390,12 +390,65 @@ scp -P 55777 "$env:TEMP\cslvpn-src.tgz" root@37.17.55.196:/tmp/
 mkdir -p /opt/cslvpn && tar -xzf /tmp/cslvpn-src.tgz -C /opt/cslvpn && rm -f /tmp/cslvpn-src.tgz
 ```
 
-### 5.4. Установка (после любого из 5.1–5.3)
+### 5.3b. `/opt/cslvpn` уже существует — «destination path already exists»
+
+Так бывает почти всегда: каталог остался от прошлой попытки, распаковки архива или
+прерванной установки. Удалять его не нужно — есть три спокойных пути.
+
+**А. Просто запустить установщик** — он сам «усыновит» каталог (git init + fetch +
+checkout, посторонние файлы остаются):
+
+```bash
+cd /opt/cslvpn            # там уже лежит scripts/install-server.sh
+bash scripts/install-server.sh --domain v.csl.by --no-certbot \
+     --ssh-key /root/.ssh/cslvpn_deploy
+```
+
+**Б. Довести клонирование руками** (то же самое, но по шагам):
+
+```bash
+cd /opt/cslvpn
+git init
+git remote add origin git@github.com:squids911/CSL-VPN.git
+GIT_SSH_COMMAND='ssh -i /root/.ssh/cslvpn_deploy -o IdentitiesOnly=yes' \
+  git fetch --depth 1 origin arena/4ce070d3-csl-vpn
+git checkout -f -B arena/4ce070d3-csl-vpn FETCH_HEAD
+git log --oneline -1        # видно коммит → всё получилось
+```
+
+**В. Начать с чистого листа** (если в каталоге мусор и он не нужен):
+
+```bash
+cd /opt && mv cslvpn cslvpn.old.$(date +%s)     # не удаляем, а отодвигаем
+GIT_SSH_COMMAND='ssh -i /root/.ssh/cslvpn_deploy -o IdentitiesOnly=yes' \
+  git clone --depth 1 -b arena/4ce070d3-csl-vpn git@github.com:squids911/CSL-VPN.git /opt/cslvpn
+```
+
+Проверка ключа, если `git fetch` ругается на `Permission denied (publickey)`:
+
+```bash
+ssh -i /root/.ssh/cslvpn_deploy -T git@github.com     # ждём: "Hi squids911/CSL-VPN! You've successfully authenticated"
+```
+
+Ключ должен быть добавлен в **Settings → Deploy keys** именно этого репозитория
+(у deploy key нет доступа к другим репозиториям — это нормально).
+
+### 5.4. Установка (после любого из 5.1–5.3b)
 
 ```bash
 cd /opt/cslvpn
 bash scripts/install-server.sh --domain v.csl.by --email admin@csl.by --no-certbot
 ```
+
+Если код тянется по SSH, ключ удобнее передать флагом — `sudo` не сохраняет
+`GIT_SSH_COMMAND` из вашего окружения:
+
+```bash
+bash scripts/install-server.sh --domain v.csl.by --no-certbot --ssh-key /root/.ssh/cslvpn_deploy
+```
+
+Если запуск идёт через `ssh root@… "bash …"`, то `sudo` вообще не нужен — вы уже root,
+и `GIT_SSH_COMMAND='ssh -i …'` доедет до `git` как обычно.
 
 * 10–25 минут: `apt-get`, venv, сборка SoftEther из исходников;
 * `--no-certbot` обязателен — TLS делает Nginx Proxy Manager на другом сервере;
