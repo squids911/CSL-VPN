@@ -201,6 +201,15 @@ Settings → Developer settings → Personal access tokens → Fine-grained toke
 Repository access: только `squids911/CSL-VPN` → Permissions: **Actions: Read-only**
 (+ обязательный Metadata). Затем на узле:
 
+С ПК — одной командой (токен спрашивается скрытым вводом, передаётся по scp,
+в историю и в командную строку не попадает):
+
+```powershell
+& (Get-ChildItem .\scripts\Set-CslVpnGhToken.ps1).FullName -Server 10.254.100.252 -Verify
+```
+
+Прямо на узле — то же самое вручную:
+
 ```bash
 install -m 600 /dev/null ~/.cslvpn-gh-token
 read -rsp "GitHub token: " t && printf '%s' "$t" > ~/.cslvpn-gh-token; echo; unset t
