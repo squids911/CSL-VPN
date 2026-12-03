@@ -53,6 +53,27 @@ def _align_owner(path: Path) -> None:
         pass
 
 
+def apply_server_config(iface: str, conf: Path) -> tuple[bool, str]:
+    """Применяет серверный конфиг WireGuard.
+
+    Поднятый интерфейс — `wg syncconf` (без разрыва сессий), отсутствующий —
+    `wg-quick up` (нужен root). Возвращает (успех, текст ошибки).
+    """
+    if subprocess.run(["ip", "link", "show", iface], capture_output=True).returncode == 0:
+        # wg syncconf не понимает ключи wg-quick (Address, DNS, SaveConfig) —
+        # отдаём ему только то, что понимает wg(8)
+        stripped = subprocess.run(["wg-quick", "strip", str(conf)],
+                                  capture_output=True, text=True)
+        if stripped.returncode != 0:
+            return False, stripped.stderr.strip()
+        res = subprocess.run(["wg", "syncconf", iface, "/dev/stdin"],
+                             input=stripped.stdout, capture_output=True, text=True)
+    else:
+        res = subprocess.run(["wg-quick", "up", str(conf)],
+                             capture_output=True, text=True)
+    return res.returncode == 0, res.stderr.strip()
+
+
 class WireGuardAdapter:
     protocol = "wireguard"
 
@@ -146,14 +167,13 @@ class WireGuardAdapter:
             raise ProtocolError("wg(8) не найден: установите wireguard-tools")
         if not self.config_path.exists():
             raise ProtocolError("конфигурация интерфейса не создана")
-        subprocess.run(
-            ["wg-quick", "down", str(self.iface)], capture_output=True, check=False
-        )
-        res = subprocess.run(
-            ["wg-quick", "up", str(self.iface)], capture_output=True, text=True, check=False
-        )
-        if res.returncode != 0:
-            raise ProtocolError(f"wg-quick up {self.iface}: {res.stderr.strip()}")
+        # Панель работает от сервисного пользователя, а wg-quick требует root:
+        # конфиг применяет таймер cslvpn-wg-sync (раз в 2 минуты).
+        if os.geteuid() != 0:
+            return
+        ok, err = apply_server_config(self.iface, self.config_path)
+        if not ok:
+            raise ProtocolError(f"wg {self.iface}: {err}")
 
     def dump_peer_stats(self) -> dict[str, dict]:
         """Возвращает {public_key: {rx, tx, handshake, endpoint}} для построения статистики."""

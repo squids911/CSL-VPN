@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import argparse
 import logging
-import subprocess
 from datetime import datetime, timezone
 
 from sqlalchemy import select
@@ -21,15 +20,11 @@ from sqlalchemy import select
 from .config import settings
 from .db import SessionLocal
 from .models import Member, Network
-from .protocols import WireGuardAdapter
+from .protocols import WireGuardAdapter, apply_server_config
 from .service import render_network_server_config
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("cslvpn.sync")
-
-
-def _iface_up(iface: str) -> bool:
-    return subprocess.run(["ip", "link", "show", iface], capture_output=True).returncode == 0
 
 
 def sync(dry_run: bool = False) -> int:
@@ -51,21 +46,9 @@ def sync(dry_run: bool = False) -> int:
             if not conf.exists():
                 continue
             try:
-                if _iface_up(iface):
-                    # wg syncconf не понимает ключи wg-quick (Address, DNS,
-                    # SaveConfig) — отдаём ему только то, что понимает wg(8)
-                    stripped = subprocess.run(["wg-quick", "strip", str(conf)],
-                                              capture_output=True, text=True)
-                    if stripped.returncode != 0:
-                        log.error("%s: %s", iface, stripped.stderr.strip())
-                        continue
-                    res = subprocess.run(["wg", "syncconf", iface, "/dev/stdin"],
-                                         input=stripped.stdout, capture_output=True, text=True)
-                else:
-                    res = subprocess.run(["wg-quick", "up", str(conf)],
-                                         capture_output=True, text=True)
-                if res.returncode != 0:
-                    log.error("%s: %s", iface, res.stderr.strip())
+                ok, err = apply_server_config(iface, conf)
+                if not ok:
+                    log.error("%s: %s", iface, err)
                     continue
                 log.info("%s: применено", iface)
                 changed += 1

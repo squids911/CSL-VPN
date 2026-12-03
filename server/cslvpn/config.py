@@ -35,6 +35,10 @@ class Settings:
     # Проверка заголовка Host: "*" — за reverse-proxy с произвольным именем
     # (Nginx Proxy Manager), либо список доменов через запятую.
     trusted_hosts: str = os.getenv("CSLVPN_TRUSTED_HOSTS", "")
+    # Доступ к панели управления: список подсетей через запятую (CIDR).
+    # Пусто — без ограничений. Клиентский API, /install и скачивание файлов
+    # остаются доступными откуда угодно.
+    admin_allowed_nets: str = os.getenv("CSLVPN_ADMIN_ALLOWED_NETS", "")
 
     # --- БД ---
     database_url: str = os.getenv("CSLVPN_DB", "")

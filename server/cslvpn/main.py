@@ -1,11 +1,13 @@
 """Точка входа сервера CSL-VPN."""
 from __future__ import annotations
 
+import ipaddress
 import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -53,6 +55,69 @@ app.add_middleware(
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
+
+# --------------------------------------------------------------------------- #
+# Доступ к панели управления — только с разрешённых подсетей
+# --------------------------------------------------------------------------- #
+def _parse_nets(raw: str) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+    nets = []
+    for item in raw.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        try:
+            nets.append(ipaddress.ip_network(item, strict=False))
+        except ValueError:
+            log.warning("CSLVPN_ADMIN_ALLOWED_NETS: некорректная подсеть %r — пропущена", item)
+    return nets
+
+
+# Список читается при старте; пустой — ограничение выключено.
+ADMIN_ALLOWED_NETS = _parse_nets(settings.admin_allowed_nets)
+
+# Маршруты, которые должны оставаться доступными клиентам откуда угодно:
+# клиентский API, статика, страница установки и скачивание файлов.
+PUBLIC_PREFIXES = ("/static/", "/api/v1/", "/download/")
+PUBLIC_PATHS = {"/install"}
+
+
+def _is_public_path(path: str) -> bool:
+    return path in PUBLIC_PATHS or path.startswith(PUBLIC_PREFIXES)
+
+
+def _client_ip(request) -> str:
+    """IP клиента с учётом обратного прокси.
+
+    Из X-Forwarded-For берём самый правый адрес: его дописывает ближайший прокси
+    (Nginx Proxy Manager). Всё, что левее, мог прислать сам клиент — иначе
+    проверку можно обойти подменой заголовка.
+    """
+    forwarded = request.headers.get("x-forwarded-for", "")
+    parts = [part.strip() for part in forwarded.split(",") if part.strip()]
+    if parts:
+        return parts[-1]
+    return request.client.host if request.client else ""
+
+
+def _ip_allowed(ip: str) -> bool:
+    try:
+        address = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return any(address in net for net in ADMIN_ALLOWED_NETS)
+
+
+@app.middleware("http")
+async def admin_ip_allowlist(request, call_next):
+    """Панель управления и /api/admin — только с подсетей из белого списка."""
+    if ADMIN_ALLOWED_NETS and not _is_public_path(request.url.path):
+        ip = _client_ip(request)
+        if not _ip_allowed(ip):
+            log.warning("панель: доступ запрещён для %s (%s %s)",
+                        ip or "неизвестный адрес", request.method, request.url.path)
+            return PlainTextResponse("Forbidden", status_code=403)
+    return await call_next(request)
+
 
 @app.middleware("http")
 async def ensure_csrf_cookie(request, call_next):
