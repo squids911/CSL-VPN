@@ -33,7 +33,7 @@ check-wxs:
 check-upload:
 	bash -n scripts/upload-client-artifacts.sh
 	./scripts/upload-client-artifacts.sh --help >/dev/null
-	python3 scripts/check-ps1.py scripts/Upload-CslVpnClients.ps1 2>/dev/null || true
+	python3 scripts/check-ps1.py scripts/Upload-CslVpnClients.ps1
 	@echo "upload-client-artifacts.sh: OK"
 
 check-gui:
