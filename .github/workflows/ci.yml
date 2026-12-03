@@ -138,11 +138,30 @@ jobs:
           dotnet tool install --global wix
           echo "$env:USERPROFILE\.dotnet\tools" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
+      # Логи job'ов в этом репозитории через API не читаются (блоб-хранилище
+      # GitHub отдаёт EOF), поэтому хвост лога сборки печатаем аннотациями
+      # check-run — они доступны и видны в интерфейсе PR/Actions.
       - name: Сборка (PyInstaller + MSI + Setup.exe)
         shell: pwsh
         run: |
           $version = if ("${{ vars.CSLVPN_VERSION }}") { "${{ vars.CSLVPN_VERSION }}" } else { "0.1.0" }
-          ./scripts/build-client-windows.ps1 -Version $version -ServerUrl "https://v.csl.by"
+          $log = Join-Path $env:RUNNER_TEMP "win-build.log"
+          $code = 0
+          try {
+            & ./scripts/build-client-windows.ps1 -Version $version -ServerUrl "https://v.csl.by" *>&1 |
+              Tee-Object -FilePath $log
+            if (-not $?) { $code = 1 }
+          } catch {
+            Write-Host "::error::Исключение: $($_.Exception.Message)"
+            $code = 1
+          }
+          if ($code -ne 0) {
+            $bad = Select-String -Path $log -Pattern "error|Error|ERROR|не удалось|Traceback|Exception|cannot|Cannot|failed" -SimpleMatch:$false |
+              Select-Object -Last 12
+            foreach ($m in $bad) { Write-Host "::error::лог: $($m.Line.Trim())" }
+            Get-Content $log -Tail 15 | ForEach-Object { Write-Host "::error::хвост: $_" }
+            throw "Сборка Windows-клиента не удалась (см. аннотации)"
+          }
 
       - name: Проверка содержимого сборки
         shell: pwsh
@@ -183,8 +202,15 @@ jobs:
 
       - name: Сборка .rpm
         run: |
-          sudo apt-get install -y -qq rpm
-          ./scripts/build-client-rpm.sh "${CSLVPN_VERSION:-0.1.0}"
+          set -o pipefail
+          log=/tmp/rpm-build.log
+          if ! ./scripts/build-client-rpm.sh "${CSLVPN_VERSION:-0.1.0}" 2>&1 | tee "$log"; then
+            grep -iE "error|ошибка|not found|cannot|не найден|No such" "$log" | tail -12 | while IFS= read -r l; do
+              echo "::error::rpm: ${l}"
+            done
+            tail -15 "$log" | while IFS= read -r l; do echo "::error::rpm хвост: ${l}"; done
+            exit 1
+          fi
 
       - name: Проверка пакетов
         run: |
