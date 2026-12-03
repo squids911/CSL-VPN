@@ -160,8 +160,19 @@ _NATIVE_ALLOW_HINT = "вызывайте через Invoke-Native или Get-Nat
 
 def check_native_calls(text: str) -> list[str]:
     problems: list[str] = []
+    in_block = False
     for no, line in enumerate(text.splitlines(), 1):
-        if line.lstrip().startswith("#"):
+        stripped = line.lstrip()
+        # блок-комментарий <# ... #> и строчные комментарии не проверяем
+        if in_block:
+            if "#>" in line:
+                in_block = False
+            continue
+        if stripped.startswith("<#"):
+            if "#>" not in line:
+                in_block = True
+            continue
+        if stripped.startswith("#"):
             continue
         # внутри функций-обёрток запрет не действует
         if "& $exe @rest" in line or "$exe @rest" in line:
