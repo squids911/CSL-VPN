@@ -17,8 +17,10 @@ Restart=always
 RestartSec=3
 NoNewPrivileges=false
 AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+# Данные — /var/lib/cslvpn (CSLVPN_DATA), конфиги WireGuard — /etc/wireguard.
+# В каталог кода (/opt/cslvpn) процесс не пишет: он принадлежит root.
 StateDirectory=cslvpn
-ReadWritePaths=/opt/cslvpn/data /etc/wireguard
+ReadWritePaths=/var/lib/cslvpn /etc/wireguard /etc/ipsec.d/cslvpn /etc/xl2tpd/cslvpn.d
 
 [Install]
 WantedBy=multi-user.target

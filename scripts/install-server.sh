@@ -74,9 +74,12 @@ fi
 python3 -m venv "$APPDIR/.venv"
 "$APPDIR/.venv/bin/pip" install --quiet --upgrade pip wheel
 "$APPDIR/.venv/bin/pip" install --quiet -r "$APPDIR/server/requirements.txt"
-chown -R cslvpn:cslvpn "$APPDIR"
-mkdir -p /var/lib/cslvpn /etc/cslvpn "$APPDIR/data/downloads"
-chown -R cslvpn:cslvpn /var/lib/cslvpn "$APPDIR/data"
+# Код и venv принадлежат root (служба работает под cslvpn: чтение достаточно, а
+# писать в свой код процесс не должен). Данные — только cslvpn.
+chown -R root:root "$APPDIR"
+chmod -R go-w "$APPDIR" 2>/dev/null || true
+mkdir -p /var/lib/cslvpn /etc/cslvpn /var/lib/cslvpn/downloads
+chown -R cslvpn:cslvpn /var/lib/cslvpn
 
 # ---------------------------------------------------------------- секреты
 if [[ ! -f /etc/cslvpn/server.env ]]; then
@@ -116,6 +119,19 @@ install -m 644 "$APPDIR/deploy/server/cslvpn-server.service" /etc/systemd/system
 install -m 644 "$APPDIR/deploy/server/cslvpn-wg-sync.service" /etc/systemd/system/ 2>/dev/null || true
 install -m 644 "$APPDIR/deploy/server/cslvpn-wg-sync.timer" /etc/systemd/system/ 2>/dev/null || true
 systemctl daemon-reload
+
+# Проверяем, что приложение вообще импортируется с боевыми переменными окружения:
+# иначе служба будет молча перезапускаться, а причина останется в журнале.
+log "Проверка приложения (import cslvpn.main от пользователя cslvpn)"
+if ! ( set -a; . /etc/cslvpn/server.env; set +a; \
+       cd "$APPDIR/server" && sudo -u cslvpn -E "$APPDIR/.venv/bin/python" -c 'import cslvpn.main' ) \
+       2>/tmp/cslvpn-import.log; then
+  tail -20 /tmp/cslvpn-import.log
+  die "приложение не стартует (см. traceback выше). Исправьте и запустите установку снова."
+fi
+rm -f /tmp/cslvpn-import.log
+log "Импорт успешен, запускаю службу"
+
 systemctl enable --now cslvpn-server.service
 systemctl enable --now cslvpn-wg-sync.timer 2>/dev/null || true
 

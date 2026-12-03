@@ -183,6 +183,29 @@ sudo ./scripts/install-server.sh --no-softether   # пропустить сбо�
 нет `cmake` (ставится установщиком), нет места на диске (`df -h`), старый компилятор.
 Повторный запуск `install-server.sh` безопасен: уже собранный SoftEther пропускается.
 
+## 5.2. Если панель не запускается (`status=1/FAILURE`)
+
+Установщик теперь сам проверяет импорт приложения **до** запуска службы и печатает
+traceback. Ручная диагностика одной командой (секреты не выводятся):
+
+```bash
+sudo bash /opt/cslvpn/deploy/server/cslvpn-diagnose.sh
+```
+
+Что скрипт показывает: версии, состояние служб, последние 60 строк журнала,
+прямой запуск `import cslvpn.main` с боевыми переменными, права на файлы, порты,
+SoftEther (`vpnserver`/`vpncmd`), WireGuard, IPsec, NAT/`ip_forward`, место на диске.
+
+Быстрая проверка вручную:
+
+```bash
+journalctl -u cslvpn-server -n 40 --no-pager      # traceback
+sudo -u cslvpn bash -c 'set -a; . /etc/cslvpn/server.env; set +a; cd /opt/cslvpn/server && /opt/cslvpn/.venv/bin/python -c "import cslvpn.main"'
+```
+
+Права: каталог кода `/opt/cslvpn` принадлежит **root**, служба работает под `cslvpn`
+(ей достаточно чтения), данные — `/var/lib/cslvpn` (владелец `cslvpn`).
+
 ## 6. PostgreSQL вместо SQLite (свыше ~500 устройств)
 
 ```bash

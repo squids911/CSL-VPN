@@ -170,7 +170,14 @@ echo "=======================  ПРОВЕРКА  ======================="
 set +e
 systemctl --no-pager --lines=0 status cslvpn-server
 echo "--- health"
-curl -fsS http://127.0.0.1:8080/api/v1/health; echo
+if ! curl -fsS http://127.0.0.1:8080/api/v1/health; then
+  echo
+  echo "!!! панель не отвечает — последние строки журнала с ошибкой:"
+  journalctl -u cslvpn-server -n 40 --no-pager | tail -40
+  echo
+  echo "Полная диагностика: sudo bash /opt/cslvpn/deploy/server/cslvpn-diagnose.sh"
+fi
+echo
 echo "--- вход в панель"
 $SUDO grep -E '^CSLVPN_ADMIN_(USER|PASSWORD)=' /etc/cslvpn/server.env
 echo "--- адреса узла"
