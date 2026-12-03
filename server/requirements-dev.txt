@@ -1,0 +1,6 @@
+-r requirements.txt
+pytest>=8
+# starlette TestClient: в новых версиях starlette требуется httpx2,
+# в старых — httpx. Ставим оба, лишний просто не используется.
+httpx2>=2.0 ; python_version >= "3.10"
+httpx>=0.27
