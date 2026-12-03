@@ -68,8 +68,29 @@ sudo cp deploy/server/cslvpn-server.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now cslvpn-server
 ```
 
-nginx: скопируйте `deploy/server/nginx-cslvpn.conf`, замените `__DOMAIN__`, включите сайт,
-затем `sudo certbot --nginx -d v.csl.by`.
+TLS: на узле nginx/certbot не требуются — сертификатом и публичным адресом занимается
+**Nginx Proxy Manager** (см. раздел 3.1). `deploy/server/nginx-cslvpn.conf` остаётся как
+вариант для «ручного» nginx без NPM.
+
+### 3.1. TLS через Nginx Proxy Manager (принятая схема)
+
+```
+Клиент ──HTTPS(443)──▶ Nginx Proxy Manager (сертификат Let's Encrypt) ──HTTP(8080)──▶ cslvpn-server
+                                                                                     └── WireGuard / SoftEther / L2TP/IPsec
+```
+
+1. Поддомен (например `v.csl.by`) должен указывать A-записью на узел — **заведён**.
+2. В NPM: **Hosts → Proxy Hosts → Add Proxy Host**
+   * Domain Names: `v.csl.by`
+   * Scheme: `http`, Forward Hostname: IP узла (внутренний), Forward Port: `8080`
+   * ✅ **Block Common Exploits**, ✅ **Websockets Support**
+   * SSL: Request a new certificate (Let's Encrypt), Force SSL, HTTP/2
+   * Advanced: `client_max_body_size 20m;`
+3. На узле панель слушает `0.0.0.0:8080` (юнит `cslvpn-server.service`), ufw открывает `8080/tcp`.
+4. Проверка: `curl -sI https://v.csl.by/login` → `200`, `curl -s https://v.csl.by/api/v1/health`.
+
+Адрес панели для клиентов и endpoint протоколов — `v.csl.by`; при недоступности DNS
+конфиги используют IP узла.
 
 ## 4. Переменные окружения
 
@@ -84,10 +105,11 @@ nginx: скопируйте `deploy/server/nginx-cslvpn.conf`, замените 
 | `CSLVPN_SE_MODE` | `lab` | `real` — управлять SoftEther через `vpncmd` |
 | `CSLVPN_L2TP_MODE` | `lab` | `real` — применять нативный L2TP/IPsec (xl2tpd+strongSwan) |
 | `CSLVPN_MASTER_PASSWORD_REQUIRED` | `1` | `0` — разрешить сети без мастер-пароля |
-| `CSLVPN_SSTP_PORT` | `443` | порт SSTP для новых сетей (443 занят HTTPS панели → 4443/992) |
+| `CSLVPN_SSTP_PORT` | `4443` | порт SSTP для новых сетей (443 занят Nginx Proxy Manager) |
 | `CSLVPN_WG_PORT` | `51820` | базовый UDP-порт (сеть N → 51820+N) |
 | `CSLVPN_COOKIE_SECURE` | `0` | `1` за HTTPS |
 | `CSLVPN_DEMO` | `1` | демо-сети; **выключить в бою** |
+| `CSLVPN_TRUSTED_HOSTS` | пусто | `*` за Nginx Proxy Manager или список доменов через запятую |
 | `CSLVPN_STORE_KEYS` | `1` | хранить приватные ключи клиентов в зашифрованном виде |
 
 ## 5. Нативный L2TP/IPsec (отдельно от SoftEther)
@@ -99,10 +121,13 @@ sudo ./deploy/server/cslvpn-l2tp-setup.sh   # повторный запуск б
 
 Скрипт ставит `xl2tpd`/`strongSwan`, добавляет в `/etc/ipsec.conf` и `/etc/ipsec.secrets`
 строки `include /etc/ipsec.d/cslvpn/*` (с пометкой `cslvpn managed`, перед правкой — `.bak`),
-включает `ip_forward`, NAT `10.255.0.0/16` и порты `500/4500/1701 udp`.
+готовит `/etc/xl2tpd/cslvpn.d/`, открывает порты `500/4500/1701 udp`.
+
+**NAT и `ip_forward` не включаются**: VPN нужен только для связанности устройств внутри
+подсети по IP-адресам. Если NAT `10.255.0.0/16` остался от прежней версии — скрипт его удаляет.
 
 Файлы конкретных сетей генерирует приложение при `CSLVPN_L2TP_MODE=real`:
-`/etc/ipsec.d/cslvpn/<slug>.conf`, `/etc/xl2tpd/xl2tpd-<slug>.conf`,
+`/etc/ipsec.d/cslvpn/<slug>.conf`, `/etc/xl2tpd/cslvpn.d/<slug>.conf`,
 `/etc/ppp/options.cslvpn-<slug>`, `/etc/ppp/chap-secrets.d/<slug>`.
 PSK — на сеть (виден в панели), учётные записи — по устройству (MSCHAPv2).
 
@@ -154,8 +179,9 @@ sudo tar czf /root/cslvpn-$(date +%F).tgz /var/lib/cslvpn /etc/cslvpn /etc/wireg
 |---|---|
 | «wg(8) не найден» в панели | не установлен `wireguard-tools` → `apt install wireguard-tools` |
 | интерфейс не поднимается | `wg-quick up /etc/wireguard/cslN.conf` вручную, смотреть вывод |
-| SSTP и панель делят 443 | на одном IP порт занят nginx | панель → Сеть → «Протоколы и порты» → SSTP **4443** (или `CSLVPN_SSTP_PORT=4443` до создания сетей) |
-| `certbot` не выпустил сертификат | нет A-записи `v.csl.by` → DNS, затем `certbot --nginx -d v.csl.by` |
+| SSTP и панель делят 443 | 443/tcp занят Nginx Proxy Manager | SSTP по умолчанию **4443** (`CSLVPN_SSTP_PORT`), в панели порт узловых протоколов не меняется |
+| панель не открывается по домену | в Nginx Proxy Manager прокси на `http://<IP узла>:8080`, WebSocket-поддержка включена, `CSLVPN_TRUSTED_HOSTS=*` |
+| `certbot` не выпустил сертификат | сертификат выписывается в Nginx Proxy Manager (Let's Encrypt, DNS-01/HTTP-01), на узле certbot не нужен |
 | клиенты не подключаются по L2TP | открыть `500/udp`, `4500/udp`, `1701/udp`; в Windows разрешить IPsec-службу |
 | панель отдаёт 500 после обновления | `journalctl -u cslvpn-server`; чаще всего несовпадение схемы БД (пересоздать dev-БД) |
 | SoftEther не отвечает | `systemctl status softether-vpnserver`, логи в `/usr/local/vpnserver/server_log/` |

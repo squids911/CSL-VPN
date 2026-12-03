@@ -14,7 +14,7 @@ APP_NAME = "CSL-VPN"
 # Каталог протоколов (единый для GUI и CLI; порядок = порядок в интерфейсе).
 PROTOCOLS = [
     ("wireguard", "WireGuard (UDP) — максимальная скорость"),
-    ("softether-sstp", "SSTP/443 — обход блокировок DPI"),
+    ("softether-sstp", "SSTP (TLS) — обход блокировок DPI"),
     ("softether-l2tp", "L2TP/IPsec (SoftEther) + IPsec PSK"),
     ("l2tp-ipsec", "L2TP/IPsec (нативный, сервер xl2tpd)"),
     ("softether-openvpn", "OpenVPN (SoftEther)"),

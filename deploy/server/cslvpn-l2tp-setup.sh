@@ -6,9 +6,12 @@
 # Что делает:
 #   * ставит xl2tpd и strongSwan (если ещё нет);
 #   * включает charon, PPP-модули, sysctl для L2TP;
-#   * создаёт каталоги и подключает сгенерированные CSL-VPN файлы (include);
+#   * подключает каталоги, куда приложение пишет файлы сетей:
+#       /etc/ipsec.d/cslvpn/*.conf|*.secrets, /etc/xl2tpd/cslvpn.d/*.conf,
+#       /etc/ppp/chap-secrets.d/*;
 #   * открывает UDP 500/4500/1701 в ufw;
-#   * разрешает форвардинг L2TP-подсети.
+#   * НЕ включает NAT и не проксирует ARP: сеть нужна только для связанности
+#     устройств внутри подсети по IP (решение заказчика от 03.12.2026).
 # Файлы конкретных сетей генерирует приложение (NativeL2TPAdapter) в режиме real.
 set -Eeuo pipefail
 
@@ -45,13 +48,18 @@ if ! grep -q "cslvpn managed" "$SECRETS" 2>/dev/null; then
 fi
 
 # ---------------------------------------------------------------- xl2tpd
-# CSL-VPN генерирует отдельные /etc/xl2tpd/xl2tpd-<net>.conf; основной конфиг
-# должен подключать их как отдельные LNS через отдельные конфиги (см. документацию),
-# для простоты используем один глобальный xl2tpd с портом 1701 и include-директорией.
-install -d -m 755 /etc/xl2tpd
+# CSL-VPN пишет конфиг каждой сети в /etc/xl2tpd/cslvpn.d/<slug>.conf.
+# xl2tpd не умеет include — поэтому основной файл собирается из этих фрагментов.
+install -d -m 755 /etc/xl2tpd /etc/xl2tpd/cslvpn.d
 if ! grep -q "cslvpn managed" /etc/xl2tpd/xl2tpd.conf 2>/dev/null; then
   cp -a /etc/xl2tpd/xl2tpd.conf "/etc/xl2tpd/xl2tpd.conf.cslvpn.bak" 2>/dev/null || true
-  log "xl2tpd.conf будет перезаписан CSL-VPN при создании сетей (режим real)"
+  cat > /etc/xl2tpd/xl2tpd.conf <<'EOF'
+; # cslvpn managed — файл пересобирается CSL-VPN, правки вручную будут потеряны
+[global]
+port = 1701
+access control = no
+EOF
+  log "xl2tpd.conf приведён к управляемому виду (фрагменты сетей — /etc/xl2tpd/cslvpn.d)"
 fi
 
 # PPP: chap-secrets собирается из файлов сетей
@@ -66,7 +74,8 @@ fi
 
 # ---------------------------------------------------------------- ядро/сеть
 cat > /etc/sysctl.d/91-cslvpn-l2tp.conf <<'EOF'
-net.ipv4.ip_forward=1
+# Транзит не нужен: сервер только принимает туннели своей подсети.
+# rp_filter=2 — свободная маршрутизация ответов клиентам из пула L2TP.
 net.ipv4.conf.all.accept_redirects=0
 net.ipv4.conf.all.send_redirects=0
 net.ipv4.conf.default.rp_filter=2
@@ -74,11 +83,13 @@ net.ipv4.conf.all.rp_filter=2
 EOF
 sysctl --system >/dev/null
 
-# NAT для L2TP-клиентов (адреса из пула 10.255.0.0/16)
+# Если NAT для 10.255.0.0/16 остался от предыдущих версий — убираем.
 IFACE="$(ip route show default | awk '/default/ {print $5; exit}')"
-if [[ -n "$IFACE" ]] && ! iptables -t nat -C POSTROUTING -s 10.255.0.0/16 -o "$IFACE" -j MASQUERADE 2>/dev/null; then
-  iptables -t nat -A POSTROUTING -s 10.255.0.0/16 -o "$IFACE" -j MASQUERADE
-  log "Добавлен NAT 10.255.0.0/16 → $IFACE"
+if [[ -n "$IFACE" ]]; then
+  while iptables -t nat -C POSTROUTING -s 10.255.0.0/16 -o "$IFACE" -j MASQUERADE 2>/dev/null; do
+    iptables -t nat -D POSTROUTING -s 10.255.0.0/16 -o "$IFACE" -j MASQUERADE || break
+    log "Удалён NAT 10.255.0.0/16 → $IFACE (транзит в интернет отключён)"
+  done
   command -v netfilter-persistent >/dev/null && netfilter-persistent save >/dev/null || true
 fi
 
@@ -95,5 +106,5 @@ if command -v ufw >/dev/null; then
   ufw allow 1701/udp >/dev/null 2>&1 || true
 fi
 
-log "L2TP/IPsec готов: strongSwan + xl2tpd, порты UDP 500/4500/1701"
+log "L2TP/IPsec готов: strongSwan + xl2tpd, порты UDP 500/4500/1701, без NAT"
 log "IPsec: ipsec statusall · xl2tpd: journalctl -u xl2tpd -n 30"

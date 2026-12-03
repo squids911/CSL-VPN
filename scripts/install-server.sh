@@ -41,7 +41,6 @@ apt-get update -qq
 apt-get install -y -qq \
   python3 python3-venv python3-pip git curl ca-certificates \
   wireguard wireguard-tools iptables nftables iproute2 \
-  nginx certbot python3-certbot-nginx \
   strongswan strongswan-pki libstrongswan-extra-plugins xl2tpd ppp libcharon-extra-plugins \
   build-essential libssl-dev libsodium-dev libreadline-dev zlib1g-dev \
   chrony unattended-upgrades
@@ -90,6 +89,9 @@ CSLVPN_MASTER_PASSWORD_REQUIRED=1
 CSLVPN_COOKIE_SECURE=1
 CSLVPN_DEMO=0
 CSLVPN_WG_PORT=$WG_PORT_BASE
+# SSL-порт 443 занят Nginx Proxy Manager → SSTP слушает 4443 (меняется в панели)
+CSLVPN_SSTP_PORT=${CSLVPN_SSTP_PORT:-4443}
+CSLVPN_TRUSTED_HOSTS=*
 EOF
   chmod 600 /etc/cslvpn/server.env
   chown root:root /etc/cslvpn/server.env
@@ -108,10 +110,15 @@ systemctl enable --now cslvpn-server.service
 systemctl enable --now cslvpn-wg-sync.timer 2>/dev/null || true
 
 # ---------------------------------------------------------------- WireGuard
-log "Подготовка ядра и iptables для WireGuard"
+log "Подготовка ядра для WireGuard"
 install -d -m 700 /etc/wireguard
-echo "net.ipv4.ip_forward=1" > /etc/sysctl.d/90-cslvpn.conf
-echo "net.ipv6.conf.all.forwarding=0" >> /etc/sysctl.d/90-cslvpn.conf
+# Транзит между сетями и NAT не включаем: VPN нужен только для связанности
+# устройств внутри подсетей (решение заказчика). Маршрутизацию внутри одной
+# подсети обеспечивает сам интерфейс сети, ip_forward для этого не нужен.
+cat > /etc/sysctl.d/90-cslvpn.conf <<'SYSCTL'
+net.ipv4.ip_forward=0
+net.ipv6.conf.all.forwarding=0
+SYSCTL
 sysctl --system >/dev/null
 
 # ---------------------------------------------------------------- Нативный L2TP/IPsec
@@ -138,24 +145,25 @@ if [[ "$WITH_SOFTETHER" == "1" ]]; then
   fi
 fi
 
-# ---------------------------------------------------------------- nginx + TLS
-log "Настройка nginx для $DOMAIN"
-sed "s/__DOMAIN__/$DOMAIN/g" "$APPDIR/deploy/server/nginx-cslvpn.conf" \
-  > "/etc/nginx/sites-available/cslvpn.conf"
-ln -sf /etc/nginx/sites-available/cslvpn.conf /etc/nginx/sites-enabled/cslvpn.conf
-rm -f /etc/nginx/sites-enabled/default
-nginx -t && systemctl reload nginx
-
+# ---------------------------------------------------------------- TLS
+# TLS обслуживает внешний Nginx Proxy Manager (свой сертификат), поэтому на узле
+# нет ни nginx, ни certbot: приложение слушает 8080 и доступно напрямую по IP.
+# Проверка host-заголовка отключена, чтобы работать за reverse-proxy заказчика.
+if grep -q "^CSLVPN_TRUSTED_HOSTS=" /etc/cslvpn/server.env 2>/dev/null; then
+  sed -i "s|^CSLVPN_TRUSTED_HOSTS=.*|CSLVPN_TRUSTED_HOSTS=*|" /etc/cslvpn/server.env
+else
+  echo "CSLVPN_TRUSTED_HOSTS=*" >> /etc/cslvpn/server.env
+fi
 if [[ "$WITH_CERTBOT" == "1" ]]; then
-  log "Выпуск сертификата Let's Encrypt"
-  certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos -m "$EMAIL" --redirect || \
-    log "certbot не смог выпустить сертификат — настройте DNS A-запись $DOMAIN и повторите: certbot --nginx -d $DOMAIN"
+  log "TLS настраивается на внешнем Nginx Proxy Manager ($DOMAIN → $APPDIR, порт 8080)"
 fi
 
 # ---------------------------------------------------------------- firewall
 log "Настройка ufw"
 if command -v ufw >/dev/null; then
   ufw allow 22/tcp >/dev/null || true
+  # 8080 — панель (её проксирует Nginx Proxy Manager), 80/443 — для будущего DNS-01/ACME
+  ufw allow 8080/tcp >/dev/null || true
   ufw allow 80/tcp >/dev/null || true
   ufw allow 443/tcp >/dev/null || true
   ufw allow 443/udp >/dev/null || true
@@ -168,5 +176,6 @@ if command -v ufw >/dev/null; then
   ufw --force enable >/dev/null || true
 fi
 
-log "Готово. Панель: https://$DOMAIN  (логин admin, пароль — в /etc/cslvpn/server.env)"
-log "Проверка: curl -s https://$DOMAIN/api/v1/health"
+log "Готово. Панель на узле: http://$(hostname -I | awk '{print $1}'):8080  (логин admin, пароль — в /etc/cslvpn/server.env)"
+log "Внешний адрес https://$DOMAIN настраивается в Nginx Proxy Manager: proxy_pass http://<IP узла>:8080"
+log "Проверка: curl -s http://127.0.0.1:8080/api/v1/health"

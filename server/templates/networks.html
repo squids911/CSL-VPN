@@ -54,8 +54,9 @@
         <label>Подсказка (видна в клиенте) <input name="master_password_hint" placeholder="у администратора офиса"></label>
         <p class="hint">Один пароль на все устройства сети. Меняется в любой момент на странице сети.</p>
       </fieldset>
-      <label class="check"><input type="checkbox" name="allow_internet" checked> Выход в интернет через VPN (full-tunnel)</label>
-      <label class="check"><input type="checkbox" name="allow_lan"> Доступ к локальным сетям клиентов (allow-lan)</label>
+      <p class="hint">Устройства сети видят друг друга по IP внутри выбранной подсети.
+        Выход в интернет через VPN не предоставляется.</p>
+      <label class="check"><input type="checkbox" name="allow_lan"> Доступ к локальным сетям клиентов (необязательно)</label>
       <label class="check"><input type="checkbox" name="is_hidden"> Скрытая сеть (только по приглашению)</label>
       <button class="btn primary" type="submit">Создать сеть</button>
     </form>

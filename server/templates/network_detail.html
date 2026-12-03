@@ -47,18 +47,24 @@
           <thead><tr><th>Вкл.</th><th>Протокол</th><th>Порт</th><th>Транспорт</th><th>Режим</th></tr></thead>
           <tbody>
           {% for l in network.listeners %}
+            {% set fixed_port = l.protocol in fixed_port_protocols %}
             <tr>
               <td><input type="checkbox" name="enabled_{{ l.id }}" {% if l.enabled %}checked{% endif %}></td>
               <td><span class="tag proto">{{ protocol_labels.get(l.protocol, l.protocol) }}</span></td>
+              {% if fixed_port %}
+              <td class="mono">{{ l.port }} <span class="muted">(общий)</span></td>
+              {% else %}
               <td><input name="port_{{ l.id }}" value="{{ l.port }}" class="mono" style="width:90px"></td>
+              {% endif %}
               <td class="mono">{{ all_protocols.get(l.protocol, {}).get('transport', '') }}</td>
               <td class="muted">{{ l.mode }}</td>
             </tr>
           {% endfor %}
           </tbody>
         </table>
-        <p class="hint">Порт 443 по умолчанию занят HTTPS панели: для SSTP удобно 4443 или 992.
-          Нативный L2TP слушает 1701/udp вместе с IPsec (500/4500/udp) — эти порты общие для узла.</p>
+        <p class="hint">SSTP по умолчанию 4443: 443/tcp занят Nginx Proxy Manager.
+          Порт 1701/udp у SoftEther-L2TP и UDP 500/4500 у нативного L2TP — общие для узла,
+          поэтому не меняются. Остальные порты можно задать для каждой сети отдельно.</p>
         <button class="btn primary" type="submit">Сохранить порты</button>
       </form>
       {% else %}
@@ -110,8 +116,10 @@
       <label>Описание <input name="description" value="{{ network.description }}"></label>
       <label>DNS клиентов <input name="dns_servers" value="{{ network.dns_servers }}" class="mono"></label>
       <label>Сплит-туннель <input name="split_tunnel_cidrs" value="{{ network.split_tunnel_cidrs }}" class="mono"></label>
-      <label class="check"><input type="checkbox" name="allow_internet" {% if network.allow_internet %}checked{% endif %}> Выход в интернет через VPN</label>
-      <label class="check"><input type="checkbox" name="allow_lan" {% if network.allow_lan %}checked{% endif %}> Доступ к локальной сети клиента</label>
+      <p class="hint">Сеть обеспечивает только связанность устройств внутри подсети
+        <code class="mono">{{ network.cidr }}</code> по IP-адресам. Маршрута в интернет и
+        транзита в другие подсети нет.</p>
+      <label class="check"><input type="checkbox" name="allow_lan" {% if network.allow_lan %}checked{% endif %}> Доступ к локальной сети клиента (необязательно)</label>
       <label class="check"><input type="checkbox" name="is_hidden" {% if network.is_hidden %}checked{% endif %}> Скрытая сеть</label>
       <label class="check"><input type="checkbox" name="is_active" {% if network.is_active %}checked{% endif %}> Сеть активна</label>
       <button class="btn primary" type="submit">Сохранить</button>

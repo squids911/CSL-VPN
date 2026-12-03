@@ -51,6 +51,36 @@ def init_db() -> None:
     from . import models  # noqa: F401  (регистрация метаданных)
 
     Base.metadata.create_all(bind=engine)
+    _migrate()
+
+
+# Минимальные миграции для существующих установок (SQLite/PostgreSQL).
+# Полноценный Alembic не нужен: изменения аддитивные и проверяются по схеме.
+_ADDITIVE_COLUMNS = {
+    "networks": {"allow_internet": "BOOLEAN DEFAULT 0"},
+}
+
+
+def _migrate() -> None:
+    from sqlalchemy import inspect, text
+
+    inspector = inspect(engine)
+    tables = set(inspector.get_table_names())
+    with engine.begin() as conn:
+        for table, columns in _ADDITIVE_COLUMNS.items():
+            if table not in tables:
+                continue
+            existing = {c["name"] for c in inspector.get_columns(table)}
+            for name, ddl in columns.items():
+                if name not in existing:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+
+    # Решение заказчика: VPN нужен только для связанности внутри подсетей.
+    # Установки, созданные с прежним значением по умолчанию (full-tunnel),
+    # переводим в режим «только сеть», NAT больше не настраивается.
+    with engine.begin() as conn:
+        if "networks" in tables:
+            conn.execute(text("UPDATE networks SET allow_internet = 0 WHERE allow_internet <> 0"))
 
 
 class UTCDateTime(TypeDecorator):

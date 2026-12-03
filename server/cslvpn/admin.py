@@ -275,7 +275,8 @@ def networks_create(
             name=name,
             cidr=cidr,
             description=description,
-            allow_internet=bool(allow_internet),
+            # Транзит в интернет не предоставляется (поле оставлено для совместимости форм)
+            allow_internet=False,
             allow_lan=bool(allow_lan),
             dns_servers=dns_servers or "1.1.1.1",
             split_tunnel_cidrs=split_tunnel_cidrs,
@@ -313,6 +314,7 @@ def network_detail(
         "network_detail.html",
         _ctx(
             request, admin, "networks", network=net, members=members, tokens=tokens,
+            fixed_port_protocols=FIXED_PORT_PROTOCOLS,
             server_pubkey=keys.public_key, capacity=ipam.host_capacity(net.cidr),
             ipam_used=len(members), wg_port=next(
                 (l.port for l in net.listeners if l.protocol == "wireguard"), 0
@@ -343,7 +345,8 @@ def network_update(
         raise HTTPException(404)
     net.name = name
     net.description = description
-    net.allow_internet = bool(allow_internet)
+    # VPN = только связанность внутри подсети; поле в форме больше не показывается
+    net.allow_internet = False
     net.allow_lan = bool(allow_lan)
     net.dns_servers = dns_servers
     net.split_tunnel_cidrs = split_tunnel_cidrs
@@ -380,8 +383,12 @@ def network_delete(
 
 
 # Протоколы, у которых порт уникален для каждой сети (остальные слушают один общий
-# порт узла: SSTP/443, OpenVPN/1194, SE-UDP/5555, L2TP/1701 — там порт общий).
-PER_NETWORK_PORT_PROTOCOLS = {"wireguard", "l2tp-ipsec"}
+# порт узла: SSTP, OpenVPN/1194, SE-UDP/5555, L2TP/1701 — там порт общий).
+PER_NETWORK_PORT_PROTOCOLS = {"wireguard"}
+
+# Порты, привязанные к узлу, а не к сети: SSTP/OpenVPN/SE-UDP/SoftEther-L2TP делят
+# общий SSL/UDP-порт, а нативный L2TP работает поверх общего IKE (UDP 500).
+FIXED_PORT_PROTOCOLS = set(ALL_PROTOCOLS) - PER_NETWORK_PORT_PROTOCOLS
 
 
 def all_protocols_transport(protocol: str) -> str:
@@ -436,14 +443,29 @@ async def network_listeners(
                 )
         if new_port == 22:
             return _redirect(f"/networks/{net_id}", err="Порт 22 зарезервирован под SSH")
+        if lst.protocol in FIXED_PORT_PROTOCOLS and new_port != ports_by_id[lst.id]:
+            return _redirect(
+                f"/networks/{net_id}",
+                err=f"Порт протокола «{PROTOCOL_LABELS.get(lst.protocol, lst.protocol)}» "
+                    f"общий для узла и не меняется",
+            )
         wanted[lst.id] = new_port
-    # порты других сетей учитываем отдельно по транспорту: 1701/udp у L2TP-сетей
-    # повторяется легитимно, а 443/tcp у SSTP — нет
+    # Один и тот же порт узла не может обслуживать две сети: сравниваем по
+    # транспорту (L2TP-SoftEther и SSE-UDP оба UDP, но порты разные).
     other_ports = {
         (l.port, all_protocols_transport(l.protocol))
         for l in db.scalars(select(Listener).where(Listener.network_id != net.id))
         if l.enabled and l.protocol in PER_NETWORK_PORT_PROTOCOLS
     }
+    # Нативный L2TP на узле один (общий IKE UDP/500 + один LNS): включать его
+    # одновременно у двух сетей нельзя.
+    l2tp_taken = db.scalar(
+        select(Listener).where(
+            Listener.network_id != net.id,
+            Listener.protocol == "l2tp-ipsec",
+            Listener.enabled.is_(True),
+        )
+    ) is not None
 
     # 2) применяем
     updated = []
@@ -467,7 +489,12 @@ async def network_listeners(
         render_network_server_config(db, net)
     except Exception as exc:  # noqa: BLE001
         return _redirect(f"/networks/{net_id}", err=f"Сохранено, но конфиг не применён: {exc}")
-    return _redirect(f"/networks/{net_id}", msg="Порты и протоколы обновлены")
+    msg = "Порты и протоколы обновлены"
+    native = next((l for l in listeners if l.protocol == "l2tp-ipsec" and l.enabled), None)
+    if native and l2tp_taken:
+        msg += (" · внимание: нативный L2TP уже включён у другой сети — на узле один LNS "
+                "(UDP 500/4500/1701), работать будет только один из них")
+    return _redirect(f"/networks/{net_id}", msg=msg)
 
 
 @web.post("/networks/{net_id}/master-password")
@@ -622,7 +649,7 @@ def request_approve(
             name=item.name,
             cidr=item.cidr,
             description=item.description,
-            allow_internet=bool(allow_internet),
+            allow_internet=False,
             is_hidden=True,
             admin=admin.username,
         )

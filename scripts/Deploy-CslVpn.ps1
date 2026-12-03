@@ -52,6 +52,9 @@ param(
     [switch]$SkipTls
 )
 
+# TLS обслуживает внешний Nginx Proxy Manager — флаг оставлен для совместимости
+# с прежними командами и больше ничего не переключает.
+
 $ErrorActionPreference = "Stop"
 function Write-Step($m) { Write-Host "[cslvpn] $m" -ForegroundColor Cyan }
 function Write-Err($m)  { Write-Host "[cslvpn] $m" -ForegroundColor Red }
@@ -92,18 +95,19 @@ $bootstrap = $bootstrap.Replace("__REPO__", $Repo)
 & ssh @sshArgs $target $bootstrap
 if ($LASTEXITCODE -ne 0) { Write-Err "Bootstrap не удался"; exit 3 }
 
-Write-Step "Установка CSL-VPN (nginx, certbot, WireGuard, SoftEther, systemd)"
-$certbot = if ($SkipTls) { "0" } else { "1" }
-$install = "CSLVPN_CERTBOT=$certbot bash /opt/cslvpn/scripts/install-server.sh --domain $Domain --email $Email"
+Write-Step "Установка CSL-VPN (WireGuard, SoftEther, L2TP/IPsec, systemd)"
+# TLS обслуживает внешний Nginx Proxy Manager: на узле nginx/certbot не нужны.
+$install = "bash /opt/cslvpn/scripts/install-server.sh --domain $Domain --email $Email --no-certbot"
 & ssh @sshArgs $target $install
 if ($LASTEXITCODE -ne 0) { Write-Err "Установка завершилась ошибкой"; exit 4 }
 
 Write-Step "Проверка сервиса"
-& ssh @sshArgs $target "systemctl --no-pager --lines=0 status cslvpn-server; curl -fsS http://127.0.0.1:8080/api/v1/health; echo; grep -E '^CSLVPN_ADMIN_(USER|PASSWORD)=' /etc/cslvpn/server.env"
+& ssh @sshArgs $target "systemctl --no-pager --lines=0 status cslvpn-server; curl -fsS http://127.0.0.1:8080/api/v1/health; echo; grep -E '^CSLVPN_ADMIN_(USER|PASSWORD)=' /etc/cslvpn/server.env; echo; ip -4 -o addr show scope global | awk '{print `$2, `$4}'"
 
 Write-Host ""
 Write-Step "Готово!"
-Write-Host "  Панель:  https://$Domain"
+Write-Host "  Панель на узле: http://${Server}:8080"
+Write-Host "  Публичный адрес: https://$Domain  (Nginx Proxy Manager → http://<IP узла>:8080)"
 Write-Host "  Страница установки клиентов: https://$Domain/install"
 Write-Host "  Логин:   admin, пароль — строка CSLVPN_ADMIN_PASSWORD выше"
 Write-Host "  Далее:   панель → Сети → мастер-пароль → раздать клиентам"

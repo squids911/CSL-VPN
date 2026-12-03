@@ -89,10 +89,12 @@ class Network(Base, TimestampMixin):
 
     # IPv4-подсеть сети, например 10.90.0.0/24
     cidr: Mapped[str] = mapped_column(String(32))
+    # Адрес серверной стороны туннеля (первый хост подсети). Транзитного трафика
+    # через сервер нет — это не «шлюз в интернет», а точка входа в сегмент.
     gateway: Mapped[str] = mapped_column(String(32))
 
-    # Политика выхода в интернет (аналог Radmin «доступ в интернет через сеть»)
-    allow_internet: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Локальный сегмент сети на сервере: транзитный трафик не маршрутизируется.
+    allow_internet: Mapped[bool] = mapped_column(Boolean, default=False)
     allow_lan: Mapped[bool] = mapped_column(Boolean, default=False)
     dns_servers: Mapped[str] = mapped_column(String(255), default="1.1.1.1, 8.8.8.8")
 

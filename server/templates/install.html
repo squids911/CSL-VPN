@@ -121,7 +121,7 @@ function show(i) {
   if (!n) return;
   hint.textContent = `${n.description} · протоколов: ${n.protocols.length}` +
                      (n.requires_password ? ` · пароль сети: ${n.password_hint || 'у администратора'}` : '') +
-                     (n.allow_internet ? ' · выход в интернет: да' : ' · только внутренние сети');
+                     (n.allow_lan ? ' · доступ к LAN клиентов' : ' · связанность внутри подсети');
 }
 sel.addEventListener('change', () => show(sel.selectedIndex));
 document.getElementById('invite').addEventListener('input', (e) => {

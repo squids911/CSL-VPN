@@ -37,6 +37,14 @@ app = FastAPI(
     redoc_url=None,
 )
 
+# Host-заголовок: за Nginx Proxy Manager запросы приходят с внешним доменом, а
+# напрямую с узла — по IP/имени. Ограничение включается явным списком.
+if settings.trusted_hosts.strip() not in {"", "*"}:
+    app.add_middleware(
+        TrustedHostMiddleware,
+        allowed_hosts=[h.strip() for h in settings.trusted_hosts.split(",") if h.strip()],
+    )
+
 # Клиентские агенты обращаются к API с любых узлов; для админки оставлен только same-origin.
 app.add_middleware(
     CORSMiddleware,

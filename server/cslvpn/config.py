@@ -31,6 +31,9 @@ class Settings:
     data_dir: Path = field(default_factory=lambda: Path(os.getenv("CSLVPN_DATA", "data")).resolve())
     domain: str = os.getenv("CSLVPN_DOMAIN", "v.csl.by")
     public_url: str = os.getenv("CSLVPN_PUBLIC_URL", "https://v.csl.by")
+    # Проверка заголовка Host: "*" — за reverse-proxy с произвольным именем
+    # (Nginx Proxy Manager), либо список доменов через запятую.
+    trusted_hosts: str = os.getenv("CSLVPN_TRUSTED_HOSTS", "")
 
     # --- БД ---
     database_url: str = os.getenv("CSLVPN_DB", "")
@@ -53,9 +56,9 @@ class Settings:
     softether_mode: str = os.getenv("CSLVPN_SE_MODE", "lab")  # lab | real
     l2tp_mode: str = os.getenv("CSLVPN_L2TP_MODE", "lab")  # lab | real (xl2tpd + strongSwan)
     l2tp_psk: str = os.getenv("CSLVPN_L2TP_PSK", "cslvpn-l2tp-psk")
-    # Порт SSTP по умолчанию для новых сетей. 443 удобен (обход DPI), но занимает
-    # HTTPS-порт панели — при установке на один IP выберите, например, 4443.
-    sstp_port: int = _env_int("CSLVPN_SSTP_PORT", 443)
+    # Порт SSTP по умолчанию для новых сетей. TLS панели обслуживает Nginx Proxy
+    # Manager (443/tcp занят им), поэтому SSTP по умолчанию — 4443.
+    sstp_port: int = _env_int("CSLVPN_SSTP_PORT", 4443)
     # Мастер-пароль сети: единый секрет на присоединение (аналог пароля сети в Radmin VPN)
     require_master_password: bool = _env_bool("CSLVPN_MASTER_PASSWORD_REQUIRED", True)
     public_network_requests_fallback: bool = _env_bool("CSLVPN_REQUESTS_FALLBACK", False)

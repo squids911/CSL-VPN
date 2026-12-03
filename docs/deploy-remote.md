@@ -16,7 +16,8 @@
 | `способ входа` | пароль **или** публичный ключ | ключ предпочтительнее |
 | `домен сервиса` | `v.csl.by` | панель, endpoint клиентов, TLS |
 | `e-mail` | `admin@csl.by` | Let's Encrypt |
-| DNS | A-запись `v.csl.by` → IP сервера | обязательна для TLS |
+| DNS | A-запись `v.csl.by` → IP сервера | **заведена** |
+| TLS | Nginx Proxy Manager | сертификат Let's Encrypt выдаётся там, на узле nginx/certbot не нужны |
 
 Пароль в переписке присылать не нужно: скрипт запросит его интерактивно,
 либо вы один раз ставите SSH-ключ (см. ниже). **Никогда не передавайте пароль в чат.**
@@ -36,7 +37,26 @@
 сохраняет профили в `%ProgramData%\CSL-VPN` и (при правах администратора) поднимает службу
 туннеля WireGuard. В конце печатает диагностику — её можно скопировать в чат.
 
+## 0.2. Принятая схема TLS: Nginx Proxy Manager
+
+```
+Браузер/клиент ──HTTPS 443──▶ Nginx Proxy Manager (v.csl.by, Let's Encrypt)
+                                   │ HTTP 8080
+                                   ▼
+                             cslvpn-server (узел)  ──▶ WireGuard / SoftEther / L2TP
+```
+
+В NPM создаётся один **Proxy Host**: `v.csl.by` → `http` → `<IP узла>:8080`,
+✅ Websockets, ✅ Block Common Exploits, SSL → Request new certificate + Force SSL.
+На узле панель слушает `0.0.0.0:8080`, `CSLVPN_TRUSTED_HOSTS=*` (уже в `server.env`).
+Скрипты развёртывания вызывают `install-server.sh --no-certbot`: nginx и certbot на узле
+не устанавливаются. SSTP по умолчанию `4443/tcp` (443 занят NPM); в панели протокол
+можно включить/выключить, а порт меняется через `CSLVPN_SSTP_PORT` при установке.
+
 ## 1. Вариант «уже есть SSH-доступ» (рекомендуется)
+
+Если SSH слушает нестандартный порт (например `55777`), указывайте его явно:
+`-Port 55777` у `Deploy-CslVpn.ps1`, `-p 55777` у обычного `ssh`.
 
 ```powershell
 # 1) однократно: ключ вместо пароля

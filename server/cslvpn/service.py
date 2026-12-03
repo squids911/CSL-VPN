@@ -24,6 +24,7 @@ from .models import (
 )
 from .protocols import (
     ALL_PROTOCOLS,
+    IKE_UDP_PORT,
     NATIVE_PROTOCOLS,
     SOFTETHER_PROTOCOLS,
     NativeL2TPAdapter,
@@ -43,7 +44,6 @@ DEFAULT_PROTOCOLS = [
 
 # Порты, общие для платформы: сеть №N занимает базовый порт + N (WireGuard и нативный L2TP).
 WG_PORT_BASE = 51820
-L2TP_PORT_BASE = 52000
 
 
 # --------------------------------------------------------------------------- #
@@ -189,7 +189,7 @@ def create_network(
     name: str,
     cidr: str,
     description: str = "",
-    allow_internet: bool = True,
+    allow_internet: bool = False,
     allow_lan: bool = False,
     dns_servers: str = "1.1.1.1, 8.8.8.8",
     split_tunnel_cidrs: str = "",
@@ -245,11 +245,14 @@ def create_network(
                 )
             )
         elif proto in NATIVE_PROTOCOLS:
+            # Порт IKE (UDP 500/4500) и LNS общие для узла, поэтому фактически
+            # нативный L2TP обслуживает одну сеть (обычно первую). Остальным сетям
+            # остаётся L2TP через SoftEther — панель предупреждает об этом.
             db.add(
                 Listener(
                     network_id=net.id,
                     protocol=proto,
-                    port=L2TP_PORT_BASE + net.id,
+                    port=IKE_UDP_PORT,
                     mode=settings.l2tp_mode,
                     options={"psk": net.l2tp_psk, "local_ip": _l2tp_local_ip(net)},
                 )
@@ -294,7 +297,7 @@ def render_network_server_config(db: Session, network: Network) -> dict:
             except Exception as exc:  # noqa: BLE001 — применение не должно ломать выдачу
                 result["wireguard.error"] = str(exc)
         elif lst.protocol in NATIVE_PROTOCOLS:
-            adapter = NativeL2TPAdapter(network.slug, lst.mode)
+            adapter = NativeL2TPAdapter(network.slug, lst.mode, port=lst.port)
             accounts = [
                 {"username": m.se_username, "password": _se_password(m)}
                 for m in members
@@ -427,14 +430,15 @@ def client_bundle(db: Session, member: Member, secrets_out: dict, protocol: str 
             secrets_out = dict(secrets_out)
     if wg_lst and secrets_out.get("wg_private_key"):
         adapter = WireGuardAdapter(f"{settings.wg_interface_prefix}{network.id}", wg_lst.mode)
-        if network.allow_internet and not network.split_tunnel_list:
-            allowed = "0.0.0.0/0"
-        elif network.split_tunnel_list:
-            allowed = ", ".join([network.cidr] + network.split_tunnel_list)
-        else:
-            allowed = network.cidr
+        # По умолчанию туннель несёт только адреса сети (связанность внутри
+        # подсети). Транзит в интернет и в LAN клиента включается опционально.
+        allowed_parts = [network.cidr]
+        if network.allow_internet:
+            allowed_parts = ["0.0.0.0/0"]
+        allowed_parts += network.split_tunnel_list
         if network.allow_lan:
-            allowed = allowed + ", 192.168.0.0/16, 172.16.0.0/12"
+            allowed_parts += ["192.168.0.0/16", "172.16.0.0/12"]
+        allowed = ", ".join(dict.fromkeys(allowed_parts))
         cfg = adapter.render_client_config(
             network_name=network.name,
             client_private_key=secrets_out["wg_private_key"],
@@ -479,7 +483,7 @@ def client_bundle(db: Session, member: Member, secrets_out: dict, protocol: str 
         }
     l2tp_lst = listeners.get("l2tp-ipsec")
     if l2tp_lst:
-        adapter = NativeL2TPAdapter(network.slug, l2tp_lst.mode)
+        adapter = NativeL2TPAdapter(network.slug, l2tp_lst.mode, port=l2tp_lst.port)
         bundles["l2tp-ipsec"] = {
             "protocol": "l2tp-ipsec",
             "filename": f"cslvpn-{network.slug}-{member.hostname}.l2tp.txt",
@@ -491,7 +495,7 @@ def client_bundle(db: Session, member: Member, secrets_out: dict, protocol: str 
                 network_name=network.name,
             ),
             "description": (
-                f"Нативный L2TP/IPsec · UDP {NATIVE_PROTOCOLS['l2tp-ipsec']['port']} · "
+                f"Нативный L2TP/IPsec · UDP 500/4500 · "
                 "Windows 10/11 (без ПО), Android, iOS"
             ),
         }

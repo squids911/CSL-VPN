@@ -29,7 +29,7 @@
           {% if r.status == 'pending' and admin.can_write %}
           <div class="btn-row">
             <form method="post" action="/requests/{{ r.id }}/approve">{{ csrf_input(csrf) }}
-              <label class="check" style="font-size:11px"><input type="checkbox" name="allow_internet" checked> выход в интернет</label>
+
               <button class="btn small primary" type="submit">Одобрить</button>
             </form>
             <form method="post" action="/requests/{{ r.id }}/reject">{{ csrf_input(csrf) }}

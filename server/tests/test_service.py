@@ -2,6 +2,7 @@ import pytest
 from sqlalchemy import select
 
 from cslvpn.models import Listener, Member, Network
+from cslvpn.protocols import NativeL2TPAdapter
 from cslvpn.service import (
     android_provisioning,
     check_master_password,
@@ -33,12 +34,13 @@ class TestNetworks:
             "softether-udp", "l2tp-ipsec",
         }
 
-    def test_native_l2tp_has_psk_and_port(self, db, net):
+    def test_native_l2tp_has_psk_and_ike_port(self, db, net):
         lst = db.scalar(select(Listener).where(
             Listener.network_id == net.id, Listener.protocol == "l2tp-ipsec"))
         assert lst is not None
         assert net.l2tp_psk and len(net.l2tp_psk) >= 16
-        assert 52000 <= lst.port <= 52200
+        # Порт IKE/UDP 500 общий: нативный L2TP живёт на одном LNS, а не по сети
+        assert lst.port == 500
 
     def test_wireguard_port_scheme(self, db, net):
         lst = db.scalar(select(Listener).where(
@@ -102,10 +104,26 @@ class TestMembers:
         cfg = client_bundle(db, m, s)["configs"]["wireguard"]["config"]
         assert "AllowedIPs = 10.204.0.0/24, 10.0.0.0/8" in cfg
 
-    def test_full_tunnel_allowed_ips(self, db, net):
-        m, s = create_member(db, network=net, hostname="full", admin="test")
+    def test_default_is_subnet_only(self, db, net):
+        """VPN — только связанность внутри подсети: клиент не получает маршрут по умолчанию."""
+        m, s = create_member(db, network=net, hostname="subnet-only", admin="test")
         cfg = client_bundle(db, m, s)["configs"]["wireguard"]["config"]
-        assert "AllowedIPs = 0.0.0.0/0" in cfg
+        assert f"AllowedIPs = {net.cidr}" in cfg
+        assert "0.0.0.0/0" not in cfg
+
+    def test_new_network_has_no_internet_transit(self, db):
+        n = create_network(db, name="Без транзита", cidr="10.207.0.0/24", admin="test")
+        assert n.allow_internet is False
+
+    def test_l2tp_ppp_has_no_default_route(self, db, net):
+        """PPP-опции нативного L2TP не назначают сервер маршрутом по умолчанию."""
+        m, s = create_member(db, network=net, hostname="l2tp-nat", admin="test")
+        conf = client_bundle(db, m, s)["configs"]["l2tp-ipsec"]["config"]
+        assert "L2TP/IPsec" in conf
+        files = NativeL2TPAdapter(net.slug, "lab").render_server_files(
+            cidr=net.cidr, gateway=net.gateway, psk="PSK-X", accounts=[]
+        )
+        assert "nodefaultroute" in files["ppp"].text
 
     def test_blocked_peer_marked_in_server_config(self, db, net):
         m, _ = create_member(db, network=net, hostname="blocked-host", admin="test")

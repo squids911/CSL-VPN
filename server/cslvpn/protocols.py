@@ -162,16 +162,21 @@ class WireGuardAdapter:
 # SoftEther (SSTP / L2TP/IPsec / OpenVPN / SE-UDP через один хаб)
 # --------------------------------------------------------------------------- #
 SOFTETHER_PROTOCOLS = {
-    "softether-sstp": {"port": 443, "transport": "TCP", "desc": "SSTP/443 (TLS, обход DPI, нативный клиент Windows)"},
+    "softether-sstp": {"port": 443, "transport": "TCP", "desc": "SSTP (TLS, обход DPI, нативный клиент Windows)"},
     "softether-l2tp": {"port": 1701, "transport": "UDP", "desc": "L2TP/IPsec через SoftEther (Windows без ПО)"},
     "softether-openvpn": {"port": 1194, "transport": "UDP", "desc": "OpenVPN от SoftEther (Android: OpenVPN for Android)"},
     "softether-udp": {"port": 5555, "transport": "UDP", "desc": "родной протокол SoftEther (UDP-акселерация)"},
 }
 
+# L2TP/IPsec работает поверх общего для всех сетей IKE-порта UDP 500:
+# один LNS (xl2tpd) не может одновременно слушать несколько подсетей, поэтому
+# нативный L2TP включается для одной сети, остальные используют SoftEther-L2TP.
+IKE_UDP_PORT = 500
+
 # Нативные протоколы реализуются штатным стеком ОС/сервера, без клиента SoftEther.
 NATIVE_PROTOCOLS = {
     "l2tp-ipsec": {
-        "port": 1701,
+        "port": IKE_UDP_PORT,
         "transport": "UDP",
         "desc": "L2TP/IPsec (независимый от SoftEther: xl2tpd + strongSwan)",
         "server_stack": "xl2tpd+strongSwan",
@@ -186,7 +191,7 @@ ALL_PROTOCOLS = {
 
 PROTOCOL_LABELS = {
     "wireguard": "WireGuard",
-    "softether-sstp": "SSTP/443",
+    "softether-sstp": "SSTP",
     "softether-l2tp": "L2TP (SoftEther)",
     "softether-openvpn": "OpenVPN (SoftEther)",
     "softether-udp": "SoftEther UDP",
@@ -278,9 +283,12 @@ class NativeL2TPAdapter:
 
     protocol = "l2tp-ipsec"
 
-    def __init__(self, network_slug: str, mode: str | None = None):
+    def __init__(self, network_slug: str, mode: str | None = None, port: int | None = None):
         self.slug = network_slug
         self.mode = mode or getattr(settings, "l2tp_mode", "lab")
+        # Порт IKE/UDP 500 (NAT-T 4500) общий для всех сетей: одновременно может
+        # работать только один LNS, остальные сети используют SoftEther-L2TP.
+        self.port = port or IKE_UDP_PORT
         self.dir = settings.data_dir / "l2tp"
         self.dir.mkdir(parents=True, exist_ok=True)
 
@@ -305,7 +313,7 @@ class NativeL2TPAdapter:
             "    left=%defaultroute\n"
             f"    leftid={settings.domain}\n"
             f"    leftsubnet={cidr}\n"
-            "    leftprotoport=17/1701\n"
+            f"    leftprotoport=17/{self.port}\n"
             "    right=%any\n"
             "    rightprotoport=17/%any\n"
             "    rightsubnet=%dynamic\n"
@@ -323,7 +331,7 @@ class NativeL2TPAdapter:
         xl2tpd = (
             "# Сгенерировано CSL-VPN. Не редактировать вручную.\n"
             "[global]\n"
-            "port = 1701\n"
+            f"port = {self.port}\n"
             "access control = no\n"
             "[lns default]\n"
             f"ip range = {first}-{last}\n"
@@ -347,6 +355,9 @@ class NativeL2TPAdapter:
             "modem\n"
             "mtu 1400\n"
             "mru 1400\n"
+            # Сеть только для связанности устройств: сервер не назначает себя
+            # маршрутом по умолчанию (никакого транзита в интернет).
+            "nodefaultroute\n"
             "proxyarp\n"
             "lcp-echo-interval 30\n"
             "lcp-echo-failure 4\n"
@@ -382,10 +393,12 @@ class NativeL2TPAdapter:
     def apply(self, files: dict[str, RenderedConfig]) -> None:
         if self.mode != "real":
             return
+        # Каталоги /etc/ipsec.d/cslvpn/*.conf|*.secrets и /etc/xl2tpd/cslvpn.d/
+        # уже подключены установщиком (include), поэтому достаточно положить файлы.
         targets = {
-            "ipsec": Path(f"/etc/ipsec.d/cslvpn-{self.slug}.conf"),
-            "secrets": Path(f"/etc/ipsec.d/cslvpn-{self.slug}.secrets"),
-            "xl2tpd": Path(f"/etc/xl2tpd/xl2tpd-{self.slug}.conf"),
+            "ipsec": Path(f"/etc/ipsec.d/cslvpn/{self.slug}.conf"),
+            "secrets": Path(f"/etc/ipsec.d/cslvpn/{self.slug}.secrets"),
+            "xl2tpd": Path(f"/etc/xl2tpd/cslvpn.d/{self.slug}.conf"),
             "ppp": Path(f"/etc/ppp/options.cslvpn-{self.slug}"),
             "chap": Path(f"/etc/ppp/chap-secrets.d/{self.slug}"),
         }

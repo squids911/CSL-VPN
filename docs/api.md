@@ -15,7 +15,7 @@
     "name": "Офис Минск",
     "cidr": "10.90.0.0/24",
     "description": "Основной офис",
-    "allow_internet": true,
+    "allow_internet": false,
     "protocols": ["wireguard", "softether-sstp", "softether-l2tp",
                   "softether-openvpn", "softether-udp", "l2tp-ipsec"],
     "members": 12,
@@ -63,9 +63,9 @@
 {
   "member_id": 42,
   "network": {"slug": "ofis-minsk", "name": "Офис Минск", "cidr": "10.90.0.0/24"},
-  "vpn_ip": "10.90.0.15",
-  "gateway": "10.90.0.1",
-  "dns": "10.90.0.1, 1.1.1.1",
+  "vpn_ip": "10.255.0.15",
+  "gateway": "10.255.0.1",
+  "dns": "1.1.1.1, 8.8.8.8",
   "agent_token": "member:42|agent|1764...",
   "active_protocol": "wireguard",
   "configs": {
