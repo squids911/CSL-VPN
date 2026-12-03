@@ -1,6 +1,7 @@
 %global debug_package %{nil}
 %global _build_id_links none
 
+
 Name:           cslvpn-client
 Version:        0.1.0
 Release:        1%{?dist}
@@ -14,6 +15,10 @@ Requires:       python3-tkinter
 Requires:       wireguard-tools
 Requires:       iproute
 Requires:       polkit
+# %{_unitdir} определён только при подключённых systemd-rpm-macros (systemd-rpm-macros
+# в Rocky 9 есть в базовом systemd, но в минимальных сборках переменной нет).
+# Подстраховываемся, чтобы spec собирался в любом окружении.
+%{!?_unitdir:%global _unitdir %{_prefix}/lib/systemd/system}
 
 %description
 Графический и консольный клиент мультипротокольного VPN CSL-VPN для
@@ -104,5 +109,5 @@ echo "CSL-VPN установлен. Настройка: sudo cslvpn setup"
 systemctl stop cslvpn-client.service &>/dev/null || :
 
 %changelog
-* Tue Dec 03 2025 CSL <vpn@csl.by> - 0.1.0-1
+* Thu Dec 03 2026 CSL <vpn@csl.by> - 0.1.0-1
 - Первый выпуск клиента CSL-VPN

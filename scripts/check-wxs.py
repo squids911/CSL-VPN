@@ -6,10 +6,16 @@ WiX v4 не умеет собираться без Windows, но 95 % ошибо
 `CSL-VPN.exe` или иконка) и `ComponentRef` на несуществующий `Component`.
 Этот скрипт ловит их на Linux — до того, как сборка упадёт в GitHub Actions.
 
+Учитываются preprocessor-директивы WiX (`<?if?>`, `<?else?>`, `<?endif?>`,
+`<?define?>`): они не XML-элементы, но именно они ломают сборку при
+несовпадении (например `<?if?>` без `<?endif?>`). Проверяем их парность и
+пишем предупреждение о том, что часть файлов опциональна.
+
 Запуск: python3 scripts/check-wxs.py
 """
 from __future__ import annotations
 
+import re
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -29,17 +35,47 @@ def rel(tag: str) -> str:
     return f"{{{NS['wix']}}}{tag}"
 
 
+PREPROC = re.compile(r"<\?(if|ifdef|ifndef|else|elif|endif|define|undef|include)\b(.*?)\?>", re.S)
+
+
+def check_preprocessor(text: str) -> list[str]:
+    """Парность <?if?>…<?endif?> и корректность порядка директив."""
+    problems: list[str] = []
+    stack: list[tuple[int, str]] = []
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        for m in PREPROC.finditer(line):
+            kind = m.group(1)
+            if kind in {"if", "ifdef", "ifndef"}:
+                stack.append((lineno, kind))
+            elif kind in {"else", "elif"}:
+                if not stack:
+                    problems.append(f"строка {lineno}: <?{kind}?> без <?if?>")
+            elif kind == "endif":
+                if not stack:
+                    problems.append(f"строка {lineno}: <?endif?> без <?if?>")
+                else:
+                    stack.pop()
+    for lineno, kind in stack:
+        problems.append(f"строка {lineno}: <?{kind}?> без <?endif?>")
+    return problems
+
+
 def check_file(path: Path) -> list[str]:
     problems: list[str] = []
     if not path.exists():
         return [f"нет файла {path}"]
 
-    try:
-        tree = ET.parse(path)
-    except ET.ParseError as exc:
-        return [f"{path.name}: не разбирается как XML: {exc}"]
+    text = path.read_text(encoding="utf-8")
+    problems += check_preprocessor(text)
 
-    root = tree.getroot()
+    # preprocessor-директивы вырезаем, чтобы XML-парсер их не видел
+    cleaned = PREPROC.sub("", text)
+    try:
+        tree = ET.fromstring(cleaned)
+    except ET.ParseError as exc:
+        return problems + [f"{path.name}: не разбирается как XML: {exc}"]
+
+    root = tree
     base = path.parent
 
     components = {el.get("Id") for el in root.iter(rel("Component")) if el.get("Id")}
@@ -101,11 +137,16 @@ def main() -> int:
             print(f"ОШИБКА: {p}")
         return 1
 
-    tree = ET.parse(targets[0])
-    root = tree.getroot()
+    root = ET.fromstring(PREPROC.sub("", targets[0].read_text(encoding="utf-8")))
     files = [el.get("Source") for el in root.iter(rel("File"))]
+    optional = sorted({el.get("Source") for el in root.iter(rel("File"))
+                       if el.get("Source") in GENERATED
+                       and el.get("Source") != "CSL-VPN.exe"})
     print(f"WiX: OK — {len(list(root.iter(rel('Component'))))} компонентов, "
           f"{len(list(root.iter(rel('Feature'))))} фич, файлов: {len(files)}")
+    if optional:
+        print("      опционально (нет файла — компонент не попадает в MSI): "
+              + ", ".join(optional))
     return 0
 
 

@@ -130,13 +130,28 @@ jobs:
           (Get-Content $f -Raw) -replace 'Version="0\.1\.0"', "Version=`"${{ vars.CSLVPN_VERSION }}`"" | Set-Content $f -NoNewline
         continue-on-error: true
 
-      - name: Установить Inno Setup
-        run: choco install innosetup --no-progress -y
-
-      - name: Установить WiX v4
+      - name: Диагностика окружения
+        shell: pwsh
         run: |
-          dotnet tool install --global wix
-          echo "$env:USERPROFILE\.dotnet\tools" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          python -c "import sys; print(sys.version)"
+          python -m pip --version
+          Get-Command choco | Select-Object -ExpandProperty Source
+
+      - name: Установить Inno Setup
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          if ($LASTEXITCODE -ne 0) { Write-Host "::warning::choco innosetup не установился ($LASTEXITCODE) — Setup.exe не будет" }
+
+      # WiX v7 требует принять OSMF-EULA (иначе WIX7015), поэтому фиксируем
+      # проверенную ветку v5: схема v4 в .wxs с ней совместима.
+      - name: Установить WiX v5
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          if ($LASTEXITCODE -ne 0) { throw "dotnet tool install wix не удался ($LASTEXITCODE)" }
+          "$env:USERPROFILE\.dotnet\tools" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & "$env:USERPROFILE\.dotnet\tools\wix.exe" --version
 
       # Логи job'ов в этом репозитории через API не читаются (блоб-хранилище
       # GitHub отдаёт EOF), поэтому хвост лога сборки печатаем аннотациями
