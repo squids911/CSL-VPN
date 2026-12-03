@@ -38,6 +38,7 @@ param(
     [string]$Repo = "squids911/CSL-VPN",
     [string]$Ref = "arena/4ce070d3-csl-vpn",
     [switch]$StrictHostKey,
+    [switch]$AskPassword,
     [switch]$LocalOnly,
     [switch]$DryRun
 )
@@ -82,6 +83,40 @@ function Get-NativeStdout([string[]]$argv) {
     } finally {
         $ErrorActionPreference = $prev
     }
+}
+
+# Ключи для входа: если -Key не задан, пробуем типовые имена (пользователь держит
+# ключ в ~/.ssh/cslvpn либо в стандартном id_ed25519/id_rsa). Несколько -i сразу —
+# ssh перебирает их по порядку.
+# Убрать из массива аргументов пару "<флаг> <значение>" (например "-o BatchMode=yes")
+function Remove-OptionPairs([string[]]$argv, [string]$flag, [string]$value) {
+    $out = New-Object System.Collections.ArrayList
+    $i = 0
+    while ($i -lt $argv.Count) {
+        if ($argv[$i] -eq $flag -and ($i + 1) -lt $argv.Count -and $argv[$i + 1] -eq $value) {
+            $i += 2
+            continue
+        }
+        [void]$out.Add($argv[$i])
+        $i++
+    }
+    return $out.ToArray()
+}
+
+function Get-CandidateKeys([string]$explicit) {
+    $found = @()
+    if ($explicit) {
+        if (-not (Test-Path $explicit)) { Fail "нет файла ключа $explicit" }
+        return @($explicit)
+    }
+    if ($env:CSLVPN_SSH_KEY -and (Test-Path $env:CSLVPN_SSH_KEY)) {
+        $found += $env:CSLVPN_SSH_KEY
+    }
+    foreach ($name in @("cslvpn", "cslvpn_ed25519", "id_ed25519", "id_ecdsa", "id_rsa")) {
+        $p = Join-Path $env:USERPROFILE ".ssh\$name"
+        if ((Test-Path $p) -and ($found -notcontains $p)) { $found += $p }
+    }
+    return $found
 }
 
 function Write-Step($m) { Write-Host "[node] $m" -ForegroundColor Cyan }
@@ -196,10 +231,25 @@ foreach ($cmd in @("ssh", "scp")) {
 $policy = if ($StrictHostKey) { "yes" } else { "no" }   # запись ключа обновляется перед подключением
 $sshBase = @("-p", "$Port", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=$policy", "-o", "UpdateHostKeys=no")
 $scpBase = @("-P", "$Port", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=$policy", "-o", "UpdateHostKeys=no")
-if ($Key) {
-    if (-not (Test-Path $Key)) { Fail "нет файла ключа $Key" }
-    $sshBase += @("-i", $Key)
-    $scpBase += @("-i", $Key)
+$keys = Get-CandidateKeys $Key
+if ($keys.Count -gt 0) {
+    Write-Step ("ключи для входа: " + ($keys -join ", "))
+    foreach ($k in $keys) {
+        $sshBase += @("-i", $k, "-o", "IdentitiesOnly=yes")
+        $scpBase += @("-i", $k, "-o", "IdentitiesOnly=yes")
+    }
+} else {
+    Write-Warn "ключи не найдены (ожидались ~/.ssh/cslvpn, id_ed25519, id_rsa) —"
+    Write-Warn "укажите -Key <путь> или запустите с -AskPassword (ssh спросит пароль)"
+}
+if ($AskPassword) {
+    # BatchMode=yes запрещает любые вопросы; для ввода пароля его надо снять
+    # убираем пару "-o","BatchMode=yes" целиком
+    $sshBase = @($sshBase | Where-Object { $_ -ne "BatchMode=yes" })
+    $scpBase = @($scpBase | Where-Object { $_ -ne "BatchMode=yes" })
+    $sshBase = Remove-OptionPairs $sshBase "-o" "BatchMode=yes"
+    $scpBase = Remove-OptionPairs $scpBase "-o" "BatchMode=yes"
+    Write-Step "режим с паролем: ssh/scp спросят пароль в этом окне"
 }
 $target = "$User@$Server"
 $remotePath = "/tmp/cslvpn-$Script"
@@ -211,8 +261,9 @@ if (-not $StrictHostKey) {
 Write-Step "проверяю связь с ${target}:$Port"
 $rc = Invoke-Native (@("ssh") + $sshBase + @($target, "echo ok"))
 if ($rc -ne 0) {
-    Fail ("ssh не подключается. Если «Host key verification failed» — " +
-          "запустите .\scripts\Reset-CslSshHostKey.ps1 -Server $Server -Apply")
+    Fail ("ssh не подключается к ${target}. Если «Permission denied» — нужен ключ: " +
+          "укажите -Key `$env:USERPROFILE\.ssh\cslvpn или запустите с -AskPassword. " +
+          "Если «Host key verification failed» — .\scripts\Reset-CslSshHostKey.ps1 -Server $Server -Apply")
 }
 
 Write-Step "копирую на узел: $remotePath"
