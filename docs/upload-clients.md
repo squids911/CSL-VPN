@@ -10,6 +10,10 @@ GitHub Actions (артефакты)  ──scripts/upload-client-artifacts.sh─
                                         https://v.csl.by/install  ◀──┘  (панель: /download)
 ```
 
+> **Где запускать.** Скрипт лежит в репозитории (ваш ПК) либо скачивается на сервер
+> одной строкой — см. §2б. Если на сервере `srv-nginx-npm` получить `No such file or
+> directory`, значит команда запущена не там, где есть репозиторий.
+
 ## 1. Один раз: SSH-ключ
 
 Пароль в скрипт не передаётся — только ключ:
@@ -50,6 +54,33 @@ bash scripts/upload-client-artifacts.sh `
 ```powershell
 bash scripts/upload-client-artifacts.sh -H 37.17.55.196 -p 55777 -u root -k ~/.ssh/cslvpn --from-dir C:\Temp\artifacts
 ```
+
+## 2б. Если вы уже на сервере (без репозитория)
+
+На самом VPN-узле репозитория может не быть — тогда скрипт скачивается напрямую
+и работает в режиме `--local` (не подключается сам к себе):
+
+```bash
+curl -fsSL -o /tmp/upload.sh \
+  https://raw.githubusercontent.com/squids911/CSL-VPN/arena/4ce070d3-csl-vpn/scripts/upload-client-artifacts.sh
+
+# артефакты уже на узле (scp/панель/что угодно) — разложить их в каталог выгрузки:
+bash /tmp/upload.sh --local --from-dir /root/artifacts --domain v.csl.by
+```
+
+> Репозиторий **приватный**, поэтому `raw.githubusercontent.com` для анонимного
+> запроса вернёт 404. Варианты:
+> * запускать с ПК (режим А) — так и задумано;
+> * на сервере: `gh release download` / `curl -H "Authorization: Bearer $GH_TOKEN"` по API;
+> * или просто перенести файл скрипта вместе с артефактами (`scp`), репозиторий не нужен.
+
+## 2в. Сборки: Windows собирается в Actions, Linux — локально
+
+* `CSL-VPN-Setup-*.exe`, `CSL-VPN-Client-*.msi`, `CSL-VPN.exe` — только из CI
+  (PyInstaller + WiX + Inno Setup работают на Windows-раннере);
+* `cslvpn-client_*_amd64.deb`, `cslvpn-client-*.rpm` — можно собрать прямо на узле:
+  `bash scripts/build-client-deb.sh 0.1.0 && bash scripts/build-client-rpm.sh 0.1.0`
+  (для этого на узле нужен репозиторий; пакеты появятся в `packaging/*/dist/`).
 
 ## 3. Проверка
 
@@ -97,6 +128,8 @@ ssh -p 55777 root@37.17.55.196 \
 | `FAIL <файл> (HTTP 404)` | каталог выгрузки на сервере не тот, что у сервиса: сравните `CSLVPN_DOWNLOADS` в `/etc/cslvpn/server.env` и в юните |
 | `FAIL <файл> (HTTP 500)` | права: файл должен читаться пользователем `cslvpn` (`chmod 0644`, группа `cslvpn`) |
 | скрипт не находит запуск CI | ветка указана неверно, либо успешных запусков ещё нет (Actions → CI) |
+| `No such file or directory: scripts/upload-client-artifacts.sh` | команда запущена не в каталоге репозитория (например, на сервере) — см. §2б |
+| `SKIP ... сервис не отвечает на 127.0.0.1:8080` | сервис не запущен или слушает другой порт: `systemctl status cslvpn-server` |
 | `gh: HTTP 401` | истёк `GH_TOKEN` |
 | на странице старый файл | обновите страницу (Ctrl+F5) — список читается при каждом запросе |
 | SmartScreen ругается на установщик | подписи нет (см. `docs/ci-cd.md`, «Ограничения») |
