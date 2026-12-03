@@ -12,10 +12,18 @@
 """
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
-SMART_QUOTES = {"\u2018", "\u2019", "\u201c", "\u201d", "\u00ab", "\u00bb"}
+SMART_QUOTES = {
+    "\u2018", "\u2019", "\u201c", "\u201d", "\u00ab", "\u00bb"}
+
+# "$name:..." — PowerShell 5.1 видит здесь ссылку на диск/область и падает с
+# InvalidVariableReferenceWithDrive. Законные области ($env:USERPROFILE,
+# $script:foo) — не считаются ошибкой. Не трогаем "$x://" (URL) и "${...}".
+DQ_VAR_BAD = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*):(?![\\/])")
+_SCOPE_OK = {"env", "script", "global", "local", "private", "using", "variable"}
 
 
 def check(path: Path) -> list[str]:
@@ -65,6 +73,18 @@ def check(path: Path) -> list[str]:
                 if ch == "`":            # backtick-escape
                     i += 2
                     continue
+                if ch == "$":
+                    # "$target:$Port" PowerShell читает как ссылку на диск/область
+                    # ($target:) и падает с InvalidVariableReferenceWithDrive.
+                    # Разрешено: ${...}, $env:NAME, $script:NAME и т.п.
+                    var = DQ_VAR_BAD.match(line, i)
+                    if var and var.group(1) not in _SCOPE_OK:
+                        problems.append(
+                            f"строка {lineno}: ${var.group(1)}: — нужна форма "
+                            f"${{{var.group(1)}}}: (иначе PowerShell видит ссылку на диск)"
+                        )
+                    i += 1
+                    continue
                 if ch == '"':
                     if i + 1 < len(line) and line[i + 1] == '"':
                         i += 2
@@ -87,6 +107,15 @@ def check(path: Path) -> list[str]:
                     here_tag = line[i + 1] + "@"
                     state = "here_sq" if line[i + 1] == "'" else "here_dq"
                     break
+            if ch == "$":
+                var = DQ_VAR_BAD.match(line, i)
+                if var and var.group(1) not in _SCOPE_OK:
+                    problems.append(
+                        f"строка {lineno}: ${var.group(1)}: — используйте "
+                        f"${{{var.group(1)}}}: (PowerShell примет это за ссылку на диск)"
+                    )
+                i += 1
+                continue
             if ch == "'":
                 state = "sq"
             elif ch == '"':

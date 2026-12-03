@@ -110,7 +110,7 @@ if ($Key) {
 }
 $target = "$User@$Server"
 
-Write-Step "Узел: $target:$Port, домен: $Domain"
+Write-Step "Узел: ${target}:$Port, домен: $Domain"
 
 # --- 0. host key: показать, чем представляется узел ---------------------------
 $known = Join-Path $env:USERPROFILE ".ssh\known_hosts"
@@ -139,7 +139,7 @@ if ($keyLine.Count -gt 0) {
 
 # --- 1a. по запросу: показать ключи узла или сбросить старую запись ----------
 if ($ShowHostKeys -or $FixHostKey) {
-    Write-Step "Ключи, которые отдаёт узел $Server`:$Port (ssh-keyscan):"
+    Write-Step "Ключи, которые отдаёт узел ${Server}:$Port (ssh-keyscan):"
     $scan = & ssh-keyscan -T 5 -p $Port -t rsa,ecdsa,ed25519 $Server 2>$null
     if (-not $scan) {
         Write-Warn "ssh-keyscan ничего не вернул (узел недоступен или закрыт доступ)"
