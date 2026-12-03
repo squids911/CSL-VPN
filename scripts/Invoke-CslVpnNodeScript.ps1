@@ -106,8 +106,13 @@ function Remove-OptionPairs([string[]]$argv, [string]$flag, [string]$value) {
 function Get-CandidateKeys([string]$explicit) {
     $found = @()
     if ($explicit) {
-        if (-not (Test-Path $explicit)) { Fail "нет файла ключа $explicit" }
-        return @($explicit)
+        # ключ могли скопировать как markdown-ссылку: [id_ed25519](http://...)
+        $clean = $explicit.Trim().Trim('"', "'")
+        if ($clean -match '^\[(?<name>[^\]]+)\]\((?<url>[^)]+)\)$') {
+            $clean = Join-Path (Split-Path -Parent $clean) $Matches['name']
+        }
+        if (-not (Test-Path $clean)) { Fail "нет файла ключа $explicit" }
+        return @($clean)
     }
     if ($env:CSLVPN_SSH_KEY -and (Test-Path $env:CSLVPN_SSH_KEY)) {
         $found += $env:CSLVPN_SSH_KEY

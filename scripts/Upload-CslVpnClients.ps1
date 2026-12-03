@@ -112,8 +112,13 @@ function Remove-OptionPairs([string[]]$argv, [string]$flag, [string]$value) {
 function Get-CandidateKeys([string]$explicit) {
     $found = @()
     if ($explicit) {
-        if (-not (Test-Path $explicit)) { Fail "нет файла ключа $explicit" }
-        return @($explicit)
+        # ключ могли скопировать как markdown-ссылку: [id_ed25519](http://...)
+        $clean = $explicit.Trim().Trim('"', "'")
+        if ($clean -match '^\[(?<name>[^\]]+)\]\((?<url>[^)]+)\)$') {
+            $clean = Join-Path (Split-Path -Parent $clean) $Matches['name']
+        }
+        if (-not (Test-Path $clean)) { Fail "нет файла ключа $explicit" }
+        return @($clean)
     }
     if ($env:CSLVPN_SSH_KEY -and (Test-Path $env:CSLVPN_SSH_KEY)) {
         $found += $env:CSLVPN_SSH_KEY
@@ -123,6 +128,42 @@ function Get-CandidateKeys([string]$explicit) {
         if ((Test-Path $p) -and ($found -notcontains $p)) { $found += $p }
     }
     return $found
+}
+
+# Путь из чата/почты часто приезжает как markdown-ссылка:
+#   "$env:USERPROFILE\Downloads\[cslvpn-windows-client.zip](http://cslvpn-windows-client.zip)"
+# Разбираем такую строку и при необходимости ищем свежий файл в Downloads.
+function Resolve-InputPath([string]$path, [string]$fallbackPattern, [string]$fallbackDir) {
+    if ($path) {
+        $clean = $path.Trim().Trim('"', "'")
+        if ($clean -match '^\[(?<name>[^\]]+)\]\((?<url>[^)]+)\)$') {
+            $clean = $Matches['name']
+            Write-Warn "путь был в виде markdown-ссылки — использую имя: $clean"
+        }
+        if (Test-Path $clean) { return (Resolve-Path $clean).Path }
+
+        # файла нет: ищем по имени, затем — самый свежий подходящий
+        $dir = if ($fallbackDir) { $fallbackDir } else { Split-Path -Parent $clean }
+        $leaf = Split-Path -Leaf $clean
+        if ($dir -and (Test-Path $dir)) {
+            $byName = Get-ChildItem -Path $dir -Filter $leaf -File -ErrorAction SilentlyContinue |
+                Select-Object -First 1
+            if ($byName) {
+                Write-Warn "файл найден по имени: $($byName.FullName)"
+                return $byName.FullName
+            }
+            if ($fallbackPattern) {
+                $newest = Get-ChildItem -Path $dir -Filter $fallbackPattern -File -ErrorAction SilentlyContinue |
+                    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+                if ($newest) {
+                    Write-Warn "взял самый свежий подходящий файл: $($newest.FullName) ($($newest.LastWriteTime))"
+                    return $newest.FullName
+                }
+            }
+        }
+        Fail "нет файла $path"
+    }
+    return ""
 }
 
 function Write-Step($m) { Write-Host "[cslvpn] $m" -ForegroundColor Cyan }
@@ -200,8 +241,13 @@ foreach ($cmd in @("ssh", "scp")) {
     }
 }
 
-if ($ArtifactsZip -and -not (Test-Path $ArtifactsZip)) { Fail "нет файла $ArtifactsZip" }
-if ($ArtifactsDir -and -not (Test-Path $ArtifactsDir)) { Fail "нет каталога $ArtifactsDir" }
+if ($ArtifactsZip) {
+    $ArtifactsZip = Resolve-InputPath $ArtifactsZip "cslvpn-*.zip" (Join-Path $env:USERPROFILE "Downloads")
+}
+if ($ArtifactsDir) {
+    $ArtifactsDir = Resolve-InputPath $ArtifactsDir "" ""
+    if (-not (Test-Path $ArtifactsDir -PathType Container)) { Fail "не каталог: $ArtifactsDir" }
+}
 
 # Ключ узла: по умолчанию не блокируем подключение, если ключ уже менялся
 # (узел за VPN, переустановка ОС, dhcp-адрес). Но ключ всё равно печатаем и
