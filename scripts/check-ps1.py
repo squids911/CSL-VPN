@@ -143,7 +143,24 @@ def check(path: Path) -> list[str]:
         problems.append(f"не закрыт here-string {here_tag}")
     if parens:
         problems.append(f"не закрыто {parens} круглых скобок")
+
+    problems += check_callable_helpers(text)
     return problems
+
+
+# Хелперы, которые скрипты объявляют сами (Write-Step/Write-Warn/Fail…).
+# Вызов необъявленного хелпера — ошибка времени выполнения: «Имя не распознано
+# как имя командлета». check-ps1 ловит её до запуска на Windows.
+_HELPER_CALL = re.compile(r"^\s*(Write-Step|Write-Warn|Write-Err|Fail)\b", re.M)
+_HELPER_DEF = re.compile(r"^\s*function\s+(Write-Step|Write-Warn|Write-Err|Fail)\b", re.M)
+
+
+def check_callable_helpers(text: str) -> list[str]:
+    used = {m.group(1) for m in _HELPER_CALL.finditer(text)}
+    defined = {m.group(1) for m in _HELPER_DEF.finditer(text)}
+    # Write-Warn/Write-Err в PowerShell 7 — не командлеты; в 5.1 их тоже нет
+    missing = sorted(used - defined)
+    return [f"вызывается, но не объявлена функция: {name}()" for name in missing]
 
 
 def main(argv: list[str]) -> int:

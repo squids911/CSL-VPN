@@ -67,6 +67,7 @@ function Invoke-Native([string[]]$argv) {
 }
 
 function Write-Step($m) { Write-Host "[node] $m" -ForegroundColor Cyan }
+function Write-Warn($m) { Write-Host "[node] $m" -ForegroundColor Yellow }
 function Fail($m) { Write-Host "[node] ОШИБКА: $m" -ForegroundColor Red; exit 1 }
 
 # --- host key: принимаем смену ключа так же, как новый хост --------------------
