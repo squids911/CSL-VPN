@@ -91,13 +91,27 @@ cd E:\!Github\CSL-VPN-repo
 Два пути: принять новый ключ (если он правильный) или **перегенерировать ключи
 узла** (если кажется, что они «не те» / остались от старой установки).
 
-**Перегенерация ключей узла** — `scripts/reset-ssh-host-keys.sh` (запускается на
-узле, root, в консоли панели или по рабочему адресу):
+**Перегенерация ключей узла** — скрипт `scripts/reset-ssh-host-keys.sh`. Запускать
+его удобнее с ПК, не копируя руками (обёртка найдёт файл в локальном репозитории,
+скопирует на узел и выполнит):
+
+```powershell
+cd E:\!Github\CSL-VPN-repo
+# 1) показать текущие ключи и план (ничего не меняет)
+& (Get-ChildItem .\scripts\Invoke-CslVpnNodeScript.ps1).FullName -Server 10.254.100.252 `
+    -Script reset-ssh-host-keys.sh -ScriptArgs "--dry-run"
+
+# 2) перегенерировать (ed25519+rsa+ecdsa) и перезапустить sshd
+& (Get-ChildItem .\scripts\Invoke-CslVpnNodeScript.ps1).FullName -Server 10.254.100.252 `
+    -Script reset-ssh-host-keys.sh
+```
+
+Прямо на узле (root) это же делается так:
 
 ```bash
-bash reset-ssh-host-keys.sh --dry-run      # показать текущие ключи и план
-bash reset-ssh-host-keys.sh                # заменить ed25519+rsa+ecdsa
-bash reset-ssh-host-keys.sh --only ed25519 # только один тип
+bash /tmp/cslvpn-reset-ssh-host-keys.sh --dry-run
+bash /tmp/cslvpn-reset-ssh-host-keys.sh
+bash /tmp/cslvpn-reset-ssh-host-keys.sh --only ed25519
 ```
 
 Что делает скрипт: сохраняет старые `/etc/ssh/ssh_host_*` в

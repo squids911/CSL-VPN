@@ -34,7 +34,7 @@ check-upload:
 	bash -n scripts/upload-client-artifacts.sh
 	bash -n scripts/reset-ssh-host-keys.sh
 	./scripts/upload-client-artifacts.sh --help >/dev/null
-	python3 scripts/check-ps1.py scripts/Upload-CslVpnClients.ps1 scripts/Reset-CslSshHostKey.ps1
+	python3 scripts/check-ps1.py scripts/Upload-CslVpnClients.ps1 scripts/Reset-CslSshHostKey.ps1 scripts/Invoke-CslVpnNodeScript.ps1
 	@echo "upload-client-artifacts.sh: OK"
 
 check-gui:
