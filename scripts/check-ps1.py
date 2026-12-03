@@ -147,6 +147,7 @@ def check(path: Path) -> list[str]:
     problems += check_callable_helpers(text)
     problems += check_native_calls(text)
     problems += check_ssh_option_arrays(text)
+    problems += check_foreach_pipe(text)
     return problems
 
 
@@ -205,6 +206,26 @@ def check_native_calls(text: str) -> list[str]:
     return problems
 
 
+# foreach-выражение как первый элемент конвейера — parse error EmptyPipeElement:
+#   @(foreach ($x in $y) { ... } | Where-Object { $_ })
+# PowerShell 5.1 падает ещё до запуска, поэтому ловим до Windows. Конвейером
+# называется то, что идёт после ") {" и до конца строки.
+_FOREACH_PIPE = re.compile(r"foreach\s*\([^)]*\)\s*\{(?P<rest>[^}]*)}\s*\|")
+
+
+def check_foreach_pipe(text: str) -> list[str]:
+    problems: list[str] = []
+    for no, line in enumerate(text.splitlines(), 1):
+        stripped = line.split("#")[0] if line.lstrip().startswith("#") else line
+        if _FOREACH_PIPE.search(stripped):
+            problems.append(
+                f"строка {no}: foreach-выражение нельзя ставить в начало конвейера "
+                f"(EmptyPipeElement) — сначала сложите результат в переменную"
+            )
+    return problems
+
+
+# Здесь перечислены только имена, объявленные в этом скрипте.
 # Хелперы, которые скрипты объявляют сами (Write-Step/Write-Warn/Fail…).
 # Вызов необъявленного хелпера — ошибка времени выполнения: «Имя не распознано
 # как имя командлета». check-ps1 ловит её до запуска на Windows.

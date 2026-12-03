@@ -280,7 +280,10 @@ foreach ($cmd in @("ssh", "scp")) {
 }
 
 $downloads = Join-Path $env:USERPROFILE "Downloads"
-$ArtifactsZip = @(foreach ($raw in $ArtifactsZip) { Split-InputList $raw } | Where-Object { $_ })
+# foreach-выражение нельзя ставить в начало конвейера (EmptyPipeElement),
+# поэтому сначала собираем список в переменную, потом фильтруем.
+$zipList = @(foreach ($raw in $ArtifactsZip) { Split-InputList $raw })
+$ArtifactsZip = @($zipList | Where-Object { $_ })
 if ($ArtifactsZip.Count -gt 0) {
     # "-ArtifactsZip a.zip, b.zip" приходит массивом, а строка из чата — строкой;
     # разбор одинаков: Split-InputList выше уже разложил оба случая.
