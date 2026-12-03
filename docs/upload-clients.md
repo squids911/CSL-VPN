@@ -1,0 +1,109 @@
+# Выгрузка клиентов на сервер
+
+Установщики собирает **GitHub Actions** (`docs/ci-cd.md`), а раздаёт их **ваш сервер**:
+страница `https://v.csl.by/install` и раздел «Сборки клиента» в панели берут файлы
+из каталога выгрузки — `CSLVPN_DOWNLOADS`, по умолчанию `/var/lib/cslvpn/downloads`.
+
+```
+GitHub Actions (артефакты)  ──scripts/upload-client-artifacts.sh──▶  /var/lib/cslvpn/downloads
+                                                                     │
+                                        https://v.csl.by/install  ◀──┘  (панель: /download)
+```
+
+## 1. Один раз: SSH-ключ
+
+Пароль в скрипт не передаётся — только ключ:
+
+```powershell
+ssh-keygen -t ed25519 -f $env:USERPROFILE\.ssh\cslvpn -N '""'
+type $env:USERPROFILE\.ssh\cslvpn.pub | ssh -p 55777 root@37.17.55.196 "mkdir -p ~/.ssh; cat >> ~/.ssh/authorized_keys; chmod 600 ~/.ssh/authorized_keys"
+```
+
+Проверка: `ssh -p 55777 -i $env:USERPROFILE\.ssh\cslvpn root@37.17.55.196 'echo ok'`.
+
+> Порты и адреса — ваши: сервер `37.17.55.196`, SSH `55777`, root; подключение к VPN
+> идёт по `10.254.100.252`. Скрипт принимает их параметрами, ничего не зашито.
+
+## 2. Залить последнюю сборку
+
+```powershell
+# токен нужен только потому, что репозиторий приватный; на сервер он не попадает
+$env:GH_TOKEN = "<токен>"
+bash scripts/upload-client-artifacts.sh `
+  -H 37.17.55.196 -p 55777 -u root -k "$env:USERPROFILE\.ssh\cslvpn" `
+  --branch arena/4ce070d3-csl-vpn --domain v.csl.by
+```
+
+Что произойдёт:
+
+1. скрипт найдёт **последний успешный** запуск CI для ветки и скачает артефакты
+   `cslvpn-windows-client` и `cslvpn-linux-packages`;
+2. проверит состав (MSI, `Setup.exe`, `.deb`, `.rpm`) и размер `CSL-VPN.exe`;
+3. определит каталог выгрузки **на сервере** из юнита `cslvpn-server.service`
+   (`CSLVPN_DATA`/`Group`), создаст `<CSLVPN_DATA>/downloads`;
+4. скопирует файлы `scp`, поставит `root:<группа сервиса>` и `0644`;
+5. проверит раздачу через `curl` к `127.0.0.1:8080/download/<файл>` и напечатает ссылки.
+
+Сначала можно посмотреть без копирования: добавьте `--dry-run`.
+Если артефакты уже скачаны вручную (Actions → Artifacts → zip), укажите каталог:
+
+```powershell
+bash scripts/upload-client-artifacts.sh -H 37.17.55.196 -p 55777 -u root -k ~/.ssh/cslvpn --from-dir C:\Temp\artifacts
+```
+
+## 3. Проверка
+
+| Что | Где |
+|---|---|
+| публичная страница с кнопками | `https://v.csl.by/install` |
+| список файлов выгрузки | панель → **Сборки клиента** (`https://v.csl.by/download`) |
+| прямая ссылка на файл | `https://v.csl.by/download/CSL-VPN-Setup-0.1.0.exe` |
+
+Страница установки формирует ссылки по версии из настроек сервера
+(`CSLVPN_CLIENT_VERSION`, по умолчанию `0.1.0`). Если вы подняли версию, обновите
+её в `/etc/cslvpn/server.env` и перезапустите сервис:
+
+```bash
+ssh -p 55777 root@37.17.55.196
+sed -i "s/^CSLVPN_CLIENT_VERSION=.*/CSLVPN_CLIENT_VERSION=0.1.1/" /etc/cslvpn/server.env
+systemctl restart cslvpn-server
+```
+
+## 4. Вручную, если скрипт недоступен
+
+```bash
+# на сервере — каталог выгрузки
+install -d -o root -g cslvpn -m 0755 /var/lib/cslvpn/downloads
+
+# с ПК (тот же ключ)
+scp -P 55777 -i ~/.ssh/cslvpn \
+  CSL-VPN-Setup-0.1.0.exe CSL-VPN-Client-0.1.0-x64.msi CSL-VPN.exe \
+  cslvpn-client_0.1.0_amd64.deb cslvpn-client-0.1.0-1.noarch.rpm \
+  root@37.17.55.196:/var/lib/cslvpn/downloads/
+
+ssh -p 55777 root@37.17.55.196 \
+  "chown root:cslvpn /var/lib/cslvpn/downloads/* && chmod 0644 /var/lib/cslvpn/downloads/*"
+```
+
+Права важны: сервис работает под пользователем `cslvpn` и должен **читать** файлы
+(0644), но не менять их. Каталог принадлежит `root`, чтобы клиент не мог подменить
+свой же установщик.
+
+## 5. Если что-то не так
+
+| Симптом | Причина и лечение |
+|---|---|
+| `NO_UNIT: нет юнита cslvpn-server.service` | сервер не установлен — сначала `docs/install-server.md` |
+| `FAIL <файл> (HTTP 404)` | каталог выгрузки на сервере не тот, что у сервиса: сравните `CSLVPN_DOWNLOADS` в `/etc/cslvpn/server.env` и в юните |
+| `FAIL <файл> (HTTP 500)` | права: файл должен читаться пользователем `cslvpn` (`chmod 0644`, группа `cslvpn`) |
+| скрипт не находит запуск CI | ветка указана неверно, либо успешных запусков ещё нет (Actions → CI) |
+| `gh: HTTP 401` | истёк `GH_TOKEN` |
+| на странице старый файл | обновите страницу (Ctrl+F5) — список читается при каждом запросе |
+| SmartScreen ругается на установщик | подписи нет (см. `docs/ci-cd.md`, «Ограничения») |
+
+## 6. Автоматизация (по желанию)
+
+Чтобы выгрузка шла сама после зелёного CI, можно позже добавить в CI шаг
+`scp` на сервер с SSH-ключом из секретов (`SSH_HOST`, `SSH_PORT`, `SSH_USER`,
+`SSH_KEY`). Пока сделано руками: это безопаснее — на сервер попадает только то,
+что вы сами решили выложить.

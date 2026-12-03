@@ -85,6 +85,9 @@ jobs:
           done
           exit $fail
 
+      - name: Синтаксис выгрузки клиентов на сервер
+        run: make check-upload
+
       - name: "WiX/MSI: ссылки на файлы и компоненты"
         run: python3 scripts/check-wxs.py
 

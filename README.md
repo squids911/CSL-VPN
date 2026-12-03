@@ -94,6 +94,11 @@ powershell -File scripts\build-client-windows.ps1 -Version 0.1.0   # Windows MSI
 Или **без своего ПК** — сборка в GitHub Actions, готовые файлы в Artifacts/Releases:
 [`docs/ci-cd.md`](docs/ci-cd.md).
 
+Готовые установщики раздаёт сам сервер — страница `https://v.csl.by/install`.
+Залить свежую сборку одной командой:
+`bash scripts/upload-client-artifacts.sh -H <IP> -p <порт> -u root -k <ключ> --branch <ветка>`
+(подробно — [`docs/upload-clients.md`](docs/upload-clients.md)).
+
 Подробности: [docs/install-server.md](docs/install-server.md), [docs/client-install.md](docs/client-install.md).
 
 ## Структура репозитория

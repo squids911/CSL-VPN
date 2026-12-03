@@ -1,4 +1,4 @@
-.PHONY: help install dev test test-server test-client lint check-ps check-env check-wxs check-gui run build-deb build-rpm clean
+.PHONY: help install dev test test-server test-client lint check-ps check-env check-wxs check-gui check-upload run build-deb build-rpm clean
 
 help:
 	@echo "CSL-VPN · цели:"
@@ -9,6 +9,7 @@ help:
 	@echo "  make check-env     server.env: пароли со спецсимволами читаются bash и systemd"
 	@echo "  make check-wxs     WiX-файл MSI: ссылки на файлы и компоненты"
 	@echo "  make check-gui     smoke-прогон GUI без дисплея"
+	@echo "  make check-upload  синтаксис scripts/upload-client-artifacts.sh"
 	@echo "  make build-deb     сборка .deb клиента"
 	@echo "  make build-rpm     сборка .rpm клиента"
 	@echo "  make clean         очистка артефактов"
@@ -28,6 +29,11 @@ check-env:
 
 check-wxs:
 	python3 scripts/check-wxs.py
+
+check-upload:
+	bash -n scripts/upload-client-artifacts.sh
+	./scripts/upload-client-artifacts.sh --help >/dev/null
+	@echo "upload-client-artifacts.sh: OK"
 
 check-gui:
 	CSLVPN_DRY_RUN=1 python3 scripts/smoke_gui.py

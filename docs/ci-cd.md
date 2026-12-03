@@ -40,6 +40,20 @@ git push origin v0.1.0
 Версию можно задать и без тега: **Actions → Release → Run workflow** → ввести `0.1.0`
 (кнопка доступна, когда `release.yml` есть в ветке по умолчанию — см. врезку выше).
 
+## Как файлы попадают на сервер
+
+Собранные установщики раздаёт сам сервер (`https://v.csl.by/install` и раздел
+«Сборки клиента» в панели). Выгрузка одной командой — см. **`docs/upload-clients.md`**:
+
+```bash
+bash scripts/upload-client-artifacts.sh -H 37.17.55.196 -p 55777 -u root -k ~/.ssh/cslvpn \
+  --branch arena/4ce070d3-csl-vpn --domain v.csl.by
+```
+
+Скрипт берёт последний зелёный запуск CI, скачивает артефакты, проверяет состав и
+кладает их в `<CSLVPN_DATA>/downloads` (по умолчанию `/var/lib/cslvpn/downloads`),
+затем проверяет раздачу через `curl`.
+
 ## Что проверяется в CI до сборки
 
 | Шаг | Что ловит |
@@ -49,7 +63,8 @@ git push origin v0.1.0
 | `check-ps1.py` | `.ps1` без BOM/CRLF, «умные кавычки», непарные скобки |
 | `check-env-quoting.py` | пароли со спецсимволами в `server.env` (bash + systemd) |
 | `bash -n` по всем `.sh` | синтаксис bash-скриптов |
-| `check-wxs.py` | ссылки MSI на файлы, `ComponentRef`, KeyPath |
+| `check-wxs.py` | ссылки MSI на файлы, `ComponentRef`, KeyPath, парность `<?if?>` |
+| `make check-upload` | синтаксис и `--help` скрипта выгрузки на сервер |
 | `smoke_gui.py` | все окна GUI строятся (Tkinter-заглушки, без дисплея) |
 
 Те же проверки локально:
