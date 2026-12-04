@@ -138,3 +138,33 @@ def icmp_ping(ip: str, timeout: float = 1.0) -> float | None:
         return float(reply.round_trip) if reply.status == 0 else None
     finally:
         close(handle)
+
+
+def service_exists(name: str) -> bool:
+    """Проверка SCM без запуска sc.exe; ошибка проверки не означает отсутствие службы."""
+    api = c.WinDLL("advapi32", use_last_error=True)
+    open_manager = api.OpenSCManagerW
+    open_manager.argtypes = [c.c_wchar_p, c.c_wchar_p, U32]
+    open_manager.restype = c.c_void_p
+    open_service = api.OpenServiceW
+    open_service.argtypes = [c.c_void_p, c.c_wchar_p, U32]
+    open_service.restype = c.c_void_p
+    close = api.CloseServiceHandle
+    close.argtypes = [c.c_void_p]
+    close.restype = c.c_int
+    manager = open_manager(None, None, 0x0001)  # SC_MANAGER_CONNECT
+    if not manager:
+        raise OSError(c.get_last_error(), "OpenSCManagerW failed")
+    try:
+        service = open_service(manager, name, 0x0004)  # SERVICE_QUERY_STATUS
+        if service:
+            close(service)
+            return True
+        error = c.get_last_error()
+        if error == 1060:  # ERROR_SERVICE_DOES_NOT_EXIST
+            return False
+        if error == 1072:  # ERROR_SERVICE_MARKED_FOR_DELETE
+            return True
+        raise OSError(error, "OpenServiceW failed")
+    finally:
+        close(manager)

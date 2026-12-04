@@ -26,6 +26,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -292,6 +293,18 @@ class WireGuardTunnel:
             # Служба с тем же именем могла остаться от прошлого подключения —
             # снимаем её, чтобы поднять туннель с актуальным конфигом.
             _run([exe, "/uninstalltunnelservice", self.iface])
+            if not dry_run():
+                # Удаление Windows-службы асинхронно. Без ожидания повторная
+                # установка иногда получает «Tunnel already installed and running».
+                deadline = time.monotonic() + 15.0
+                try:
+                    while windows_network.service_exists(f"WireGuardTunnel${self.iface}"):
+                        if time.monotonic() >= deadline:
+                            return TunnelResult(False, "Служба WireGuard ещё удаляется; "
+                                                "закройте её менеджер и попробуйте снова")
+                        time.sleep(0.2)
+                except OSError as exc:
+                    return TunnelResult(False, f"Не удалось проверить службу WireGuard: {exc}")
             return _run([exe, "/installtunnelservice", str(path)])
         if not dry_run() and not shutil.which("wg-quick"):
             return TunnelResult(False, "Не установлен wireguard-tools",

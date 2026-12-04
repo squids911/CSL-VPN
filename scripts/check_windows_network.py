@@ -43,5 +43,7 @@ stats = wn.adapter_stats(alias)
 assert stats["rx"] >= rx and stats["tx"] >= tx, (alias, stats, rx, tx)
 assert wn.adapter_luid("CSL-nonexistent-adapter-0123456789") is None
 assert wn.ras_connected("CSL-nonexistent-RAS-0123456789") is False
+assert wn.service_exists("EventLog")
+assert not wn.service_exists("CSL-nonexistent-service-0123456789")
 assert wn.icmp_ping("127.0.0.1") is not None
 print("Windows IP Helper / RAS / ICMP checks passed")

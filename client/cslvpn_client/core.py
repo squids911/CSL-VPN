@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 from .api import ApiError, ServerApi
 from .logs import ClientLog
+from .office import office_wireguard_config
 from .settings import (ClientState, NetworkProfile, data_dir, device_id, hostname, platform_arch,
                        platform_os)
 from .speedtest import PeerListener, peer_test, probe, server_test
@@ -351,6 +352,8 @@ class ClientCore:
             return None, f"Сервер не выдал конфигурацию для {protocol}"
         tunnel = make_tunnel(protocol, slug)
         params = _softether_params(cfg["config"])
+        if profile.office_mode and protocol != "wireguard":
+            return None, "Режим офиса пока доступен только для WireGuard"
         if protocol == "wireguard":
             tunnel.write_config(cfg["config"])
             return tunnel, None
@@ -471,6 +474,17 @@ class ClientCore:
             self.log.warn("core", f"[{slug}] сервер недоступен ({exc}) — "
                                   "использую сохранённый профиль")
             configs = profile.configs
+        if profile.office_mode and profile.protocol == "wireguard":
+            try:
+                wg = configs["wireguard"]
+                local_config = office_wireguard_config(wg["config"], profile.office_host,
+                                                       profile.network_cidr, profile.vpn_ip)
+                configs = {**configs, "wireguard": {**wg, "config": local_config}}
+            except (KeyError, ValueError) as exc:
+                st = Status("error", f"Режим офиса: {exc}")
+                self._status(slug, st)
+                self._auto_upload_log(slug)
+                return st
         tunnel, error = self._prepare_tunnel(slug, configs, profile.protocol)
         if tunnel is None:
             st = Status("error", error)

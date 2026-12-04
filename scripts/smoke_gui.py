@@ -96,6 +96,19 @@ def main() -> int:
     check(len(window.findChildren(QLabel)) > 10, "виджеты созданы")
     check(window.card.button.isVisible(), "круглая кнопка на карточке устройства")
 
+    print("Режим офиса")
+    office_dialog = dialogs.NetworkDialog(window.core, "ofis", window)
+    check(not office_dialog.office_mode.isChecked(), "офисный режим по умолчанию выключен")
+    check(office_dialog.office_host.text() == "10.254.100.252", "внутренний адрес задан")
+    office_dialog.office_mode.setChecked(True)
+    office_dialog._apply_office()
+    check(state.networks["ofis"].office_mode, "настройка сети сохранена")
+    check(not state.networks["dev"].office_mode, "другая сеть не изменена")
+    office_dialog.office_mode.setChecked(False)
+    office_dialog._apply_office()
+    check(not state.networks["ofis"].office_mode, "обычный режим восстановлен")
+    office_dialog.close()
+
     print("Подключение двух сетей")
     for slug in ("ofis", "dev"):
         window.core.sessions[slug].peers = peers(

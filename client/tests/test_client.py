@@ -802,3 +802,152 @@ class TestWindowsPolling:
             RasEnumConnectionsW=Function()), raising=False)
         with pytest.raises(OSError):
             wn.ras_connected("name")
+
+
+class TestOfficeMode:
+    CONFIG = ("[Interface]\nPrivateKey = secret\nAddress = 10.93.0.4/32\n\n"
+              "[Peer]\nPublicKey = server-key\nPresharedKey = secret-psk\n"
+              "AllowedIPs = 10.93.0.0/24, 10.254.100.0/24, 192.168.11.0/24\n"
+              "Endpoint = v.csl.by:51821\nPersistentKeepalive = 25\n")
+
+    def test_office_config_preserves_secrets_port_and_vpn_routes(self):
+        from cslvpn_client.office import office_wireguard_config
+
+        output = office_wireguard_config(self.CONFIG, "10.254.100.252", "10.93.0.0/24", "10.93.0.4")
+        assert "Endpoint = 10.254.100.252:51821" in output
+        assert "AllowedIPs = 10.93.0.0/24, 192.168.11.0/24" in output
+        assert "PrivateKey = secret" in output and "PresharedKey = secret-psk" in output
+        assert "PersistentKeepalive = 25" in output
+        assert "Endpoint = v.csl.by:51821" in self.CONFIG
+
+    @pytest.mark.parametrize("bad", ["v.csl.by", "37.17.55.196", "::1", "127.0.0.1", "", "1.1.1.1"])
+    def test_bad_office_addresses_rejected(self, bad):
+        from cslvpn_client.office import office_wireguard_config
+
+        with pytest.raises(ValueError):
+            office_wireguard_config(self.CONFIG, bad)
+
+    def test_never_discard_vpn_route_or_full_tunnel(self):
+        from cslvpn_client.office import office_wireguard_config
+
+        overlapping = self.CONFIG.replace("10.254.100.0/24", "10.0.0.0/8")
+        with pytest.raises(ValueError, match="широкий маршрут"):
+            office_wireguard_config(overlapping, "10.254.100.252", "10.93.0.0/24", "10.93.0.4")
+        full_tunnel = self.CONFIG.replace("10.93.0.0/24, 10.254.100.0/24, 192.168.11.0/24", "0.0.0.0/0")
+        with pytest.raises(ValueError, match="широкий маршрут"):
+            office_wireguard_config(full_tunnel, "10.254.100.252", "10.93.0.0/24", "10.93.0.4")
+
+    def test_multiple_peers_and_bad_port_rejected(self):
+        from cslvpn_client.office import office_wireguard_config
+
+        with pytest.raises(ValueError, match="одним сервером"):
+            office_wireguard_config(self.CONFIG + "\n[Peer]\nPublicKey = x\n", "10.254.100.252")
+        with pytest.raises(ValueError, match="порт"):
+            office_wireguard_config(self.CONFIG.replace("v.csl.by:51821", "v.csl.by:bad"), "10.254.100.252")
+
+    def test_profile_settings_persist_and_old_profile_defaults(self, tmp_path):
+        from cslvpn_client.settings import ClientState, NetworkProfile
+
+        state = ClientState()
+        state.networks["x"] = NetworkProfile(slug="x", office_mode=True, office_host="10.0.0.4")
+        path = tmp_path / "profile.json"
+        state.save(path)
+        restored = ClientState.load(path)
+        assert restored.networks["x"].office_mode is True
+        assert restored.networks["x"].office_host == "10.0.0.4"
+        assert NetworkProfile(slug="old").office_mode is False
+
+    def test_core_uses_office_config_without_mutating_server_profile(self, core, monkeypatch):
+        from cslvpn_client.tunnel import tunnel_key
+        from cslvpn_client.settings import data_dir as client_data_dir
+
+        res = _enroll(core, _open_networks(core)[0])
+        slug = res["network"]["slug"]
+        profile = core.state.networks[slug]
+        original = self.CONFIG.replace("10.93.0.0/24", profile.network_cidr)
+        monkeypatch.setattr(core.api, "config", lambda *a, **kw: {"configs": {"wireguard": {"config": original}}})
+        monkeypatch.setattr(core, "_ensure_monitor", lambda: None)
+        monkeypatch.setattr(core, "_start_listener", lambda session: None)
+        profile.office_mode = True
+        profile.office_host = "10.254.100.252"
+        assert core.connect(slug).state == "connected"
+        saved = (client_data_dir() / "wireguard" / f"cslvpn-{tunnel_key(slug)}.conf").read_text()
+        assert "Endpoint = 10.254.100.252:51821" in saved
+        assert "10.254.100.0/24" not in saved
+        assert profile.configs["wireguard"]["config"] == original
+        core.disconnect(slug)
+        profile.office_mode = False
+        assert core.connect(slug).state == "connected"
+        assert (client_data_dir() / "wireguard" / f"cslvpn-{tunnel_key(slug)}.conf").read_text() == original
+        core.disconnect(slug)
+
+    def test_offline_reconnect_uses_original_cached_config(self, core, monkeypatch):
+        from cslvpn_client.api import ApiError
+        from cslvpn_client.settings import data_dir as client_data_dir
+        from cslvpn_client.tunnel import tunnel_key
+
+        res = _enroll(core, _open_networks(core)[0])
+        slug = res["network"]["slug"]
+        profile = core.state.networks[slug]
+        original = self.CONFIG.replace("10.93.0.0/24", profile.network_cidr)
+        profile.configs = {"wireguard": {"config": original}}
+        profile.office_mode = True
+        def unavailable(*args, **kwargs):
+            raise ApiError("offline")
+        monkeypatch.setattr(core, "refresh_config", unavailable)
+        monkeypatch.setattr(core, "_ensure_monitor", lambda: None)
+        monkeypatch.setattr(core, "_start_listener", lambda session: None)
+        assert core.connect(slug, reconnect=True).state == "connected"
+        path = client_data_dir() / "wireguard" / f"cslvpn-{tunnel_key(slug)}.conf"
+        assert "Endpoint = 10.254.100.252:51821" in path.read_text()
+        assert profile.configs["wireguard"]["config"] == original
+        core.disconnect(slug)
+
+    def test_wireguard_waits_for_old_windows_service(self, tmp_path, monkeypatch):
+        from cslvpn_client import tunnel as tn
+
+        monkeypatch.delenv("CSLVPN_DRY_RUN", raising=False)
+        monkeypatch.setattr(tn, "is_windows", lambda: True)
+        monkeypatch.setattr(tn, "is_admin", lambda: True)
+        monkeypatch.setattr(tn, "wireguard_exe", lambda: "wireguard.exe")
+        monkeypatch.setattr(tn, "data_dir", lambda: tmp_path)
+        calls = []
+        monkeypatch.setattr(tn, "_run", lambda cmd: calls.append(cmd[1]) or tn.TunnelResult(True, "ok"))
+        states = iter([True, True, False])
+        monkeypatch.setattr(tn.windows_network, "service_exists", lambda name: next(states))
+        monkeypatch.setattr(tn.time, "sleep", lambda n: None)
+        assert tn.WireGuardTunnel("test").up(self.CONFIG).ok
+        assert calls == ["/uninstalltunnelservice", "/installtunnelservice"]
+
+    def test_office_mode_rejects_other_protocols(self, core):
+        from cslvpn_client.settings import NetworkProfile
+
+        slug = "office-l2tp"
+        core.state.networks[slug] = NetworkProfile(slug=slug, member_id=100, agent_token="token", office_mode=True,
+                                                 protocol="l2tp-ipsec")
+        configs = {"l2tp-ipsec": {"config": "[L2TP]\nServer=v.csl.by\n"}}
+        tunnel, error = core._prepare_tunnel(slug, configs, "l2tp-ipsec")
+        assert tunnel is None and "только для WireGuard" in error
+
+    def test_conflicting_vpn_subnet_rejected(self):
+        from cslvpn_client.office import office_wireguard_config
+
+        with pytest.raises(ValueError, match="пересекается"):
+            office_wireguard_config(self.CONFIG, "10.254.100.252", "10.254.100.0/24")
+
+    def test_service_timeout_does_not_install_a_second_tunnel(self, tmp_path, monkeypatch):
+        from cslvpn_client import tunnel as tn
+
+        monkeypatch.delenv("CSLVPN_DRY_RUN", raising=False)
+        monkeypatch.setattr(tn, "is_windows", lambda: True)
+        monkeypatch.setattr(tn, "is_admin", lambda: True)
+        monkeypatch.setattr(tn, "wireguard_exe", lambda: "wireguard.exe")
+        monkeypatch.setattr(tn, "data_dir", lambda: tmp_path)
+        calls = []
+        monkeypatch.setattr(tn, "_run", lambda cmd: calls.append(cmd[1]) or tn.TunnelResult(True, "ok"))
+        monkeypatch.setattr(tn.windows_network, "service_exists", lambda name: True)
+        clock = iter([0.0, 16.0])
+        monkeypatch.setattr(tn.time, "monotonic", lambda: next(clock))
+        result = tn.WireGuardTunnel("test").up(self.CONFIG)
+        assert not result.ok and "удаляется" in result.message
+        assert calls == ["/uninstalltunnelservice"]

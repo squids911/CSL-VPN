@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cslvpn-client"
-version = "0.3.1"
+version = "0.3.2"
 description = "Клиент CSL-VPN для Windows 10/11/Server и Linux (Ubuntu, Rocky)"
 readme = "README.md"
 requires-python = ">=3.10"
