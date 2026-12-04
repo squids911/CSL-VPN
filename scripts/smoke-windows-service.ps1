@@ -9,6 +9,8 @@ try {
     if ($entry.StartMode -ne "Auto" -or $entry.StartName -notin @("LocalSystem", ".\LocalSystem")) { throw "Wrong service startup or account" }
     python scripts/smoke_service_gui.py --unavailable
     if ($LASTEXITCODE -ne 0) { throw "GUI failed to report stopped service" }
+    python scripts/smoke_service_spoof.py
+    if ($LASTEXITCODE -ne 0) { throw "Service spoof rejection failed" }
     foreach ($iteration in 1..2) {
         Start-Service -Name $name
         (Get-Service -Name $name).WaitForStatus("Running", [TimeSpan]::FromSeconds(30))

@@ -44,9 +44,33 @@ def _win():
     kernel.CloseHandle.restype = w.BOOL
     kernel.LocalFree.argtypes = [c.c_void_p]
     kernel.LocalFree.restype = c.c_void_p
-    kernel.CallNamedPipeW.argtypes = [w.LPCWSTR, c.c_void_p, w.DWORD, c.c_void_p, w.DWORD,
-                                    c.POINTER(w.DWORD), w.DWORD]
-    kernel.CallNamedPipeW.restype = w.BOOL
+    kernel.CreateFileW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, c.c_void_p, w.DWORD,
+                                   w.DWORD, w.HANDLE]
+    kernel.CreateFileW.restype = w.HANDLE
+    kernel.WaitNamedPipeW.argtypes = [w.LPCWSTR, w.DWORD]
+    kernel.WaitNamedPipeW.restype = w.BOOL
+    kernel.SetNamedPipeHandleState.argtypes = [w.HANDLE, c.POINTER(w.DWORD), c.c_void_p, c.c_void_p]
+    kernel.SetNamedPipeHandleState.restype = w.BOOL
+    kernel.GetNamedPipeServerProcessId.argtypes = [w.HANDLE, c.POINTER(w.DWORD)]
+    kernel.GetNamedPipeServerProcessId.restype = w.BOOL
+    kernel.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
+    kernel.OpenProcess.restype = w.HANDLE
+    advapi.OpenSCManagerW.argtypes = [w.LPCWSTR, w.LPCWSTR, w.DWORD]
+    advapi.OpenSCManagerW.restype = w.HANDLE
+    advapi.OpenServiceW.argtypes = [w.HANDLE, w.LPCWSTR, w.DWORD]
+    advapi.OpenServiceW.restype = w.HANDLE
+    advapi.QueryServiceStatusEx.argtypes = [w.HANDLE, w.DWORD, c.c_void_p, w.DWORD, c.POINTER(w.DWORD)]
+    advapi.QueryServiceStatusEx.restype = w.BOOL
+    advapi.CloseServiceHandle.argtypes = [w.HANDLE]
+    advapi.CloseServiceHandle.restype = w.BOOL
+    advapi.OpenProcessToken.argtypes = [w.HANDLE, w.DWORD, c.POINTER(w.HANDLE)]
+    advapi.OpenProcessToken.restype = w.BOOL
+    advapi.GetTokenInformation.argtypes = [w.HANDLE, w.DWORD, c.c_void_p, w.DWORD, c.POINTER(w.DWORD)]
+    advapi.GetTokenInformation.restype = w.BOOL
+    advapi.ConvertStringSidToSidW.argtypes = [w.LPCWSTR, c.POINTER(c.c_void_p)]
+    advapi.ConvertStringSidToSidW.restype = w.BOOL
+    advapi.EqualSid.argtypes = [c.c_void_p, c.c_void_p]
+    advapi.EqualSid.restype = w.BOOL
     advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
         w.LPCWSTR, w.DWORD, c.POINTER(c.c_void_p), c.POINTER(w.DWORD)]
     advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = w.BOOL
@@ -123,16 +147,108 @@ def _serve_one(kernel, handle, stop: threading.Event) -> None:
         return
 
 
-def query_status() -> dict:
-    """Query from an elevated local GUI; callers must invoke outside the UI thread."""
-    kernel, _ = _win()
-    request = json.dumps({"version": PROTOCOL_VERSION, "method": "status"}).encode("utf-8")
-    out = c.create_string_buffer(MAX_MESSAGE)
-    result_size = w.DWORD()
-    if not kernel.CallNamedPipeW(PIPE_NAME, c.c_char_p(request), len(request), out,
-                                 MAX_MESSAGE, c.byref(result_size), 1000):
-        raise OSError(c.get_last_error(), "service unavailable or access denied")
-    result = json.loads(out.raw[:result_size.value].decode("utf-8"))
-    if not isinstance(result, dict) or result.get("ok") is not True:
-        raise ValueError("unexpected service response")
-    return result
+
+class ServiceStatusProcess(c.Structure):
+    _fields_ = [(name, w.DWORD) for name in (
+        "service_type", "state", "controls", "exit_code", "service_exit_code",
+        "checkpoint", "wait_hint", "pid", "flags")]
+
+
+class SidAndAttributes(c.Structure):
+    _fields_ = [("sid", c.c_void_p), ("attributes", w.DWORD)]
+
+
+class TokenUser(c.Structure):
+    _fields_ = [("user", SidAndAttributes)]
+
+
+def _verify_server(handle, kernel, advapi) -> None:
+    """Fail closed before sending any request to an unverified pipe server."""
+    pid = w.DWORD()
+    if not kernel.GetNamedPipeServerProcessId(handle, c.byref(pid)) or not pid.value:
+        raise OSError(c.get_last_error(), "cannot identify service pipe server")
+    manager = advapi.OpenSCManagerW(None, None, 0x1)  # SC_MANAGER_CONNECT
+    if not manager:
+        raise OSError(c.get_last_error(), "cannot query service manager")
+    try:
+        service = advapi.OpenServiceW(manager, "CslVpnClient", 0x4)  # SERVICE_QUERY_STATUS
+        if not service:
+            raise OSError(c.get_last_error(), "cannot query service")
+        try:
+            info = ServiceStatusProcess()
+            needed = w.DWORD()
+            if not advapi.QueryServiceStatusEx(service, 0, c.byref(info), c.sizeof(info), c.byref(needed)):
+                raise OSError(c.get_last_error(), "cannot query service process")
+            if info.state != 4 or info.pid != pid.value:
+                raise PermissionError("named pipe is not owned by the running CSL-VPN service")
+        finally:
+            advapi.CloseServiceHandle(service)
+    finally:
+        advapi.CloseServiceHandle(manager)
+
+    process = kernel.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not process:
+        raise OSError(c.get_last_error(), "cannot query service process token")
+    token = w.HANDLE()
+    system_sid = c.c_void_p()
+    try:
+        if not advapi.OpenProcessToken(process, 0x8, c.byref(token)):  # TOKEN_QUERY
+            raise OSError(c.get_last_error(), "cannot query service token")
+        size = w.DWORD()
+        advapi.GetTokenInformation(token, 1, None, 0, c.byref(size))  # TokenUser
+        if not size.value or size.value > 65536:
+            raise OSError(c.get_last_error(), "invalid service token")
+        buf = c.create_string_buffer(size.value)
+        if not advapi.GetTokenInformation(token, 1, buf, size.value, c.byref(size)):
+            raise OSError(c.get_last_error(), "cannot read service token")
+        if not advapi.ConvertStringSidToSidW("S-1-5-18", c.byref(system_sid)):
+            raise OSError(c.get_last_error(), "cannot resolve SYSTEM SID")
+        user = c.cast(buf, c.POINTER(TokenUser)).contents
+        if not advapi.EqualSid(user.user.sid, system_sid):
+            raise PermissionError("service pipe process is not LocalSystem")
+    finally:
+        if system_sid:
+            kernel.LocalFree(system_sid)
+        if token:
+            kernel.CloseHandle(token)
+        kernel.CloseHandle(process)
+
+
+def query_status(timeout: float = 3.0) -> dict:
+    """Query an authenticated local service. Call outside the GUI thread."""
+    kernel, advapi = _win()
+    deadline = time.monotonic() + max(0.1, min(timeout, 10.0))
+    invalid = c.c_void_p(-1).value
+    while True:
+        handle = kernel.CreateFileW(PIPE_NAME, 0x80000000 | 0x40000000, 0, None, 3, 0, None)
+        if handle != invalid:
+            break
+        error = c.get_last_error()
+        if error != 231 or time.monotonic() >= deadline:  # ERROR_PIPE_BUSY
+            raise OSError(error, "service unavailable or access denied")
+        kernel.WaitNamedPipeW(PIPE_NAME, max(1, min(100, int((deadline - time.monotonic()) * 1000))))
+    try:
+        _verify_server(handle, kernel, advapi)
+        mode = w.DWORD(0x2 | 0x1)  # PIPE_READMODE_MESSAGE | PIPE_NOWAIT
+        if not kernel.SetNamedPipeHandleState(handle, c.byref(mode), None, None):
+            raise OSError(c.get_last_error(), "cannot configure service pipe")
+        request = json.dumps({"version": PROTOCOL_VERSION, "method": "status"}).encode("utf-8")
+        sent = w.DWORD()
+        source = c.create_string_buffer(request)
+        if not kernel.WriteFile(handle, source, len(request), c.byref(sent), None) or sent.value != len(request):
+            raise OSError(c.get_last_error(), "service request failed")
+        out = c.create_string_buffer(MAX_MESSAGE)
+        result_size = w.DWORD()
+        while time.monotonic() < deadline:
+            if kernel.ReadFile(handle, out, MAX_MESSAGE, c.byref(result_size), None):
+                result = json.loads(out.raw[:result_size.value].decode("utf-8"))
+                if not isinstance(result, dict) or result.get("ok") is not True:
+                    raise ValueError("unexpected service response")
+                return result
+            error = c.get_last_error()
+            if error != 232:  # ERROR_NO_DATA
+                raise OSError(error, "service response failed")
+            time.sleep(0.02)
+        raise TimeoutError("service response timed out")
+    finally:
+        kernel.CloseHandle(handle)
