@@ -17,6 +17,8 @@ try {
         if ($owner.Sid -ne "S-1-5-18") { throw "Service is not running as LocalSystem" }
         python scripts/check_service_pipe.py
         if ($LASTEXITCODE -ne 0) { throw "Named pipe status query failed" }
+        python scripts/smoke_service_gui.py
+        if ($LASTEXITCODE -ne 0) { throw "GUI service health check failed" }
         Stop-Service -Name $name
         (Get-Service -Name $name).WaitForStatus("Stopped", [TimeSpan]::FromSeconds(30))
     }

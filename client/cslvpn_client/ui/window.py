@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QHB
 
 from ..core import ClientCore, Status
 from ..settings import APP_NAME, CLIENT_VERSION, data_dir, hostname, is_windows
+from ..service_pipe import query_status as query_service_status
 from ..tunnel import dry_run, protocol_label
 from .dialogs import (AboutDialog, AddNetworkDialog, Invoker, NetworkDialog, SettingsDialog,
                       SpeedTestDialog, run_async)
@@ -93,6 +94,14 @@ class MainWindow(QMainWindow):
         self._tray_hint_shown = False
         self._wire_core()
         self._build_ui()
+        self._service_probe_running = False
+        self.service_timer = None
+        if self.service_label is not None:
+            self.service_timer = QTimer(self)
+            self.service_timer.setInterval(15_000)
+            self.service_timer.timeout.connect(self._check_service_status)
+            self.service_timer.start()
+            QTimer.singleShot(100, self._check_service_status)
         self._build_tray()
         self._restore_geometry()
         self.log.set_level(self.state.log_level)
@@ -121,6 +130,23 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ #
     # Связь с ядром
     # ------------------------------------------------------------------ #
+    def _check_service_status(self) -> None:
+        if self.service_label is None or self._service_probe_running or self._really_quit:
+            return
+        self._service_probe_running = True
+
+        def done(result):
+            self._service_probe_running = False
+            if not self._really_quit:
+                self.service_label.setText("Экспериментальная служба: доступна (без управления VPN)")
+
+        def failed(_exc):
+            self._service_probe_running = False
+            if not self._really_quit:
+                self.service_label.setText("Экспериментальная служба: недоступна")
+
+        run_async(query_service_status, invoker=self.invoker, on_done=done, on_error=failed)
+
     def _wire_core(self) -> None:
         events = self.core.events
         events.on_status = lambda slug, st: self.bridge.status.emit(slug, st)
@@ -174,6 +200,13 @@ class MainWindow(QMainWindow):
         self.update_pill.clicked.connect(self._open_update_dialog)
         top.addWidget(self.update_pill, 0, Qt.AlignmentFlag.AlignTop)
         root.addWidget(self.topbar)
+        self.service_label = None
+        # Only for developer/CI testing. The service cannot manage connections yet.
+        if os.getenv("CSLVPN_EXPERIMENTAL_SERVICE") == "1":
+            self.service_label = QLabel("Экспериментальная служба: проверка…")
+            self.service_label.setObjectName("muted")
+            self.service_label.setToolTip("Проверка связи; эта служба пока не управляет VPN.")
+            root.addWidget(self.service_label)
 
         content = QWidget()
         layout = QVBoxLayout(content)
@@ -782,6 +815,8 @@ class MainWindow(QMainWindow):
     def _shutdown(self) -> None:
         self._really_quit = True
         self.probe_timer.stop()
+        if self.service_timer is not None:
+            self.service_timer.stop()
         self._save_geometry()
         self.state.save()
         self.core.shutdown()
