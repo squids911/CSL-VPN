@@ -7,6 +7,8 @@ try {
     New-Service -Name $name -DisplayName "CSL-VPN CI service" -BinaryPathName ('"' + $exe + '"') -StartupType Automatic | Out-Null
     $entry = Get-CimInstance Win32_Service -Filter "Name='$name'"
     if ($entry.StartMode -ne "Auto" -or $entry.StartName -notin @("LocalSystem", ".\LocalSystem")) { throw "Wrong service startup or account" }
+    python scripts/smoke_service_gui.py --unavailable
+    if ($LASTEXITCODE -ne 0) { throw "GUI failed to report stopped service" }
     foreach ($iteration in 1..2) {
         Start-Service -Name $name
         (Get-Service -Name $name).WaitForStatus("Running", [TimeSpan]::FromSeconds(30))
@@ -19,6 +21,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Named pipe status query failed" }
         python scripts/smoke_service_gui.py
         if ($LASTEXITCODE -ne 0) { throw "GUI service health check failed" }
+        if ((Get-Service -Name $name).Status -ne "Running") { throw "Service stopped when GUI closed" }
         Stop-Service -Name $name
         (Get-Service -Name $name).WaitForStatus("Stopped", [TimeSpan]::FromSeconds(30))
     }

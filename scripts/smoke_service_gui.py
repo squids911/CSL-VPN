@@ -21,14 +21,15 @@ state.networks["test"] = NetworkProfile(slug="test", name="Test", member_id=1,
                                          agent_token="fake", vpn_ip="10.0.0.1")
 window = MainWindow(state=state)
 window.show()
+expected = "недоступна" if "--unavailable" in sys.argv else "без управления VPN"
 deadline = time.monotonic() + 15
 while time.monotonic() < deadline:
     app.processEvents()
-    if window.service_label and "без управления VPN" in window.service_label.text():
+    if window.service_label and expected in window.service_label.text():
         break
     time.sleep(0.05)
 else:
-    raise AssertionError("GUI failed to show experimental service health")
+    raise AssertionError(f"GUI failed to show service state: expected {expected!r}")
 window.close()
 app.processEvents()
-print("GUI service health (experimental): OK")
+print("GUI service health (experimental): OK", "unavailable" if "--unavailable" in sys.argv else "available")
