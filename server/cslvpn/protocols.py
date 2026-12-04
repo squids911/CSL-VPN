@@ -296,7 +296,7 @@ def _vpncmd_error(out: str) -> str:
     return ""
 
 
-def _vpncmd(*cmds: str, timeout: int = 30) -> str:
+def _vpncmd(*cmds: str, timeout: int = 30, cwd: str | Path | None = None) -> str:
     """Выполняет команды vpncmd и возвращает его вывод.
 
     Команды подаются на stdin; после каждой — две пустые строки, чтобы
@@ -314,7 +314,8 @@ def _vpncmd(*cmds: str, timeout: int = 30) -> str:
     payload = "".join(f"{cmd}\n\n\n" for cmd in cmds)
     try:
         res = subprocess.run(args, input=payload, capture_output=True, text=True,
-                             check=False, timeout=timeout)
+                             check=False, timeout=timeout,
+                             cwd=str(cwd) if cwd is not None else None)
     except subprocess.TimeoutExpired as exc:
         raise ProtocolError(f"vpncmd: нет ответа за {timeout} с ({cmds[0]})") from exc
     out = (res.stdout or "") + (res.stderr or "")
@@ -509,14 +510,17 @@ def se_server_cert(path: Path) -> str:
     """Сохраняет текущий TLS-сертификат сервера (PEM) в файл и возвращает его.
 
     vpncmd запрашивает имя файла интерактивно («Save X.509 certificate to file
-    name:»), поэтому имя передаётся аргументом команды. В файле оставляем только
+    name:»), поэтому имя передаётся позиционным аргументом команды. Аргумент,
+    начинающийся с «/», vpncmd считает параметром и отклоняет, поэтому пишем
+    относительное имя, запуская vpncmd в каталоге файла. В файле оставляем только
     блок PEM-сертификата.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    raw = path.with_name(path.name + ".raw")
+    raw_name = path.name + ".raw"
+    raw = path.parent / raw_name
     raw.unlink(missing_ok=True)
-    _vpncmd(f"ServerCertGet {raw}")
+    _vpncmd(f"ServerCertGet {raw_name}", cwd=path.parent)
     try:
         text = raw.read_text(encoding="utf-8", errors="replace")
     except OSError as exc:

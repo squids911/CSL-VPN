@@ -241,16 +241,16 @@ class FakeSoftEther:
     def _hub(self, name: str) -> dict:
         return self.hubs[name]
 
-    def vpncmd(self, *cmds: str, timeout: int = 30) -> str:
+    def vpncmd(self, *cmds: str, timeout: int = 30, cwd=None) -> str:
         self.calls.extend(cmds)
-        out = [self._run(cmd) for cmd in cmds]
+        out = [self._run(cmd, cwd) for cmd in cmds]
         text = "\n".join(out)
         bad = _vpncmd_error(text)
         if bad:
             raise ProtocolError(bad)
         return text
 
-    def _run(self, cmd: str) -> str:
+    def _run(self, cmd: str, cwd=None) -> str:
         cmd = cmd.strip()
         head, _, arg = cmd.partition(" ")
         arg = arg.strip()
@@ -325,7 +325,7 @@ class FakeSoftEther:
             return "The command completed successfully."
         if head == "ServerCertGet":
             # vpncmd сохраняет сертификат в файл, имя — первый аргумент команды
-            target = pathlib.Path(cmd.split(None, 1)[1])
+            target = pathlib.Path(cwd or ".") / cmd.split(None, 1)[1]
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text("-----BEGIN CERTIFICATE-----\nMIIBfake\n"
                               "-----END CERTIFICATE-----\n", encoding="utf-8")
