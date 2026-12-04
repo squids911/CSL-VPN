@@ -102,6 +102,62 @@ TLS: на узле nginx/certbot не требуются — сертифика�
 Адрес панели для клиентов и endpoint протоколов — `v.csl.by`; при недоступности DNS
 конфиги используют IP узла.
 
+### 3.2. Сертификат для SSTP/OpenVPN (SoftEther)
+
+Панель и L2TP/IPsec сертификата не требуют, а SSTP и OpenVPN в SoftEther показывают
+клиенту TLS-сертификат. Пока файлы не заданы, SoftEther отдаёт самоподписанный
+(`CN=<имя узла>`), и клиенту приходится подтверждать его вручную. Чтобы отдавать
+тот же сертификат Let's Encrypt, что и Nginx Proxy Manager:
+
+1. Скопируйте `fullchain.pem` и `privkey.pem` домена в `/etc/cslvpn/se/`
+   (каталог `0700`, ключ `0600`) и укажите их в `/etc/cslvpn/server.env`:
+
+   ```
+   CSLVPN_SE_CERT=/etc/cslvpn/se/fullchain.pem
+   CSLVPN_SE_KEY=/etc/cslvpn/se/privkey.pem
+   ```
+
+   Подходят ключи RSA и ECDSA (NPM по умолчанию выпускает ECDSA P-384).
+2. `sudo systemctl restart cslvpn-server && sudo systemctl start cslvpn-wg-sync` —
+   reconciler загрузит пару в SoftEther и перезапустит его. Проверка:
+
+   ```
+   echo | openssl s_client -connect 127.0.0.1:4443 -servername v.csl.by 2>/dev/null \
+     | openssl x509 -noout -subject -issuer
+   ```
+
+Сертификат Let's Encrypt живёт ~90 дней, и NPM продлевает его сам, поэтому копию
+на VPN-узле нужно обновлять. Для этого есть таймер `cslvpn-cert-pull.timer`
+(дважды в сутки) и скрипт `/usr/local/sbin/cslvpn-cert-pull` — они устанавливаются
+вместе с панелью. Скрипт забирает по SSH файлы, которые NPM использует для домена,
+проверяет пару (X.509, совпадение ключа, срок, имя) и заменяет `/etc/cslvpn/se/*`;
+reconciler подхватывает новый сертификат в ближайшем запуске.
+
+На VPN-узле:
+
+```
+sudo install -d -m 700 /etc/cslvpn/se
+sudo ssh-keygen -t ed25519 -N '' -C cslvpn-cert-pull -f /etc/cslvpn/cert-pull.key
+sudo ssh-keyscan -t ed25519 10.254.100.251 | sudo tee /etc/cslvpn/cert-pull.known_hosts >/dev/null
+sudo tee /etc/cslvpn/cert-pull.env >/dev/null <<'EOF'
+CSLVPN_CERT_PULL_SRC=root@10.254.100.251
+CSLVPN_CERT_PULL_DOMAIN=v.csl.by
+EOF
+sudo chmod 600 /etc/cslvpn/cert-pull.env /etc/cslvpn/cert-pull.key
+sudo cat /etc/cslvpn/cert-pull.key.pub
+```
+
+На узле NPM (от имени root):
+
+```
+install -m 755 deploy/npm/cslvpn-cert-export.sh /usr/local/sbin/cslvpn-cert-export
+echo 'from="10.254.100.252",no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty,command="/usr/local/sbin/cslvpn-cert-export" <содержимое cert-pull.key.pub>' >> /root/.ssh/authorized_keys
+```
+
+`from=` ограничивает ключ адресом VPN-узла, `command=` — только выдачей сертификата.
+Проверка: `sudo systemctl start cslvpn-cert-pull && sudo journalctl -u cslvpn-cert-pull -n 5`.
+Чтобы отключить автообновление, достаточно удалить `/etc/cslvpn/cert-pull.env`.
+
 ## 4. Переменные окружения
 
 | Переменная | По умолчанию | Описание |
@@ -118,7 +174,7 @@ TLS: на узле nginx/certbot не требуются — сертифика�
 | `CSLVPN_L2TP_PSK` | `cslvpn-l2tp-psk` | общий IPsec PSK узла для стека `softether` (установщик генерирует 9 символов; у нативного стека PSK свой на каждую сеть) |
 | `CSLVPN_LAN_SUBNETS` | пусто | подсети LAN сервера через запятую (установщик подставляет подсеть интерфейса маршрута по умолчанию) |
 | `CSLVPN_LAN_NAT` | `1` | `1` — masquerade VPN→LAN на сервере (работает без маршрута на шлюзе LAN); `0` — маршрутизация без NAT |
-| `CSLVPN_SE_CERT` / `CSLVPN_SE_KEY` | пусто | PEM-файлы TLS-сертификата для SSTP/OpenVPN в SoftEther; пусто или файлы отсутствуют — остаётся самоподписанный сертификат |
+| `CSLVPN_SE_CERT` / `CSLVPN_SE_KEY` | пусто | PEM-файлы TLS-сертификата для SSTP/OpenVPN в SoftEther (RSA или ECDSA, см. 3.2); пусто или файлы отсутствуют — остаётся самоподписанный сертификат |
 | `CSLVPN_SE_PATCH` | `1` | `0` — собирать SoftEther без патча PPP (не рекомендуется) |
 | `CSLVPN_MASTER_PASSWORD_REQUIRED` | `1` | `0` — разрешить сети без мастер-пароля |
 | `CSLVPN_SSTP_PORT` | `4443` | порт SSTP для новых сетей (443 занят Nginx Proxy Manager) |

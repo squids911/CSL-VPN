@@ -1,0 +1,9 @@
+[Unit]
+Description=CSL-VPN · загрузка TLS-сертификата с узла Nginx Proxy Manager
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/local/sbin/cslvpn-cert-pull

@@ -1,0 +1,12 @@
+[Unit]
+Description=CSL-VPN · обновление TLS-сертификата дважды в сутки
+
+[Timer]
+OnCalendar=*-*-* 03:17:00
+OnCalendar=*-*-* 15:17:00
+RandomizedDelaySec=30m
+Persistent=true
+Unit=cslvpn-cert-pull.service
+
+[Install]
+WantedBy=timers.target

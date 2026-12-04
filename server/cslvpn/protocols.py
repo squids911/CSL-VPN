@@ -478,23 +478,22 @@ def se_install_certificate(cert: Path, key: Path) -> None:
 def cert_key_pair_ok(cert: Path, key: Path) -> tuple[bool, str]:
     """Проверяет пару «сертификат + ключ» до загрузки в SoftEther.
 
-    SoftEther принимает только RSA, поэтому заведомо неподходящие файлы
-    отсеиваем сами: понятная ошибка в журнале вместо риска оставить
-    TLS-листенеры (SSTP, OpenVPN) без рабочего сертификата.
+    SoftEther загружает пару через OpenSSL и принимает ключи RSA и ECDSA
+    (проверено на сертификате Let's Encrypt P-384). Прочие типы ключей и
+    заведомо битые файлы отсеиваем сами: понятная ошибка в журнале вместо
+    риска оставить TLS-листенеры (SSTP, OpenVPN) без рабочего сертификата.
     """
     from cryptography import x509
     from cryptography.hazmat.primitives import serialization
-    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.hazmat.primitives.asymmetric import ec, rsa
 
     try:
         cert_obj = x509.load_pem_x509_certificate(Path(cert).read_bytes())
         key_obj = serialization.load_pem_private_key(Path(key).read_bytes(), password=None)
     except Exception as exc:  # noqa: BLE001 — любой разбор PEM может упасть
         return False, f"файлы не читаются как PEM: {exc}"
-    if not isinstance(key_obj, rsa.RSAPrivateKey) or not isinstance(
-        cert_obj.public_key(), rsa.RSAPublicKey
-    ):
-        return False, "SoftEther принимает только сертификаты и ключи RSA"
+    if not isinstance(key_obj, (rsa.RSAPrivateKey, ec.EllipticCurvePrivateKey)):
+        return False, "поддерживаются только ключи RSA и ECDSA"
     if cert_obj.public_key().public_numbers() != key_obj.public_key().public_numbers():
         return False, "ключ не соответствует сертификату"
     now = datetime.now(timezone.utc)

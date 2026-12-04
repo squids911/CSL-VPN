@@ -334,6 +334,11 @@ log "Установка systemd-юнитов"
 install -m 644 "$APPDIR/deploy/server/cslvpn-server.service" /etc/systemd/system/
 install -m 644 "$APPDIR/deploy/server/cslvpn-wg-sync.service" /etc/systemd/system/ 2>/dev/null || true
 install -m 644 "$APPDIR/deploy/server/cslvpn-wg-sync.timer" /etc/systemd/system/ 2>/dev/null || true
+# Обновление TLS-сертификата с узла Nginx Proxy Manager (включается только
+# при наличии /etc/cslvpn/cert-pull.env — см. docs/install-server.md, п. 3.2).
+install -m 755 "$APPDIR/deploy/server/cslvpn-cert-pull.sh" /usr/local/sbin/cslvpn-cert-pull 2>/dev/null || true
+install -m 644 "$APPDIR/deploy/server/cslvpn-cert-pull.service" /etc/systemd/system/ 2>/dev/null || true
+install -m 644 "$APPDIR/deploy/server/cslvpn-cert-pull.timer" /etc/systemd/system/ 2>/dev/null || true
 systemctl daemon-reload
 
 # Проверяем, что приложение вообще импортируется с боевыми переменными окружения:
@@ -358,6 +363,7 @@ log "Импорт успешен, запускаю службу"
 
 systemctl enable --now cslvpn-server.service
 systemctl enable --now cslvpn-wg-sync.timer 2>/dev/null || true
+systemctl enable --now cslvpn-cert-pull.timer 2>/dev/null || true
 
 # ---------------------------------------------------------------- WireGuard
 log "Подготовка ядра для WireGuard"

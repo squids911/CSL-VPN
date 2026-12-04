@@ -81,13 +81,14 @@ class TestParsing:
     def test_cert_key_pair_ok(self, tmp_path):
         from cryptography import x509
         from cryptography.hazmat.primitives import hashes, serialization
-        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
         from cryptography.x509.oid import NameOID
         from datetime import datetime, timedelta, timezone
 
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "v.csl.by")])
+        now = datetime.now(timezone.utc)
+
         def make(cn: str, key, before_min: int = 1, after_days: int = 30):
-            name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
-            now = datetime.now(timezone.utc)
             return (x509.CertificateBuilder()
                     .subject_name(name).issuer_name(name)
                     .public_key(key.public_key())
@@ -131,6 +132,36 @@ class TestParsing:
         junk = tmp_path / "junk.pem"
         junk.write_text("not a certificate\n")
         assert protocols.cert_key_pair_ok(junk, key_path)[0] is False
+
+        # ECDSA — так выпускает Let's Encrypt в Nginx Proxy Manager
+        ec_key = ec.generate_private_key(ec.SECP384R1())
+        ec_path = tmp_path / "ec-key.pem"
+        ec_path.write_bytes(ec_key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption()))
+        assert protocols.cert_key_pair_ok(write(make("v.csl.by", ec_key), "ec.pem"), ec_path) == (True, "")
+
+        # ключ чужого типа к сертификату ECDSA
+        ok, why = protocols.cert_key_pair_ok(write(make("v.csl.by", ec_key), "ec.pem"), key_path)
+        assert ok is False and "не соответствует" in why
+
+        # Ed25519 SoftEther не обслуживает
+        ed_key = ed25519.Ed25519PrivateKey.generate()
+        ed_path = tmp_path / "ed-key.pem"
+        ed_path.write_bytes(ed_key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption()))
+        ed_cert = (x509.CertificateBuilder()
+                   .subject_name(name).issuer_name(name)
+                   .public_key(ed_key.public_key())
+                   .serial_number(x509.random_serial_number())
+                   .not_valid_before(now - timedelta(minutes=1))
+                   .not_valid_after(now + timedelta(days=30))
+                   .sign(ed_key, None))
+        ok, why = protocols.cert_key_pair_ok(write(ed_cert, "ed.pem"), ed_path)
+        assert ok is False and "RSA и ECDSA" in why
 
     def test_row_get_ignores_case_and_spaces(self):
         row = {"start distribution address band": "10.99.0.130"}
