@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QHB
 
 from ..core import ClientCore, Status
 from ..settings import APP_NAME, CLIENT_VERSION, data_dir, hostname, is_windows
-from ..service_pipe import query_status as query_service_status
+from ..service_pipe import query_application_snapshot as query_service_status
 from ..tunnel import dry_run, protocol_label
 from .dialogs import (AboutDialog, AddNetworkDialog, Invoker, NetworkDialog, SettingsDialog,
                       SpeedTestDialog, run_async)
@@ -138,7 +138,11 @@ class MainWindow(QMainWindow):
         def done(result):
             self._service_probe_running = False
             if not self._really_quit:
-                self.service_label.setText("Экспериментальная служба: доступна (без управления VPN)")
+                count = result.get("total_networks", 0)
+                if type(count) is not int or count < 0:
+                    count = 0
+                self.service_label.setText(
+                    f"Экспериментальная служба: доступна (без управления VPN); сетей: {count}")
 
         def failed(_exc):
             self._service_probe_running = False

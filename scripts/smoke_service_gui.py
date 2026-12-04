@@ -21,7 +21,7 @@ state.networks["test"] = NetworkProfile(slug="test", name="Test", member_id=1,
                                          agent_token="fake", vpn_ip="10.0.0.1")
 window = MainWindow(state=state)
 window.show()
-expected = "недоступна" if "--unavailable" in sys.argv else "без управления VPN"
+expected = "недоступна" if "--unavailable" in sys.argv else "без управления VPN); сетей: 1"
 deadline = time.monotonic() + 15
 while time.monotonic() < deadline:
     app.processEvents()

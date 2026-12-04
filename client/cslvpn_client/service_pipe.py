@@ -1,6 +1,6 @@
 """Experimental Windows named-pipe transport, restricted to SYSTEM and admins.
 
-This exposes ONLY a health query, not the client's profiles or tunnel controls.
+This exposes health and a redacted read-only app snapshot, not tunnel controls.
 The pipe is not installed by Setup while the service remains experimental.
 """
 from __future__ import annotations
@@ -77,8 +77,8 @@ def _win():
     return kernel, advapi
 
 
-def run_pipe(stop: threading.Event) -> None:
-    """Serve serial health queries until stopped; no unbounded blocking calls."""
+def run_pipe(stop: threading.Event, snapshot_provider=None) -> None:
+    """Serve serial queries until stopped; no unbounded blocking calls."""
     kernel, advapi = _win()
     descriptor = c.c_void_p()
     if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -108,14 +108,14 @@ def run_pipe(stop: threading.Event) -> None:
                     continue
                 raise OSError(error, "named pipe connection failed")
             try:
-                _serve_one(kernel, handle, stop)
+                _serve_one(kernel, handle, stop, snapshot_provider)
             finally:
                 kernel.DisconnectNamedPipe(handle)
     finally:
         kernel.CloseHandle(handle)
 
 
-def _serve_one(kernel, handle, stop: threading.Event) -> None:
+def _serve_one(kernel, handle, stop: threading.Event, snapshot_provider=None) -> None:
     buffer = c.create_string_buffer(MAX_MESSAGE)
     read = w.DWORD()
     deadline = time.monotonic() + 3.0
@@ -129,7 +129,7 @@ def _serve_one(kernel, handle, stop: threading.Event) -> None:
             return
         if not ok and error != 234:  # ERROR_MORE_DATA means oversized message
             raise OSError(error, "pipe read failed")
-        response = response_for(buffer.raw[:read.value] if ok else b"")
+        response = response_for(buffer.raw[:read.value] if ok else b"", snapshot_provider)
         written = w.DWORD()
         out = c.create_string_buffer(response)
         if not kernel.WriteFile(handle, out, len(response), c.byref(written), None):
@@ -214,7 +214,7 @@ def _verify_server(handle, kernel, advapi) -> None:
         kernel.CloseHandle(process)
 
 
-def query_status(timeout: float = 3.0) -> dict:
+def _query(method: str, timeout: float = 3.0) -> dict:
     """Query an authenticated local service. Call outside the GUI thread."""
     kernel, advapi = _win()
     deadline = time.monotonic() + max(0.1, min(timeout, 10.0))
@@ -232,7 +232,7 @@ def query_status(timeout: float = 3.0) -> dict:
         mode = w.DWORD(0x2 | 0x1)  # PIPE_READMODE_MESSAGE | PIPE_NOWAIT
         if not kernel.SetNamedPipeHandleState(handle, c.byref(mode), None, None):
             raise OSError(c.get_last_error(), "cannot configure service pipe")
-        request = json.dumps({"version": PROTOCOL_VERSION, "method": "status"}).encode("utf-8")
+        request = json.dumps({"version": PROTOCOL_VERSION, "method": method}).encode("utf-8")
         sent = w.DWORD()
         source = c.create_string_buffer(request)
         if not kernel.WriteFile(handle, source, len(request), c.byref(sent), None) or sent.value != len(request):
@@ -252,3 +252,14 @@ def query_status(timeout: float = 3.0) -> dict:
         raise TimeoutError("service response timed out")
     finally:
         kernel.CloseHandle(handle)
+
+
+def query_status(timeout: float = 3.0) -> dict:
+    return _query("status", timeout)
+
+
+def query_application_snapshot(timeout: float = 3.0) -> dict:
+    result = _query("app_snapshot", timeout)
+    if result.get("version") != PROTOCOL_VERSION or not isinstance(result.get("app"), dict):
+        raise ValueError("invalid service snapshot")
+    return result["app"]

@@ -35,3 +35,54 @@ def test_transport_rejects_non_windows():
     from cslvpn_client.service_pipe import query_status
     with pytest.raises(RuntimeError, match='Windows'):
         query_status()
+
+
+def test_redacted_snapshot_and_no_arbitrary_rpc(tmp_path):
+    from cslvpn_client.service_app import application_snapshot
+    from cslvpn_client.settings import ClientState, NetworkProfile
+
+    state = ClientState(auto_connect=True)
+    state.networks['test'] = NetworkProfile(
+        slug='test', name='Office', protocol='wireguard', vpn_ip='10.93.0.4',
+        member_id=4, agent_token='super-secret-token',
+        configs={'wireguard': {'config': 'PrivateKey = very-secret-key'}})
+    path = tmp_path / 'client.json'
+    state.save(path)
+    result = response_for(b'{"version":1,"method":"app_snapshot"}', lambda: application_snapshot(path))
+    assert b'super-secret-token' not in result and b'very-secret-key' not in result
+    app = json.loads(result)['app']
+    assert app['total_networks'] == 1 and app['networks'][0] == {
+        'slug': 'test', 'name': 'Office', 'protocol': 'wireguard',
+        'vpn_ip': '10.93.0.4', 'enrolled': True, 'auto_connect': True}
+    assert json.loads(response_for(b'{"version":1,"method":"app_snapshot","path":"/etc/passwd"}',
+                                   lambda: application_snapshot(path)))['ok'] is False
+
+
+def test_invalid_and_large_state_reports_error_without_secrets(tmp_path):
+    from cslvpn_client.service_app import MAX_STATE_BYTES, application_snapshot
+
+    path = tmp_path / 'client.json'
+    path.write_text('{"agent_token":"secret"', encoding='utf-8')
+    msg = response_for(b'{"version":1,"method":"app_snapshot"}', lambda: application_snapshot(path))
+    assert json.loads(msg) == {'ok': False, 'error': 'application state unavailable'}
+    assert b'secret' not in msg
+    path.write_bytes(b' ' * (MAX_STATE_BYTES + 1))
+    msg = response_for(b'{"version":1,"method":"app_snapshot"}', lambda: application_snapshot(path))
+    assert json.loads(msg)['ok'] is False
+
+
+def test_snapshot_size_bounded_with_unicode(tmp_path):
+    from cslvpn_client.service_app import application_snapshot
+    from cslvpn_client.settings import ClientState, NetworkProfile
+
+    state = ClientState()
+    for i in range(12):
+        slug = str(i) + '🛡' * 100
+        state.networks[slug] = NetworkProfile(slug=slug, name='🛡' * 100, vpn_ip='10.93.0.4')
+    path = tmp_path / 'client.json'
+    state.save(path)
+    msg = response_for(b'{"version":1,"method":"app_snapshot"}', lambda: application_snapshot(path))
+    assert len(msg) <= MAX_MESSAGE
+    payload = json.loads(msg)
+    assert payload['ok'] and payload['app']['total_networks'] == 12
+    assert payload['app']['truncated'] is True and len(payload['app']['networks']) == 8

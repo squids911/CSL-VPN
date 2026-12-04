@@ -4,7 +4,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "client"))
-from cslvpn_client.service_pipe import query_status
+from cslvpn_client.service_pipe import query_status, query_application_snapshot
 
 for attempt in range(60):
     try:
@@ -14,8 +14,12 @@ for attempt in range(60):
         if attempt == 59:
             raise
         time.sleep(0.2)
-assert status == {"ok": True, "version": 1, "service": "running", "capabilities": ["status"]}
+assert status == {"ok": True, "version": 1, "service": "running", "capabilities": ["status", "app_snapshot"]}
 print("Authenticated local health channel: OK")
+snapshot = query_application_snapshot()
+assert snapshot["total_networks"] == 1 and snapshot["networks"][0]["slug"] == "test"
+assert "fake-service-secret" not in str(snapshot)
+print("Read-only application state is available and excludes secrets: OK")
 
 # Disable the Administrators SID in an impersonation token and verify that the
 # actual pipe rejects it. This tests the applied DACL, not just the SDDL string.
