@@ -64,5 +64,5 @@ Filename: "sc.exe"; Parameters: "stop CslVpnClient"; Flags: runhidden; RunOnceId
 Filename: "msiexec.exe"; Parameters: "/x ""{app}\softether\softether-vpnclient.msi"" /qn"; Flags: runhidden; RunOnceId: "RemoveSoftEther"
 
 [UninstallDelete]
-Type: filesandordirs; Name: "{commonappdata}\CSL-VPN"
+; Профили и ключи остаются при удалении программы, чтобы не потерять доступ.
 Type: filesandordirs; Name: "{app}"

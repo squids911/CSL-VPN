@@ -66,6 +66,9 @@ jobs:
       - name: Сборка
         shell: pwsh
         run: ./scripts/build-client-windows.ps1 -Version "${{ needs.version.outputs.version }}" -ServerUrl "https://v.csl.by"
+      - name: Установка и удаление MSI в Windows
+        shell: pwsh
+        run: ./scripts/smoke-msi.ps1
       - name: Артефакты Windows
         uses: actions/upload-artifact@v6
         with:

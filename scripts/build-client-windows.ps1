@@ -103,24 +103,21 @@ $exe = Join-Path (Join-Path $root "client") "dist\CSL-VPN.exe"
 Copy-Item $exe (Join-Path $pkg "CSL-VPN.exe") -Force
 
 # ---------------------------------------------------------------- WiX MSI
-# Состав MSI зависит от того, что реально скачалось в redist\: WiX не умеет
-# пропускать отсутствующий Source, поэтому передаём флаги -d Has*=0/1.
+# MSI ставит только CSL-VPN; зависимости устанавливаются отдельно.
+# redist используется установщиком Setup.exe.
 $hasWg = Test-Path (Join-Path $pkg "redist\wireguard-amd64.msi")
 $hasSe = Test-Path (Join-Path $pkg "redist\softether-vpnclient.exe")
-Write-Host ("[cslvpn] Компоненты MSI: WireGuard={0}, SoftEther={1}" -f $hasWg, $hasSe)
+Write-Host ("[cslvpn] Компоненты Setup: WireGuard={0}, SoftEther={1}" -f $hasWg, $hasSe)
 $wix = Get-Command wix -ErrorAction SilentlyContinue
 if ($wix) {
     Write-Host "[cslvpn] Сборка MSI (WiX v4/v5)"
     $wxs = Join-Path $pkg "cslvpn-client.wxs"
     $msi = Join-Path $dist "CSL-VPN-Client-$Version-x64.msi"
-    $wgFlag = if ($hasWg) { "1" } else { "0" }
-    $seFlag = if ($hasSe) { "1" } else { "0" }
     # -bindpath обязателен: относительные Source="CSL-VPN.exe", "assets\...",
     # "redist\..." WiX ищет от текущего каталога, а не от .wxs — без этого
     # сборка падает с WIX0103 «Cannot find the File file».
     $wixRc = Invoke-Native @("wix", "build", $wxs,
         "-d", "Version=$Version", "-d", "ServerUrl=$ServerUrl",
-        "-d", "HasWireGuard=$wgFlag", "-d", "HasSoftEther=$seFlag",
         "-bindpath", $pkg, "-o", $msi)
     if ($wixRc -ne 0) { throw "wix build завершился с ошибкой ($wixRc)" }
     if (-not (Test-Path $msi)) { throw "wix build не создал $msi" }

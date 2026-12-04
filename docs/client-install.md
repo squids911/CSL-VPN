@@ -92,6 +92,9 @@ python -m cslvpn_client --cli l2tp
 ### Установка
 
 1. Скачайте `CSL-VPN-Setup-0.1.0.exe` (Inno Setup) или `CSL-VPN-Client-0.1.0-x64.msi`.
+   MSI устанавливает только CSL-VPN. Для WireGuard установите WireGuard for Windows
+   отдельно (или кнопкой в клиенте); SoftEther также устанавливается отдельно.
+   Setup.exe может предложить установку дополнительных компонентов.
 2. Запустите от имени администратора. Установщик:
    * копирует клиент в `C:\Program Files\CSL-VPN`;
    * ставит **WireGuard for Windows** (тихо) и распаковывает **SoftEther VPN Client**;

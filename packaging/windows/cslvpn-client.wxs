@@ -5,11 +5,8 @@
       wix build cslvpn-client.wxs -d Version=0.1.0 -o CSL-VPN-Client-0.1.0-x64.msi
   Перед сборкой рядом должен лежать CSL-VPN.exe (PyInstaller).
 
-  Внешние зависимости (WireGuard MSI, SoftEther zip) скачиваются в redist\ при
-  сборке и могут отсутствовать (нет сети / ссылка устарела). WiX падает, если
-  Source-файла нет, поэтому состав MSI задаётся переменными сборки:
-      -d HasWireGuard=0/1  -d HasSoftEther=0/1
-  Скрипт сборки выставляет их по фактическому наличию файлов.
+  MSI устанавливает только CSL-VPN. WireGuard и SoftEther устанавливаются отдельно
+  либо кнопками в клиенте: запускать другой MSI внутри MSI-транзакции нельзя.
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="CSL-VPN Client"
@@ -19,13 +16,6 @@
            Scope="perMachine"
            Compressed="yes"
            InstallerVersion="500">
-
-    <?ifndef HasWireGuard?>
-      <?define HasWireGuard = 0 ?>
-    <?endif?>
-    <?ifndef HasSoftEther?>
-      <?define HasSoftEther = 0 ?>
-    <?endif?>
 
     <MajorUpgrade DowngradeErrorMessage="Установлена более новая версия CSL-VPN Client." />
     <MediaTemplate EmbedCab="yes" />
@@ -46,31 +36,6 @@
           </File>
         </Component>
 
-        <!-- Клиент WireGuard (переустановка не требуется, если уже есть) -->
-        <?if $(var.HasWireGuard) = 1 ?>
-        <Component Id="WireGuardMsi" Guid="*" Condition="NOT WIREGUARDINSTALLED">
-          <File Id="WireGuardMsiFile" Source="redist\wireguard-amd64.msi" />
-        </Component>
-        <?endif?>
-
-        <!-- SoftEther VPN Client: официальный установщик .exe (интерактивный) -->
-        <?if $(var.HasSoftEther) = 1 ?>
-        <Component Id="SoftEtherSetup" Guid="*">
-          <File Id="SoftEtherSetupFile" Source="redist\softether-vpnclient.exe" />
-        </Component>
-        <?endif?>
-
-        <!-- Служба автозапуска клиента -->
-        <Component Id="ServiceHost" Guid="*">
-          <File Id="ServiceStub" Source="CSL-VPN.exe" Name="CSL-VPN-Service.exe" />
-          <ServiceInstall Id="CslVpnService" Name="CslVpnClient" DisplayName="CSL-VPN Client"
-                          Description="Хост клиента CSL-VPN (туннель и heartbeat)"
-                          Type="ownProcess" Start="auto" ErrorControl="normal"
-                          Arguments="--service" />
-          <ServiceControl Id="CslVpnServiceCtl" Name="CslVpnClient" Wait="yes"
-                          Stop="both" Remove="uninstall" />
-        </Component>
-
         <Component Id="ServerUrlReg" Guid="*">
           <RegistryValue Root="HKLM" Key="SOFTWARE\CSL\VPN" Name="ServerUrl"
                          Type="string" Value="$(var.ServerUrl)" KeyPath="yes" />
@@ -87,41 +52,7 @@
     <Feature Id="Main" Title="Клиент CSL-VPN" Level="1" AllowAbsent="no">
       <ComponentRef Id="MainExe" />
       <ComponentRef Id="ServerUrlReg" />
-      <ComponentRef Id="ServiceHost" />
-      <?if $(var.HasSoftEther) = 1 ?>
-      <ComponentRef Id="SoftEtherSetup" />
-      <?endif?>
-      <?if $(var.HasWireGuard) = 1 ?>
-      <Feature Id="WireGuard" Title="WireGuard for Windows" Level="1">
-        <ComponentRef Id="WireGuardMsi" />
-      </Feature>
-      <?endif?>
     </Feature>
-
-    <?if $(var.HasWireGuard) = 1 ?>
-    <CustomAction Id="InstallWireGuard" FileRef="WireGuardMsiFile"
-                  ExeCommand="/qn /norestart" Execute="deferred"
-                  Impersonate="no" Return="check" />
-    <?endif?>
-    <?if $(var.HasSoftEther) = 1 ?>
-    <!-- Установщик SoftEther интерактивный (тихих ключей у него нет), поэтому
-         Return="asyncNoWait": MSI не ждёт мастера и не считает его код возврата. -->
-    <CustomAction Id="RunSoftEtherSetup" FileRef="SoftEtherSetupFile"
-                  ExeCommand="" Execute="deferred" Impersonate="yes"
-                  Return="asyncNoWait" />
-    <?endif?>
-
-    <InstallExecuteSequence>
-      <?if $(var.HasWireGuard) = 1 ?>
-      <Custom Action="InstallWireGuard" After="InstallFiles" Condition="NOT Installed AND NOT WIREGUARDINSTALLED" />
-      <?endif?>
-      <?if $(var.HasSoftEther) = 1 ?>
-      <!-- After="InstallFiles", а не "InstallWireGuard": этот action может быть
-           выключен (нет redist\softether-vpnclient.exe), и тогда After на него
-           ломает расписание MSI. -->
-      <Custom Action="RunSoftEtherSetup" After="InstallFiles" Condition="NOT Installed" />
-      <?endif?>
-    </InstallExecuteSequence>
 
     <!-- Win10/11/Server2016+ x64 -->
     <Launch Condition="Installed OR VersionNT64" Message="Требуется 64-битная Windows 10/11 или Server 2016 и новее." />

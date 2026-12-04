@@ -81,12 +81,12 @@ make check-ps check-env check-wxs check-gui
 * **SoftEther VPN Client 4.44** (официальный `.exe` с GitHub Releases) — для
   SSTP / OpenVPN / SE-UDP / L2TP-хаба. Тихих ключей у установщика SoftEther нет
   (см. [SoftEtherVPN#195](https://github.com/SoftEtherVPN/SoftEtherVPN/issues/195)),
-  поэтому в MSI/Setup.exe он запускается интерактивно, а в GUI клиента есть кнопка
+  поэтому в Setup.exe он запускается интерактивно, а в GUI клиента есть кнопка
   «Установить»;
 * нативный **L2TP/IPsec** — зависимостей нет, штатный стек Windows.
 
 Файлы скачиваются в `packaging/windows/redist/` и кэшируются между запусками
-(в git не попадают). Сборка не падает, если что-то не скачалось: MSI/Setup.exe
+(в git не попадают). Сборка не падает, если что-то не скачалось: MSI ставит только клиент, а Setup.exe
 соберутся без этого компонента (в `.wxs` состав задаётся `-d HasWireGuard=0/1`
 и `-d HasSoftEther=0/1`), а в GUI останутся кнопки «Установить».
 
