@@ -96,9 +96,6 @@ jobs:
       - name: Синтаксис выгрузки клиентов на сервер
         run: make check-upload
 
-      - name: "WiX/MSI: ссылки на файлы и компоненты"
-        run: python3 scripts/check-wxs.py
-
       - name: Smoke GUI (Qt offscreen, без дисплея)
         env:
           CSLVPN_DRY_RUN: "1"
@@ -111,8 +108,8 @@ jobs:
         run: tail -60 /tmp/cslvpn-ci/uvicorn.log || true
 
   # ---------------------------------------------------------------------------
-  # Windows-клиент: PyInstaller → Inno Setup (Setup.exe) → MSI (WiX v4).
-  # Артефакты: CSL-VPN.exe, CSL-VPN-Setup-*.exe, CSL-VPN-Client-*-x64.msi
+  # Windows-клиент: PyInstaller → Inno Setup (Setup.exe).
+  # Артефакты: CSL-VPN.exe, CSL-VPN-Setup-*.exe
   # ---------------------------------------------------------------------------
   windows:
     name: Сборка Windows-клиента
@@ -151,24 +148,11 @@ jobs:
           choco install innosetup --no-progress -y
           if ($LASTEXITCODE -ne 0) { Write-Host "::warning::choco innosetup не установился ($LASTEXITCODE) — Setup.exe не будет" }
 
-      # WiX v7 требует принять OSMF-EULA (иначе WIX7015), поэтому фиксируем
-      # проверенную ветку v5: схема v4 в .wxs с ней совместима.
-      - name: Установить WiX v5
-        shell: pwsh
-        run: |
-          dotnet tool install --global wix --version 5.0.2
-          if ($LASTEXITCODE -ne 0) { throw "dotnet tool install wix не удался ($LASTEXITCODE)" }
-          "$env:USERPROFILE\.dotnet\tools" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          & "$env:USERPROFILE\.dotnet\tools\wix.exe" --version
-
       # Логи job'ов в этом репозитории через API не читаются (блоб-хранилище
       # GitHub отдаёт EOF), поэтому хвост лога сборки печатаем аннотациями
       # check-run — они доступны и видны в интерфейсе PR/Actions.
-      - name: Сборка (PyInstaller + MSI + Setup.exe)
+      - name: Сборка (PyInstaller + Setup.exe и тестовый service host)
         shell: pwsh
-        env:
-          # WiX пишет прогресс в stderr — не считаем это ошибкой шага.
-          WIX_NOLOGO: "1"
         run: |
           $version = if ("${{ vars.CSLVPN_VERSION }}") { "${{ vars.CSLVPN_VERSION }}" } else { "0.3.2" }
           $log = Join-Path $env:RUNNER_TEMP "win-build.log"
@@ -185,7 +169,7 @@ jobs:
             Write-Host "redist:"
             Get-ChildItem "packaging/windows/redist" | Format-Table Name, Length | Out-String | Write-Host
           } else {
-            Write-Host "::warning::redist пуст — MSI соберётся без WireGuard/SoftEther"
+            Write-Host "::warning::redist пуст — Setup соберётся без WireGuard/SoftEther"
           }
           if ($code -ne 0) {
             $bad = Select-String -Path $log -Pattern "error|Error|ERROR|не удалось|Traceback|Exception|cannot|Cannot|failed" -SimpleMatch:$false |
@@ -206,9 +190,8 @@ jobs:
           if ($exe.Length -lt 1MB) { throw "CSL-VPN.exe подозрительно маленький: $($exe.Length) байт" }
           Write-Host ("::notice::CSL-VPN.exe: {0:N0} байт" -f $exe.Length)
 
-          $msi = Get-ChildItem "packaging/windows/dist/*.msi" -ErrorAction SilentlyContinue
           $setup = Get-ChildItem "packaging/windows/dist/*.exe" -ErrorAction SilentlyContinue
-          foreach ($f in @($msi) + @($setup)) {
+          foreach ($f in @($setup)) {
             if ($f) { Write-Host ("::notice::{0}: {1:N0} байт" -f $f.Name, $f.Length) }
           }
           $deps = "packaging/windows/redist"
@@ -216,21 +199,19 @@ jobs:
           $se = Test-Path "$deps/softether-vpnclient.exe"
           Write-Host "::notice::redist: WireGuard=$wg SoftEther=$se"
           if (-not $wg -or -not $se) {
-            Write-Host "::warning::Часть внешних компонентов не скачалась — они не попали в Setup (протоколы WireGuard/SoftEther доустанавливаются кнопкой в клиенте); MSI ставит только CSL-VPN"
+            Write-Host "::warning::Часть внешних компонентов не скачалась — они не попали в Setup (протоколы WireGuard/SoftEther доустанавливаются кнопкой в клиенте)"
           }
-          if (-not $msi) { throw "MSI не собран" }
-          if (-not $setup) { Write-Host "::warning::Setup.exe (Inno) не собран — остаётся MSI" }
+          if (-not $setup) { throw "Setup.exe не собран" }
 
-      - name: Установка и удаление MSI в Windows
+      - name: Проверка SCM-службы Windows
         shell: pwsh
-        run: ./scripts/smoke-msi.ps1
+        run: ./scripts/smoke-windows-service.ps1
 
       - name: Артефакты
         uses: actions/upload-artifact@v6
         with:
           name: cslvpn-windows-client
           path: |
-            packaging/windows/dist/*.msi
             packaging/windows/dist/*.exe
             packaging/windows/CSL-VPN.exe
           if-no-files-found: warn

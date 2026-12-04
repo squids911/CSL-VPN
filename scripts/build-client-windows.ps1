@@ -5,12 +5,10 @@
 .DESCRIPTION
     Требования на сборочной машине:
       * Python 3.11+ (x64) и pip;
-      * WiX Toolset v4 (dotnet tool install --global wix);
       * Inno Setup 6 (опционально, для «однофайлового» Setup.exe);
       * интернет для загрузки WireGuard for Windows (MSI) и SoftEther Client.
 
     На выходе:
-      packaging/windows/dist/CSL-VPN-Client-<ver>-x64.msi
       packaging/windows/dist/CSL-VPN-Setup-<ver>.exe   (Inno Setup, если установлен)
 
 .EXAMPLE
@@ -102,29 +100,20 @@ if ($pyiRc -ne 0) { throw "PyInstaller завершился с ошибкой ($
 $exe = Join-Path (Join-Path $root "client") "dist\CSL-VPN.exe"
 Copy-Item $exe (Join-Path $pkg "CSL-VPN.exe") -Force
 
-# ---------------------------------------------------------------- WiX MSI
-# MSI ставит только CSL-VPN; зависимости устанавливаются отдельно.
-# redist используется установщиком Setup.exe.
+# ---------------------------------------------------------------- Service host (experimental, CI only)
+# Пока не включаем в Setup: ядро и защищённый IPC ещё не интегрированы.
+Write-Host "[cslvpn] Сборка служебного host для тестирования SCM"
+Push-Location (Join-Path $root "client")
+$svcRc = Invoke-Native @("python", "-m", "PyInstaller", "--noconfirm", "--clean",
+    "--onefile", "--windowed", "--name", "CSL-VPN-Service",
+    "--paths", (Join-Path $root "client"), "--noupx",
+    (Join-Path $pkg "service_launcher.py"))
+Pop-Location
+if ($svcRc -ne 0) { throw "Service host build failed ($svcRc)" }
+Copy-Item (Join-Path $root "client\dist\CSL-VPN-Service.exe") (Join-Path $pkg "CSL-VPN-Service.exe") -Force
 $hasWg = Test-Path (Join-Path $pkg "redist\wireguard-amd64.msi")
 $hasSe = Test-Path (Join-Path $pkg "redist\softether-vpnclient.exe")
 Write-Host ("[cslvpn] Компоненты Setup: WireGuard={0}, SoftEther={1}" -f $hasWg, $hasSe)
-$wix = Get-Command wix -ErrorAction SilentlyContinue
-if ($wix) {
-    Write-Host "[cslvpn] Сборка MSI (WiX v4/v5)"
-    $wxs = Join-Path $pkg "cslvpn-client.wxs"
-    $msi = Join-Path $dist "CSL-VPN-Client-$Version-x64.msi"
-    # -bindpath обязателен: относительные Source="CSL-VPN.exe", "assets\...",
-    # "redist\..." WiX ищет от текущего каталога, а не от .wxs — без этого
-    # сборка падает с WIX0103 «Cannot find the File file».
-    $wixRc = Invoke-Native @("wix", "build", $wxs,
-        "-d", "Version=$Version", "-d", "ServerUrl=$ServerUrl",
-        "-bindpath", $pkg, "-o", $msi)
-    if ($wixRc -ne 0) { throw "wix build завершился с ошибкой ($wixRc)" }
-    if (-not (Test-Path $msi)) { throw "wix build не создал $msi" }
-} else {
-    Write-Host "[cslvpn] WiX не найден — MSI не собираю (Setup.exe сделает Inno Setup)" -ForegroundColor Yellow
-    Write-Host "         dotnet tool install --global wix"
-}
 
 # ---------------------------------------------------------------- Inno Setup (опционально)
 # ISCC.exe лежит либо в Program Files (x86) (обычная установка), либо в
@@ -146,7 +135,7 @@ if ($iscc) {
     $isccRc = Invoke-Native @($iscc, "/DMyAppVersion=$Version", "/DServerUrl=$ServerUrl", (Join-Path $pkg "setup.iss"))
     if ($isccRc -ne 0) { throw "ISCC завершился с ошибкой ($isccRc)" }
 } else {
-    Write-Host "[cslvpn] Inno Setup не найден — Setup.exe не собираю (останется MSI/портативный exe)" -ForegroundColor Yellow
+    Write-Host "[cslvpn] Inno Setup не найден — Setup.exe не собираю (останется портативный exe)" -ForegroundColor Yellow
     Write-Host "         choco install innosetup"
 }
 

@@ -1,0 +1,28 @@
+﻿# SCM lifecycle check only. No network or user profile is touched.
+$ErrorActionPreference = "Stop"
+$name = "CslVpnClient"
+$exe = (Resolve-Path "packaging/windows/CSL-VPN-Service.exe").Path
+if (Get-Service -Name $name -ErrorAction SilentlyContinue) { throw "Test service already exists" }
+try {
+    New-Service -Name $name -DisplayName "CSL-VPN CI service" -BinaryPathName ('"' + $exe + '"') -StartupType Automatic | Out-Null
+    $entry = Get-CimInstance Win32_Service -Filter "Name='$name'"
+    if ($entry.StartMode -ne "Auto" -or $entry.StartName -notin @("LocalSystem", ".\LocalSystem")) { throw "Wrong service startup or account" }
+    foreach ($iteration in 1..2) {
+        Start-Service -Name $name
+        (Get-Service -Name $name).WaitForStatus("Running", [TimeSpan]::FromSeconds(30))
+        $entry = Get-CimInstance Win32_Service -Filter "Name='$name'"
+        if (-not $entry.ProcessId) { throw "Missing service process" }
+        $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$($entry.ProcessId)"
+        $owner = Invoke-CimMethod -InputObject $proc -MethodName GetOwnerSid
+        if ($owner.Sid -ne "S-1-5-18") { throw "Service is not running as LocalSystem" }
+        Stop-Service -Name $name
+        (Get-Service -Name $name).WaitForStatus("Stopped", [TimeSpan]::FromSeconds(30))
+    }
+    Write-Host "SCM lifecycle and LocalSystem account: OK; service is a lifecycle-only prototype"
+} finally {
+    $s = Get-Service -Name $name -ErrorAction SilentlyContinue
+    if ($s) {
+        if ($s.Status -ne "Stopped") { Stop-Service -Name $name -Force -ErrorAction SilentlyContinue }
+        & sc.exe delete $name | Out-Null
+    }
+}

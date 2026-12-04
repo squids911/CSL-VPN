@@ -1,6 +1,6 @@
 name: Release
 
-# Сборка релиза по тегу vX.Y.Z: Windows (MSI + Setup.exe) и Linux (.deb + .rpm)
+# Сборка релиза по тегу vX.Y.Z: Windows (Setup.exe) и Linux (.deb + .rpm)
 # прикрепляются к GitHub Release. Тег можно поставить с ПК:
 #   git tag v0.1.0 && git push origin v0.1.0
 # или руками в GitHub → Releases → Draft a new release.
@@ -56,25 +56,17 @@ jobs:
         run: |
           choco install innosetup --no-progress -y
           if ($LASTEXITCODE -ne 0) { Write-Host "::warning::choco innosetup не установился ($LASTEXITCODE) — Setup.exe не будет" }
-      # WiX v7 требует OSMF-EULA (WIX7015) — фиксируем v5, как в CI.
-      - name: Установить WiX v5
-        shell: pwsh
-        run: |
-          dotnet tool install --global wix --version 5.0.2
-          if ($LASTEXITCODE -ne 0) { throw "dotnet tool install wix не удался ($LASTEXITCODE)" }
-          "$env:USERPROFILE\.dotnet\tools" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Сборка
         shell: pwsh
         run: ./scripts/build-client-windows.ps1 -Version "${{ needs.version.outputs.version }}" -ServerUrl "https://v.csl.by"
-      - name: Установка и удаление MSI в Windows
+      - name: Проверка SCM-службы Windows
         shell: pwsh
-        run: ./scripts/smoke-msi.ps1
+        run: ./scripts/smoke-windows-service.ps1
       - name: Артефакты Windows
         uses: actions/upload-artifact@v6
         with:
           name: windows
           path: |
-            packaging/windows/dist/*.msi
             packaging/windows/dist/*.exe
             packaging/windows/CSL-VPN.exe
           if-no-files-found: error
@@ -128,7 +120,6 @@ jobs:
 
             **Windows 10/11/Server 2016+**
             * `CSL-VPN-Setup-<версия>.exe` — установщик (Inno Setup), рекомендован
-            * `CSL-VPN-Client-<версия>-x64.msi` — MSI для групповой установки
             * `CSL-VPN.exe` — портативный вариант (без установки)
 
             **Ubuntu 24.04/26.04** — `cslvpn-client_<версия>_amd64.deb`
