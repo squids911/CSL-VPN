@@ -437,6 +437,66 @@ class TestRoutes:
         assert core.preflight("x") == []
 
 
+class TestHiddenSubprocess:
+    """Регрессия: дочерние консольные утилиты на Windows не должны показывать окно."""
+
+    def test_no_flags_on_posix(self, monkeypatch):
+        import os
+
+        from cslvpn_client.tunnel import hidden_subprocess_kwargs
+
+        monkeypatch.setattr(os, "name", "posix")
+        assert hidden_subprocess_kwargs() == {}
+
+    def test_create_no_window_on_windows(self, monkeypatch):
+        import os
+
+        from cslvpn_client.tunnel import hidden_subprocess_kwargs
+
+        monkeypatch.setattr(os, "name", "nt")
+        kwargs = hidden_subprocess_kwargs()
+        assert kwargs.get("creationflags") == 0x08000000  # CREATE_NO_WINDOW
+
+    def test_run_passes_hidden_kwargs(self, monkeypatch):
+        """_run обязан передавать CREATE_NO_WINDOW в subprocess.run."""
+        import os
+        from types import SimpleNamespace
+
+        from cslvpn_client import tunnel as tn
+
+        monkeypatch.setattr(os, "name", "nt")
+        monkeypatch.delenv("CSLVPN_DRY_RUN", raising=False)
+        captured: dict = {}
+
+        def fake_run(cmd, **kwargs):
+            captured.update(kwargs)
+            return SimpleNamespace(returncode=0, stdout="ok", stderr="")
+
+        monkeypatch.setattr(tn.subprocess, "run", fake_run)
+        result = tn._run(["echo", "hi"])
+        assert result.ok
+        assert captured.get("creationflags") == 0x08000000
+
+    def test_ping_passes_hidden_kwargs(self, monkeypatch):
+        """ping (периодический опрос участников) — самый частый источник мелькания."""
+        import os
+        from types import SimpleNamespace
+
+        from cslvpn_client import speedtest as st
+
+        monkeypatch.setattr(os, "name", "nt")
+        monkeypatch.delenv("CSLVPN_DRY_RUN", raising=False)
+        captured: dict = {}
+
+        def fake_run(cmd, **kwargs):
+            captured.update(kwargs)
+            return SimpleNamespace(returncode=0, stdout="время=12мс", stderr="")
+
+        monkeypatch.setattr(st.subprocess, "run", fake_run)
+        assert st.icmp_ping("10.0.0.1") == 12.0
+        assert captured.get("creationflags") == 0x08000000
+
+
 class TestWindowsDeps:
     """Проверки окружения Windows-клиента — без сервера и без Windows."""
 

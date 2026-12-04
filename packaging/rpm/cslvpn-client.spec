@@ -3,7 +3,7 @@
 
 
 Name:           cslvpn-client
-Version:        0.2.0
+Version:        0.2.1
 Release:        1%{?dist}
 Summary:        Клиент CSL-VPN (WireGuard + SoftEther)
 License:        Proprietary
@@ -112,6 +112,9 @@ echo "CSL-VPN установлен. Настройка: sudo cslvpn setup"
 systemctl stop cslvpn-client.service &>/dev/null || :
 
 %changelog
+* Fri Dec 04 2026 CSL <vpn@csl.by> - 0.2.1-1
+- Дочерние процессы на Windows запускаются без окна консоли (CREATE_NO_WINDOW)
+
 * Fri Dec 04 2026 CSL <vpn@csl.by> - 0.2.0-1
 - Интерфейс на Qt 6 (PySide6) в стиле Radmin VPN: несколько сетей одновременно,
   участники с задержкой, тест скорости, debug mode с журналом, трей

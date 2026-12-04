@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 
 from .api import ApiError, ServerApi
 from .settings import is_windows
-from .tunnel import adapter_exists, dry_run
+from .tunnel import adapter_exists, dry_run, hidden_subprocess_kwargs
 
 DEFAULT_PORT = int(os.getenv("CSLVPN_SPEEDTEST_PORT", "49877"))
 MAGIC = "CSLST/1"
@@ -80,7 +80,8 @@ def icmp_ping(ip: str, timeout: float = 1.0) -> float | None:
     else:
         cmd = ["ping", "-c", "1", "-W", str(max(1, int(timeout))), ip]
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 3, check=False)
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 3, check=False,
+                             **hidden_subprocess_kwargs())
     except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
         return None
     match = _PING_RE.search((res.stdout or "") + (res.stderr or ""))
@@ -274,7 +275,8 @@ class PeerListener:
         for attempt in range(2):
             try:
                 res = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-                                     capture_output=True, text=True, timeout=60, check=False)
+                                     capture_output=True, text=True, timeout=60, check=False,
+                                     **hidden_subprocess_kwargs())
             except (FileNotFoundError, subprocess.TimeoutExpired, OSError) as exc:
                 self._warn(f"{self.slug}: не удалось создать правило брандмауэра: {exc}")
                 return
@@ -306,7 +308,8 @@ class PeerListener:
                     ["powershell", "-NoProfile", "-NonInteractive", "-Command",
                      f"Remove-NetFirewallRule -DisplayName '{self.rule_name}' "
                      "-ErrorAction SilentlyContinue"],
-                    capture_output=True, text=True, timeout=60, check=False)
+                    capture_output=True, text=True, timeout=60, check=False,
+                    **hidden_subprocess_kwargs())
             except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
                 pass
         if server is not None:

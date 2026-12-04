@@ -90,6 +90,27 @@ def _redact(text: str, secrets: tuple[str, ...] = ()) -> str:
     return out
 
 
+def hidden_subprocess_kwargs() -> dict:
+    """Параметры subprocess, скрывающие консольное окно дочернего процесса на Windows.
+
+    Клиент собран как GUI-приложение (--windowed, без консоли), но каждый запуск
+    консольной утилиты (ping, netsh, route, rasdial, wg, vpncmd, powershell) без этих
+    флагов на Windows на мгновение показывает чёрное окно терминала. Флаг
+    CREATE_NO_WINDOW не даёт процессу создать консоль; на GUI-окна дочерних
+    приложений (mstsc, установщики) он не влияет.
+    """
+    if os.name != "nt":
+        return {}
+    kwargs: dict = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+    startupinfo_cls = getattr(subprocess, "STARTUPINFO", None)
+    if startupinfo_cls is not None:
+        info = startupinfo_cls()
+        info.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 1)
+        info.wShowWindow = 0  # SW_HIDE
+        kwargs["startupinfo"] = info
+    return kwargs
+
+
 def _run(cmd: list[str], *, input_text: str | None = None, timeout: int = 60,
          secrets: tuple[str, ...] = ()) -> TunnelResult:
     if dry_run():
@@ -99,7 +120,7 @@ def _run(cmd: list[str], *, input_text: str | None = None, timeout: int = 60,
     _log("DEBUG", "$ " + " ".join(cmd), secrets)
     try:
         res = subprocess.run(cmd, input=input_text, capture_output=True, text=True,
-                             timeout=timeout, check=False)
+                             timeout=timeout, check=False, **hidden_subprocess_kwargs())
     except FileNotFoundError:
         _log("ERROR", f"не найден исполняемый файл: {cmd[0]}")
         return TunnelResult(False, f"Не найден исполняемый файл: {cmd[0]}")
@@ -120,7 +141,8 @@ def _powershell(script: str, timeout: int = 30) -> str:
         return ""
     try:
         res = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-                             capture_output=True, text=True, timeout=timeout, check=False)
+                             capture_output=True, text=True, timeout=timeout, check=False,
+                             **hidden_subprocess_kwargs())
     except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
         return ""
     return (res.stdout or "").strip()
@@ -171,7 +193,8 @@ def adapter_ip(name: str) -> str:
         return raw.strip().splitlines()[0].strip() if raw.strip() else ""
     try:
         res = subprocess.run(["ip", "-4", "-o", "addr", "show", "dev", name],
-                             capture_output=True, text=True, timeout=10, check=False)
+                             capture_output=True, text=True, timeout=10, check=False,
+                             **hidden_subprocess_kwargs())
     except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
         return ""
     match = re.search(r"inet\s+(\d+\.\d+\.\d+\.\d+)", res.stdout or "")
@@ -305,7 +328,8 @@ class WireGuardTunnel:
         cmd = ["wg", "show", self.iface, "dump"] if shutil.which("wg") else None
         if not cmd:
             return adapter_stats(self.iface)
-        res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False,
+                             **hidden_subprocess_kwargs())
         if res.returncode != 0:
             return adapter_stats(self.iface)
         rows = res.stdout.strip().splitlines()[1:]

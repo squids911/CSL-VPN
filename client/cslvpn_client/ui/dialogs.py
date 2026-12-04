@@ -16,7 +16,8 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDia
 
 from ..api import ApiError
 from ..settings import APP_NAME, CLIENT_VERSION, PROTOCOLS, data_dir, is_windows
-from ..tunnel import (SOFTETHER_WINDOWS_URL, WIREGUARD_WINDOWS_URL, dry_run, is_admin, platform_banner,
+from ..tunnel import (SOFTETHER_WINDOWS_URL, WIREGUARD_WINDOWS_URL, dry_run, hidden_subprocess_kwargs,
+                      is_admin, platform_banner,
                       protocol_label, softether_vpncmd, wireguard_exe)
 from .theme import ACCENT, GREEN, MUTED, RED, YELLOW
 
@@ -79,7 +80,7 @@ def install_wireguard(invoker: Invoker, on_done) -> None:
 
         urllib.request.urlretrieve(url, target)
         subprocess.run(["msiexec", "/i", str(target), "/qn", "/norestart"],
-                       check=True, timeout=600)
+                       check=True, timeout=600, **hidden_subprocess_kwargs())
 
     run_async(worker, invoker=invoker, on_done=lambda _r: on_done(None),
               on_error=on_done)
@@ -107,9 +108,12 @@ def relaunch_as_admin(parent: QWidget) -> None:
     target = sys.executable if frozen else f'"{sys.executable}" -m cslvpn_client'
     params = " ".join(sys.argv[1:]) if frozen else ""
     try:
+        # окно PowerShell прячем: UAC-запрос и окно клиента покажет сам
+        # перезапущенный процесс — консольная обёртка не нужна.
         subprocess.Popen(["powershell", "-NoProfile", "-Command",
                           f"Start-Process -Verb RunAs -FilePath {target}"
-                          + (f" -ArgumentList '{params}'" if params else "")])
+                          + (f" -ArgumentList '{params}'" if params else "")],
+                         **hidden_subprocess_kwargs())
     except Exception as exc:  # noqa: BLE001
         QMessageBox.critical(parent, APP_NAME, f"Не удалось перезапустить: {exc}")
         return
