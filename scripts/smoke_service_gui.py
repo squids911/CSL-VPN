@@ -31,4 +31,4 @@ else:
     raise AssertionError("GUI failed to show experimental service health")
 window.close()
 app.processEvents()
-print("GUI → service health (experimental): OK")
+print("GUI service health (experimental): OK")
