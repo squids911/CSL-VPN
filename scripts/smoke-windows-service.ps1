@@ -15,6 +15,8 @@ try {
         $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$($entry.ProcessId)"
         $owner = Invoke-CimMethod -InputObject $proc -MethodName GetOwnerSid
         if ($owner.Sid -ne "S-1-5-18") { throw "Service is not running as LocalSystem" }
+        python scripts/check_service_pipe.py
+        if ($LASTEXITCODE -ne 0) { throw "Named pipe status query failed" }
         Stop-Service -Name $name
         (Get-Service -Name $name).WaitForStatus("Stopped", [TimeSpan]::FromSeconds(30))
     }
