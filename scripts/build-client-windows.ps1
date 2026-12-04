@@ -17,7 +17,7 @@
     powershell -ExecutionPolicy Bypass -File scripts\build-client-windows.ps1 -Version 0.1.0
 #>
 param(
-    [string]$Version = "0.3.0",
+    [string]$Version = "0.3.1",
     [string]$ServerUrl = "https://v.csl.by",
     [switch]$SkipDeps
 )

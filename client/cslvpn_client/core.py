@@ -590,7 +590,11 @@ class ClientCore:
         if session is None or not session.connected:
             return
         profile = session.profile
-        stats = session.tunnel.stats() if session.tunnel else {}
+        try:
+            stats = session.tunnel.stats() if session.tunnel else {}
+        except Exception as exc:  # noqa: BLE001 — телеметрия не должна прерывать heartbeat
+            self.log.warn("core", f"[{slug}] не удалось собрать статистику: {exc}")
+            stats = session.stats
         session.stats = stats
         try:
             self.api.heartbeat(

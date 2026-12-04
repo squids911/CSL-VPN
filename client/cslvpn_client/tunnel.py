@@ -29,6 +29,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import windows_network
 from .settings import data_dir, is_linux, is_windows
 
 # Ссылка на официальный клиент WireGuard для Windows (установщик показывает её,
@@ -164,16 +165,7 @@ def adapter_stats(name: str) -> dict:
     if dry_run() or not name:
         return {}
     if is_windows():
-        raw = _powershell(
-            f"$s = Get-NetAdapterStatistics -Name '{name}' -ErrorAction SilentlyContinue; "
-            "if ($s) { \"$($s.ReceivedBytes)|$($s.SentBytes)\" }")
-        if "|" not in raw:
-            return {}
-        rx, _, tx = raw.partition("|")
-        try:
-            return {"rx": int(rx), "tx": int(tx)}
-        except ValueError:
-            return {}
+        return windows_network.adapter_stats(name)
     base = Path("/sys/class/net") / name / "statistics"
     try:
         return {"rx": int((base / "rx_bytes").read_text()),
@@ -205,9 +197,7 @@ def adapter_exists(name: str) -> bool:
     if dry_run():
         return True
     if is_windows():
-        raw = _powershell(
-            f"if (Get-NetAdapter -Name '{name}' -ErrorAction SilentlyContinue) {{ '1' }}")
-        return raw.strip() == "1"
+        return windows_network.adapter_luid(name) is not None
     return (Path("/sys/class/net") / name).exists()
 
 
@@ -325,10 +315,13 @@ class WireGuardTunnel:
         """Трафик и время последнего handshake (если доступен `wg show`)."""
         if dry_run():
             return {}
+        # Windows: use IP Helper counters without periodically spawning wg.exe.
+        if is_windows():
+            return adapter_stats(self.iface)
         cmd = ["wg", "show", self.iface, "dump"] if shutil.which("wg") else None
         if not cmd:
             return adapter_stats(self.iface)
-        res = subprocess.run(cmd, capture_output=True, text=True, check=False,
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=10,
                              **hidden_subprocess_kwargs())
         if res.returncode != 0:
             return adapter_stats(self.iface)
@@ -523,10 +516,7 @@ Write-Output "vpn-profile-created"
         if dry_run():
             return True
         if is_windows():
-            raw = _powershell(
-                f"(Get-VpnConnection -Name '{self.conn}' -ErrorAction SilentlyContinue)"
-                ".ConnectionStatus")
-            return raw.strip().lower() == "connected"
+            return windows_network.ras_connected(self.conn)
         res = _run(["nmcli", "-t", "-f", "GENERAL.STATE", "connection", "show", self.conn],
                    timeout=20)
         return "activated" in (res.message or "").lower()

@@ -28,7 +28,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import case, or_, select, update
 from sqlalchemy.orm import Session
 
 from . import ipam, netfilter
@@ -94,17 +94,28 @@ def sync_wireguard(db: Session, dry_run: bool = False) -> int:
         if stats:
             peers = {m.wg_public_key: m for m in db.scalars(
                 select(Member).where(Member.network_id == net.id)) if m.wg_public_key}
-            now = datetime.now(timezone.utc)
             for pub, st in stats.items():
                 m = peers.get(pub)
                 if not m or m.is_blocked:
                     continue
-                m.rx_bytes, m.tx_bytes = st["rx"], st["tx"]
-                m.last_endpoint = st["endpoint"] or m.last_endpoint
+                values = {"rx_bytes": st["rx"], "tx_bytes": st["tx"]}
+                if st["endpoint"]:
+                    values["last_endpoint"] = st["endpoint"]
                 if st["handshake"]:
-                    m.last_handshake_at = datetime.fromtimestamp(st["handshake"], tz=timezone.utc)
-                    m.status = "online"
-                    m.last_seen_at = m.last_handshake_at
+                    handshake = datetime.fromtimestamp(st["handshake"], tz=timezone.utc)
+                    # Atomic SQL conditions prevent an older WireGuard handshake
+                    # from overwriting a more recent concurrent agent heartbeat.
+                    newer_seen = or_(Member.last_seen_at.is_(None), Member.last_seen_at < handshake)
+                    newer_handshake = or_(Member.last_handshake_at.is_(None),
+                                          Member.last_handshake_at < handshake)
+                    values.update(
+                        last_handshake_at=case((newer_handshake, handshake),
+                                               else_=Member.last_handshake_at),
+                        last_seen_at=case((newer_seen, handshake), else_=Member.last_seen_at),
+                        status=case((newer_seen, "online"), else_=Member.status),
+                    )
+                db.execute(update(Member).where(Member.id == m.id, Member.status != "blocked")
+                           .values(**values), execution_options={"synchronize_session": False})
             db.commit()
     return changed
 

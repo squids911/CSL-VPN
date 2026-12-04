@@ -83,6 +83,14 @@ def main() -> int:
     window.core.probe_peer = lambda ip: {"online": True, "rtt_ms": 12.3, "method": "tcp"}
     window.show()
     app.processEvents()
+    from cslvpn_client.ui.widgets import MemberRow
+
+    online_row = MemberRow({"hostname": "online", "vpn_ip": "10.0.0.2", "online": True})
+    online_row.set_latency(None, False)
+    check(online_row.icon._online, "неудачный ping не меняет онлайн-статус сервера")
+    offline_row = MemberRow({"hostname": "offline", "vpn_ip": "10.0.0.3", "online": False})
+    offline_row.set_latency(5.0, True)
+    check(not offline_row.icon._online, "успешный ping не меняет офлайн-статус сервера")
     check(len(window.sections) == 2, "две секции сетей")
     check(window.empty_hint.isVisible() is False, "подсказка «нет сетей» скрыта")
     check(len(window.findChildren(QLabel)) > 10, "виджеты созданы")

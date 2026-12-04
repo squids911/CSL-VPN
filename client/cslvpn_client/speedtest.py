@@ -76,9 +76,10 @@ def icmp_ping(ip: str, timeout: float = 1.0) -> float | None:
     if dry_run():
         return None
     if is_windows():
-        cmd = ["ping", "-n", "1", "-w", str(int(timeout * 1000)), ip]
-    else:
-        cmd = ["ping", "-c", "1", "-W", str(max(1, int(timeout))), ip]
+        from .windows_network import icmp_ping as windows_icmp_ping
+
+        return windows_icmp_ping(ip, timeout)
+    cmd = ["ping", "-c", "1", "-W", str(max(1, int(timeout))), ip]
     try:
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 3, check=False,
                              **hidden_subprocess_kwargs())

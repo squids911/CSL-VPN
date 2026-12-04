@@ -15,7 +15,7 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 APP_NAME = "CSL-VPN"
-CLIENT_VERSION = "0.3.0"
+CLIENT_VERSION = "0.3.1"
 
 # Каталог протоколов (единый для GUI и CLI; порядок = порядок в интерфейсе).
 PROTOCOLS = [

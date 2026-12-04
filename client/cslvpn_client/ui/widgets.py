@@ -217,6 +217,7 @@ class MemberRow(QWidget):
         self.ip = peer.get("vpn_ip", "")
         self.hostname = peer.get("hostname", "")
         self.is_self = bool(peer.get("is_self"))
+        self.server_online = bool(peer.get("online"))
         layout = QHBoxLayout(self)
         layout.setContentsMargins(8, 3, 8, 3)
         layout.setSpacing(8)
@@ -244,8 +245,11 @@ class MemberRow(QWidget):
         self.customContextMenuRequested.connect(self._menu)
 
     def set_latency(self, rtt: float | None, online: bool = True) -> None:
-        self.icon.set_status(online, self.is_self, rtt)
-        self.latency.setText(f"{rtt:.0f} мс" if rtt is not None else "")
+        # Reachability is distinct from the server heartbeat status. A firewall
+        # can block ICMP/TCP without disconnecting the VPN client.
+        self.icon.set_status(self.server_online, self.is_self, rtt if online else None)
+        self.latency.setText(f"{rtt:.0f} мс" if online and rtt is not None else "")
+        self.latency.setToolTip("" if online else "Не отвечает на проверку доступности")
 
     def _menu(self, pos) -> None:
         menu = QMenu(self)

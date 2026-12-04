@@ -718,3 +718,87 @@ class TestDiagnostics:
         sent = list(core._log_sent_at)
         core._auto_upload_log(slug)           # повтор — кулдаун
         assert core._log_sent_at[slug] == core._log_sent_at[sent[0]]
+
+
+class TestWindowsPolling:
+    def test_no_periodic_console_for_wireguard_and_ras(self, tmp_path, monkeypatch):
+        from cslvpn_client import tunnel as tn
+
+        monkeypatch.delenv("CSLVPN_DRY_RUN", raising=False)
+        monkeypatch.setattr(tn, "is_windows", lambda: True)
+        monkeypatch.setattr(tn, "data_dir", lambda: tmp_path)
+        monkeypatch.setattr(tn.windows_network, "adapter_stats", lambda name: {"rx": 100, "tx": 200})
+        monkeypatch.setattr(tn.windows_network, "adapter_luid", lambda name: 4)
+        monkeypatch.setattr(tn.windows_network, "ras_connected", lambda name: True)
+        monkeypatch.setattr(tn.subprocess, "run", lambda *args, **kwargs: pytest.fail("spawned subprocess"))
+        wg = tn.WireGuardTunnel("test")
+        assert wg.stats() == {"rx": 100, "tx": 200}
+        assert wg.alive()
+        ras = tn.NativeL2tpTunnel("test")
+        assert ras.stats() == {"rx": 100, "tx": 200}
+        assert ras.alive()
+
+    def test_windows_ping_uses_native_api(self, monkeypatch):
+        from cslvpn_client import speedtest, windows_network
+
+        monkeypatch.delenv("CSLVPN_DRY_RUN", raising=False)
+        monkeypatch.setattr(speedtest, "is_windows", lambda: True)
+        monkeypatch.setattr(windows_network, "icmp_ping", lambda ip, timeout: 12.0)
+        monkeypatch.setattr(speedtest.subprocess, "run", lambda *args, **kwargs: pytest.fail("spawned ping"))
+        assert speedtest.icmp_ping("127.0.0.1") == 12.0
+
+    def test_stats_failure_does_not_block_heartbeat(self, monkeypatch):
+        from cslvpn_client.core import ClientCore, NetworkSession, Status
+        from cslvpn_client.settings import ClientState, NetworkProfile
+
+        profile = NetworkProfile(slug="test", member_id=1, agent_token="token")
+        core = ClientCore(state=ClientState())
+        session = NetworkSession("test", profile)
+        session.status = Status("connected")
+        session.stats = {"rx": 5, "tx": 7}
+        class BrokenTunnel:
+            def stats(self):
+                raise OSError("unavailable")
+        session.tunnel = BrokenTunnel()
+        core.sessions["test"] = session
+        sent = []
+        monkeypatch.setattr(core.api, "heartbeat", lambda *a, **kw: sent.append((a, kw)))
+        core.send_heartbeat("test")
+        assert sent and sent[0][0][2:4] == (5, 7)
+
+    def test_ras_enumeration_resizes_and_matches_name(self, monkeypatch):
+        import ctypes
+        from types import SimpleNamespace
+        from cslvpn_client import windows_network as wn
+
+        class Function:
+            def __init__(self):
+                self.calls = 0
+            def __call__(self, entries, size, count):
+                self.calls += 1
+                assert entries[0].size == ctypes.sizeof(wn.RasConn)
+                if self.calls == 1:
+                    ctypes.cast(size, ctypes.POINTER(wn.U32))[0] = 2 * ctypes.sizeof(wn.RasConn)
+                    return 603
+                entries[0].entry = "another"
+                entries[1].entry = "CSL-VPN test"
+                ctypes.cast(count, ctypes.POINTER(wn.U32))[0] = 2
+                return 0
+        function = Function()
+        monkeypatch.setattr(ctypes, "WinDLL", lambda *a, **kw: SimpleNamespace(
+            RasEnumConnectionsW=function), raising=False)
+        assert wn.ras_connected("csl-vpn TEST")
+        assert function.calls == 2
+
+    def test_ras_errors_do_not_count_as_disconnected(self, monkeypatch):
+        import ctypes
+        from types import SimpleNamespace
+        from cslvpn_client import windows_network as wn
+
+        class Function:
+            def __call__(self, *args):
+                return 5
+        monkeypatch.setattr(ctypes, "WinDLL", lambda *a, **kw: SimpleNamespace(
+            RasEnumConnectionsW=Function()), raising=False)
+        with pytest.raises(OSError):
+            wn.ras_connected("name")
