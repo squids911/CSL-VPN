@@ -384,13 +384,35 @@ for f in "${FILES[@]}"; do
     fi
 done
 
+# --- постоянные ссылки /download/latest/<тип>: должны вести на свежую сборку ----
+log "проверяю постоянные ссылки /download/latest/*"
+latest_ok=0; latest_fail=0
+for kind in windows-setup windows-msi windows-portable linux-deb linux-rpm; do
+    # смотрим только те типы, что реально лежат в каталоге (остальные 404 — нормально)
+    run_remote "ls '$DEST' >/dev/null 2>&1" || break
+    target="$(run_remote "curl -s -o /dev/null -w '%{redirect_url}' -m 10 \
+        'http://127.0.0.1:8080/download/latest/$kind'" || true)"
+    if [[ -n "$target" ]]; then
+        printf '    latest/%-17s → %s\n' "$kind" "${target##*/}"
+        latest_ok=$((latest_ok + 1))
+    fi
+done
+[[ $latest_ok -gt 0 ]] || log "ВНИМАНИЕ: ни одна ссылка /download/latest/* не разрешилась (сервер обновлён до 0.2.0?)"
+
 cat <<EOF
 
 Выложено в $DEST (проверка раздачи: OK=$ok, проблем=$fail):
 $(printf '  %s\n' "${FILES[@]}")
 
+Постоянные ссылки (не меняются при обновлении версии):
+  https://$DOMAIN/download/latest/windows-setup     — установщик Setup.exe
+  https://$DOMAIN/download/latest/windows-msi       — пакет MSI
+  https://$DOMAIN/download/latest/windows-portable  — портативный CSL-VPN.exe
+  https://$DOMAIN/download/latest/linux-deb         — пакет .deb
+  https://$DOMAIN/download/latest/linux-rpm         — пакет .rpm
+
 Проверьте в браузере:
-  https://$DOMAIN/install        — публичная страница установки (кнопки скачивания)
+  https://$DOMAIN/install        — публичная страница установки (кнопки уже ведут на /download/latest/…)
   https://$DOMAIN/download       — раздел «Сборки клиента» в панели (под админом)
   https://$DOMAIN/download/<файл> — прямая ссылка
 

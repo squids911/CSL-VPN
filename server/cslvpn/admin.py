@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from .config import settings
 from .crypto import hash_password, safe_token, verify_password
 from .db import get_db
+from .downloads import KIND_ORDER, KIND_TITLES, LATEST_PREFIX, latest as latest_artifacts, resolve as resolve_artifact
 from .models import (
     AdminUser,
     AuditEvent,
@@ -1136,10 +1137,21 @@ def settings_admin_toggle(
 # --------------------------------------------------------------------------- #
 @web.get("/install", response_class=HTMLResponse)
 def install_page(request: Request):
-    """Публичная страница установки клиента (без авторизации)."""
+    """Публичная страница установки клиента (без авторизации).
+
+    Кнопки скачивания — постоянные ссылки /download/latest/<тип>; рядом
+    показываем версию самого свежего файла из каталога выгрузки.
+    """
+    artifacts = latest_artifacts(settings.downloads_dir)
+    # версия для подвала: самая свежая из выложенных сборок, иначе — из настроек
+    versions = [a.version for a in artifacts.values() if a.version]
+    client_version = settings.client_version
+    if versions:
+        client_version = ".".join(str(n) for n in max(versions))
     return templates.TemplateResponse(
         request, "install.html", {"request": request, "domain": settings.domain,
-                                  "client_version": settings.client_version}
+                                  "client_version": client_version,
+                                  "artifacts": artifacts, "latest_prefix": LATEST_PREFIX}
     )
 
 
@@ -1149,9 +1161,31 @@ def download_page(request: Request, admin: AdminUser = Depends(current_admin)):
     for p in sorted(settings.downloads_dir.glob("*")):
         if p.is_file() and not p.name.startswith("."):
             files.append({"name": p.name, "size": p.stat().st_size})
+    current = latest_artifacts(settings.downloads_dir)
+    latest_names = {a.name for a in current.values()}
+    rows = [{"kind": kind, "title": KIND_TITLES[kind], "artifact": current.get(kind)}
+            for kind in KIND_ORDER]
     return templates.TemplateResponse(
-        request, "download.html", _ctx(request, admin, "download", files=files)
+        request, "download.html", _ctx(request, admin, "download", files=files,
+                                       domain=settings.domain,
+                                       latest_rows=rows, latest_names=latest_names,
+                                       latest_prefix=LATEST_PREFIX)
     )
+
+
+@web.get("/download/latest/{kind}")
+def download_latest(kind: str):
+    """Постоянная ссылка на актуальную сборку: редирект на новейший файл типа.
+
+    Публичный маршрут (префикс /download/ в PUBLIC_PREFIXES): ссылку можно
+    давать пользователям и в скрипты — при обновлении версии она не меняется.
+    """
+    artifact = resolve_artifact(settings.downloads_dir, kind)
+    if artifact is None:
+        if kind not in KIND_TITLES:
+            raise HTTPException(404, "Неизвестный тип сборки")
+        raise HTTPException(404, "Сборка этого типа ещё не выложена")
+    return RedirectResponse(f"/download/{artifact.name}", status_code=302)
 
 
 @web.get("/download/{filename}")

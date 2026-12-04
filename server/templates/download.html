@@ -9,12 +9,36 @@
 </section>
 
 <section class="card">
+  <h2>Актуальные версии и постоянные ссылки</h2>
+  <p class="hint">Ссылки <code class="mono">/download/latest/&lt;тип&gt;</code> не зависят от версии:
+     при выкладке новой сборки они сами начинают отдавать её. Их можно давать пользователям,
+     в инструкции и в скрипты.</p>
+  <table class="table">
+    <thead><tr><th>Платформа</th><th>Актуальная сборка</th><th>Постоянная ссылка</th><th></th></tr></thead>
+    <tbody>
+    {% for row in latest_rows %}
+      <tr>
+        <td>{{ row.title }}</td>
+        <td>{% if row.artifact %}
+              {% if row.artifact.version_text %}<strong>v{{ row.artifact.version_text }}</strong> · {% endif %}<span class="mono">{{ row.artifact.name }}</span>
+              <span class="hint">({{ row.artifact.size|bytes }})</span>
+            {% else %}<span class="hint">ещё не выложена</span>{% endif %}</td>
+        <td><code class="mono">https://{{ domain }}{{ latest_prefix }}/{{ row.kind }}</code></td>
+        <td>{% if row.artifact %}<a class="btn small" href="{{ latest_prefix }}/{{ row.kind }}">Скачать</a>{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+<section class="card">
   <h2>Файлы в каталоге выгрузки</h2>
   <table class="table">
     <thead><tr><th>Файл</th><th>Размер</th><th></th></tr></thead>
     <tbody>
     {% for f in files %}
-      <tr><td class="mono">{{ f.name }}</td><td>{{ f.size|bytes }}</td>
+      <tr><td class="mono">{{ f.name }}{% if f.name in latest_names %} <span class="hint">· актуальная</span>{% endif %}</td>
+        <td>{{ f.size|bytes }}</td>
         <td><a class="btn small" href="/download/{{ f.name }}">Скачать</a></td></tr>
     {% else %}
       <tr><td colspan="3" class="empty">
@@ -25,6 +49,7 @@
     </tbody>
   </table>
   <h3>Публичные ссылки для пользователей</h3>
+  <p class="hint">Страница <code class="mono">/install</code> и ссылки <code class="mono">/download/latest/…</code> доступны без входа в панель.</p>
   <p class="kv"><span>Страница установки</span><code class="mono">https://{{ domain }}/install</code></p>
   <p class="kv"><span>API списка сетей</span><code class="mono">https://{{ domain }}/api/v1/networks</code></p>
   <p class="kv"><span>Регистрация</span><code class="mono">POST https://{{ domain }}/api/v1/enroll</code></p>

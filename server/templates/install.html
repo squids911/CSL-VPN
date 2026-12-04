@@ -47,7 +47,10 @@
     <section class="card" id="windows">
       <h2>Шаг 2 · Windows 10 / 11 / Server 2016+</h2>
       <ol class="steps">
-        <li>Скачайте установщик: <a class="btn small" href="/download/CSL-VPN-Setup-{{ client_version }}.exe">CSL-VPN-Setup.exe</a></li>
+        <li>Скачайте установщик: <a class="btn small" href="{{ latest_prefix }}/windows-setup">CSL-VPN-Setup.exe</a>
+            {% set win = artifacts.get('windows-setup') %}{% if win %}<span class="hint">v{{ win.version_text }}</span>{% endif %}
+            <span class="hint">· также: <a href="{{ latest_prefix }}/windows-msi">MSI</a>,
+            <a href="{{ latest_prefix }}/windows-portable">портативный exe</a></span></li>
         <li>Запустите от имени администратора (WireGuard установится автоматически).</li>
         <li>В мастере выберите сеть из выпадающего меню и нажмите «Зарегистрировать и подключиться».</li>
       </ol>
@@ -56,16 +59,18 @@
     <section class="card" id="ubuntu">
       <h2>Шаг 2 · Ubuntu 24.04 / 26.04</h2>
       <pre class="mono">sudo apt update
-sudo apt install ./cslvpn-client_{{ client_version }}_amd64.deb
+sudo apt install ./cslvpn-client_*_amd64.deb
 sudo cslvpn setup</pre>
-      <a class="btn small" href="/download/cslvpn-client_{{ client_version }}_amd64.deb">Скачать .deb</a>
+      <a class="btn small" href="{{ latest_prefix }}/linux-deb">Скачать .deb</a>
+      {% set deb = artifacts.get('linux-deb') %}{% if deb %}<span class="hint">v{{ deb.version_text }}</span>{% endif %}
     </section>
 
     <section class="card" id="rocky">
       <h2>Шаг 2 · Rocky Linux 9 / 10</h2>
-      <pre class="mono">sudo dnf install ./cslvpn-client-{{ client_version }}-1.noarch.rpm
+      <pre class="mono">sudo dnf install ./cslvpn-client-*.rpm
 sudo cslvpn setup</pre>
-      <a class="btn small" href="/download/cslvpn-client-{{ client_version }}-1.noarch.rpm">Скачать .rpm</a>
+      <a class="btn small" href="{{ latest_prefix }}/linux-rpm">Скачать .rpm</a>
+      {% set rpm = artifacts.get('linux-rpm') %}{% if rpm %}<span class="hint">v{{ rpm.version_text }}</span>{% endif %}
     </section>
 
     <section class="card" id="android">
