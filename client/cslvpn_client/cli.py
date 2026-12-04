@@ -71,7 +71,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("doctor", help="проверка окружения: права, WireGuard, сервер, профиль")
 
-    l = sub.add_parser("l2tp", help="параметры нативного L2TP/IPsec (можно без клиента)")
+    l = sub.add_parser("l2tp", help="параметры L2TP/IPsec для системного VPN (можно без клиента)")
     l.add_argument("--out", default=None, help="каталог для файла параметров")
 
     a = sub.add_parser("android", help="параметры подключения Android и QR (сохраняет файлы)")
@@ -169,15 +169,15 @@ def cmd_l2tp(core: ClientCore, args) -> int:
     Нужны, когда клиент не хочется ставить: набрать эти 4 поля в Windows/Android
     можно вручную. В файл пишем с правами 0600.
     """
-    from .core import _softether_params
+    from .core import _softether_params, l2tp_config
     from .settings import data_dir
 
     if not core.state.enrolled:
         print("Устройство не зарегистрировано. Сначала: cslvpn setup", file=sys.stderr)
         return 1
-    if "l2tp-ipsec" not in core.state.configs:
+    if not l2tp_config(core.state.configs)[1]:
         core.refresh_config()
-    cfg = core.state.configs.get("l2tp-ipsec")
+    _, cfg = l2tp_config(core.state.configs)
     if not cfg:
         print("Сервер не выдал профиль L2TP/IPsec: включён ли протокол в панели?", file=sys.stderr)
         return 2
@@ -191,7 +191,7 @@ def cmd_l2tp(core: ClientCore, args) -> int:
     if args.json:
         _print_json(data)
     else:
-        print("Нативный L2TP/IPsec (Windows: Параметры → Сеть → VPN → L2TP/IPsec PSK)\n")
+        print("L2TP/IPsec (Windows: Параметры → Сеть → VPN → L2TP/IPsec PSK)\n")
         print(f"  Сервер:        {data['server']}")
         print(f"  Пользователь:  {data['username']}")
         print(f"  Пароль:        {data['password']}")

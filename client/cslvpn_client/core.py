@@ -116,7 +116,10 @@ class ClientCore:
             path = out_dir / (wg.get("filename") or "cslvpn.conf")
             path.write_text(wg["config"], encoding="utf-8")
             written["wireguard"] = str(path)
-        l2tp = data.get("protocols", {}).get("l2tp-ipsec")
+        # L2TP/IPsec: нативный стек сервера (l2tp-ipsec) или SoftEther (softether-l2tp) —
+        # для системного VPN Android это один и тот же тип подключения «L2TP/IPsec PSK».
+        protos = data.get("protocols", {})
+        l2tp = protos.get("l2tp-ipsec") or protos.get("softether-l2tp")
         if l2tp:
             path = out_dir / "l2tp-ipsec.txt"
             path.write_text(
@@ -315,6 +318,22 @@ class ClientCore:
         self.state.last_error = message
         if self.events.on_error:
             self.events.on_error(message)
+
+
+L2TP_KEYS = ("l2tp-ipsec", "softether-l2tp")
+
+
+def l2tp_config(configs: dict) -> tuple[str, dict | None]:
+    """Первый доступный профиль L2TP/IPsec: (ключ протокола, профиль или None).
+
+    Сервер отдаёт L2TP либо как «l2tp-ipsec» (xl2tpd + strongSwan), либо как
+    «softether-l2tp» (встроенная функция SoftEther) — в зависимости от стека.
+    """
+    for key in L2TP_KEYS:
+        cfg = (configs or {}).get(key)
+        if cfg:
+            return key, cfg
+    return L2TP_KEYS[0], None
 
 
 def _softether_params(config_text: str) -> dict:

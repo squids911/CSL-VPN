@@ -22,7 +22,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox, ttk
 
-from .core import ClientCore, Status, _softether_params
+from .core import ClientCore, Status, _softether_params, l2tp_config
 from .settings import APP_NAME, PROTOCOLS, ClientState, data_dir, is_windows
 from .tunnel import (SOFTETHER_WINDOWS_URL, WIREGUARD_WINDOWS_URL, dry_run, is_admin,
                      platform_banner, softether_vpncmd, wireguard_exe)
@@ -614,14 +614,14 @@ class CslVpnApp(tk.Tk):
         win.geometry("620x460")
         frame = ttk.Frame(win, padding=18)
         frame.pack(fill="both", expand=True)
-        ttk.Label(frame, text="Нативный L2TP/IPsec (без установки клиента)", style="H2.TLabel").pack(anchor="w")
+        ttk.Label(frame, text="L2TP/IPsec (без установки клиента)", style="H2.TLabel").pack(anchor="w")
         ttk.Label(frame, text="Windows 10/11/Server: Параметры → Сеть → VPN → Добавить → "
                               "L2TP/IPsec с предварительным ключом (PSK). Или нажмите «Подключить» — клиент создаст "
                               "подключение сам (нужны права администратора).",
                   style="Muted.TLabel", wraplength=560).pack(anchor="w", pady=(4, 10))
 
         params = _softether_params(
-            (self.core.state.configs.get("l2tp-ipsec") or {}).get("config", "")
+            (l2tp_config(self.core.state.configs)[1] or {}).get("config", "")
         )
         rows = [
             ("Сервер", params.get("host", "")),
@@ -642,10 +642,13 @@ class CslVpnApp(tk.Tk):
 
         def connect_native() -> None:
             try:
-                cfg = self.core.state.configs.get("l2tp-ipsec")
+                key, cfg = l2tp_config(self.core.state.configs)
                 if not cfg:
-                    self.core.refresh_config("l2tp-ipsec")
-                self.core.state.protocol = "l2tp-ipsec"
+                    self.core.refresh_config()
+                    key, cfg = l2tp_config(self.core.state.configs)
+                if not cfg:
+                    raise RuntimeError("Сервер не выдал профиль L2TP/IPsec")
+                self.core.state.protocol = key
                 self.core.state.save()
             except Exception as exc:  # noqa: BLE001
                 messagebox.showerror(APP_NAME, str(exc))
