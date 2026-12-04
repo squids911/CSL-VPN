@@ -165,8 +165,11 @@ def udp_listening(ports: set[int]) -> bool:
     return ports <= found
 
 
-def restart_softether() -> bool:
-    """Перезапускает службу SoftEther и ждёт сокетов IKE. True — если они поднялись."""
+def restart_softether(wait_ike: bool = True) -> bool:
+    """Перезапускает службу SoftEther и ждёт сокетов IKE. True — если они поднялись.
+
+    wait_ike=False — IPsec выключен, сокетов UDP 500/4500 не будет.
+    """
     if not shutil.which("systemctl"):
         log.error("systemctl не найден — перезапустите SoftEther вручную")
         return False
@@ -175,6 +178,8 @@ def restart_softether() -> bool:
     if res.returncode != 0:
         log.error("не удалось перезапустить softether-vpnserver: %s", res.stderr.strip())
         return False
+    if not wait_ike:
+        return True
     for _ in range(40):
         if udp_listening(IKE_PORTS):
             return True
@@ -240,54 +245,6 @@ def sync_softether(db: Session) -> None:
         except ProtocolError as exc:
             log.error("SoftEther: удаление листенера %d: %s", port, exc)
     state["listeners"] = sorted(want_ports)
-
-    # --- L2TP/IPsec: один PSK и один IKE-сервер на весь узел ---
-    l2tp_hubs = [_hub_of(net, ls) for net, ls, _ in plans
-                 if any(l.protocol == "softether-l2tp" for l in ls)]
-    ipsec_on = bool(l2tp_hubs)
-    if ipsec_on and not PSK_RE.fullmatch(settings.l2tp_psk):
-        log.error("CSLVPN_L2TP_PSK должен содержать 8–32 символа (латиница, цифры, . _ -): "
-                  "L2TP/IPsec не включён")
-        ipsec_on = False
-    restart = False
-    try:
-        if se_configure_ipsec(enabled=ipsec_on, psk=settings.l2tp_psk,
-                              default_hub=l2tp_hubs[0] if l2tp_hubs else "DEFAULT"):
-            log.info("SoftEther: L2TP/IPsec %s", "включён" if ipsec_on else "выключен")
-            restart = True
-    except ProtocolError as exc:
-        log.error("SoftEther: IPsec: %s", exc)
-    if ipsec_on and not udp_listening(IKE_PORTS):
-        log.warning("SoftEther: UDP 500/4500 не слушают — перезапускаю службу")
-        restart = True
-
-    # --- TLS-сертификат для SSTP/OpenVPN ---
-    digest = _cert_digest()
-    if digest and digest != state.get("cert"):
-        try:
-            se_install_certificate(Path(settings.se_cert), Path(settings.se_key))
-            state["cert"] = digest
-            restart = True
-            log.info("SoftEther: загружен сертификат %s", settings.se_cert)
-        except ProtocolError as exc:
-            log.error("SoftEther: сертификат: %s", exc)
-
-    if restart:
-        restart_softether()
-
-    # --- сертификат сервера для профилей OpenVPN ---
-    cert_path = settings.data_dir / "softether" / "server_cert.pem"
-    if restart or not cert_path.exists():
-        try:
-            cert = se_server_cert()
-        except ProtocolError as exc:
-            cert = ""
-            log.warning("SoftEther: не удалось получить сертификат сервера: %s", exc)
-        if cert:
-            cert_path.parent.mkdir(parents=True, exist_ok=True)
-            cert_path.write_text(cert + "\n", encoding="utf-8")
-            cert_path.chmod(0o644)
-            _align_owner(cert_path)
 
     # --- хабы: мост на TAP, адрес шлюза, SecureNAT/DHCP, пользователи ---
     wanted: dict[str, dict] = {}
@@ -360,6 +317,62 @@ def sync_softether(db: Session) -> None:
             continue
         hubs_state.pop(hub, None)
         adapter.state_path.unlink(missing_ok=True)
+
+    # --- L2TP/IPsec: один PSK и один IKE-сервер на весь узел ---
+    # Настраивается после хабов: /DEFAULTHUB применяется, только если хаб существует.
+    l2tp_hubs = [_hub_of(net, ls) for net, ls, _ in plans
+                 if any(l.protocol == "softether-l2tp" for l in ls)]
+    ipsec_on = bool(l2tp_hubs)
+    if ipsec_on and not PSK_RE.fullmatch(settings.l2tp_psk):
+        log.error("CSLVPN_L2TP_PSK должен содержать 8–32 символа (латиница, цифры, . _ -): "
+                  "L2TP/IPsec не включён")
+        ipsec_on = False
+    restart = False
+    try:
+        if se_configure_ipsec(enabled=ipsec_on, psk=settings.l2tp_psk,
+                              default_hub=l2tp_hubs[0] if l2tp_hubs else "DEFAULT"):
+            log.info("SoftEther: L2TP/IPsec %s", "включён" if ipsec_on else "выключен")
+            restart = True
+    except ProtocolError as exc:
+        log.error("SoftEther: IPsec: %s", exc)
+    if ipsec_on and not udp_listening(IKE_PORTS):
+        log.warning("SoftEther: UDP 500/4500 не слушают — перезапускаю службу")
+        restart = True
+
+    # --- TLS-сертификат для SSTP/OpenVPN ---
+    digest = _cert_digest()
+    if digest and digest != state.get("cert"):
+        try:
+            se_install_certificate(Path(settings.se_cert), Path(settings.se_key))
+            state["cert"] = digest
+            restart = True
+            log.info("SoftEther: загружен сертификат %s", settings.se_cert)
+        except ProtocolError as exc:
+            log.error("SoftEther: сертификат: %s", exc)
+
+    if restart:
+        restart_softether(wait_ike=ipsec_on)
+        # При перезапуске SoftEther пересоздаёт TAP-устройства мостов —
+        # адреса шлюзов нужно назначить заново.
+        for net, listeners, plan in plans:
+            device = f"{settings.wg_interface_prefix}{net.id}"
+            try:
+                if SoftEtherAdapter(_hub_of(net, listeners), "real").ensure_tap_address(
+                    device, f"{plan.tap_ip}/{plan.prefixlen}"
+                ):
+                    log.info("SoftEther: адрес %s/%s возвращён на %s",
+                             plan.tap_ip, plan.prefixlen, SoftEtherAdapter.tap_name(device))
+            except ProtocolError as exc:
+                log.error("%s: SoftEther: TAP после перезапуска: %s", net.name, exc)
+
+    # --- сертификат сервера для профилей OpenVPN ---
+    cert_path = settings.data_dir / "softether" / "server_cert.pem"
+    if restart or not cert_path.exists():
+        try:
+            se_server_cert(cert_path)
+            _align_owner(cert_path)
+        except (ProtocolError, OSError) as exc:
+            log.warning("SoftEther: не удалось получить сертификат сервера: %s", exc)
 
     for hub in wanted:
         hubs_state[hub] = wanted[hub]

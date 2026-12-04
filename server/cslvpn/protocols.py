@@ -20,6 +20,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -504,10 +505,31 @@ def cert_key_pair_ok(cert: Path, key: Path) -> tuple[bool, str]:
 _CERT_RE = re.compile(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", re.S)
 
 
-def se_server_cert() -> str:
-    """Текущий сертификат сервера в PEM (для профилей OpenVPN)."""
-    m = _CERT_RE.search(_vpncmd("ServerCertGet"))
-    return m.group(0) if m else ""
+def se_server_cert(path: Path) -> str:
+    """Сохраняет текущий TLS-сертификат сервера (PEM) в файл и возвращает его.
+
+    vpncmd запрашивает имя файла интерактивно («Save X.509 certificate to file
+    name:»), поэтому имя передаётся аргументом команды. В файле оставляем только
+    блок PEM-сертификата.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    raw = path.with_name(path.name + ".raw")
+    raw.unlink(missing_ok=True)
+    _vpncmd(f"ServerCertGet {raw}")
+    try:
+        text = raw.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        raise ProtocolError(f"ServerCertGet не создал {raw}: {exc}") from exc
+    finally:
+        raw.unlink(missing_ok=True)
+    m = _CERT_RE.search(text)
+    if not m:
+        raise ProtocolError("ServerCertGet: в ответе нет PEM-сертификата")
+    pem = m.group(0)
+    path.write_text(pem + "\n", encoding="utf-8")
+    path.chmod(0o644)
+    return pem
 
 
 def _is_self_signed(pem: str) -> bool:
@@ -677,6 +699,12 @@ class SoftEtherAdapter:
         iface = self.tap_name(device)
         res = subprocess.run(["ip", "-4", "-o", "addr", "show", "dev", iface],
                              capture_output=True, text=True)
+        for _ in range(20):  # SoftEther создаёт TAP-устройство не мгновенно
+            if res.returncode == 0:
+                break
+            time.sleep(0.5)
+            res = subprocess.run(["ip", "-4", "-o", "addr", "show", "dev", iface],
+                                 capture_output=True, text=True)
         if res.returncode != 0:
             raise ProtocolError(f"TAP-интерфейс {iface} не найден: {res.stderr.strip()}")
         current = {m.group(1) for m in re.finditer(r"\binet\s+(\S+)", res.stdout)}

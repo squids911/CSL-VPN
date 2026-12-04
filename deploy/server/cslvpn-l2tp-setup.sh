@@ -56,7 +56,10 @@ if [[ "$STACK" != "native" ]]; then
   pkill -x charon 2>/dev/null || true
 
   # Файлы сетей нативного стека (если остались от прежней версии) больше не нужны.
-  rm -rf /etc/ipsec.d/cslvpn /etc/xl2tpd/cslvpn.d /etc/ppp/chap-secrets.d 2>/dev/null || true
+  # Сами каталоги оставляем: на них ссылается cslvpn-server.service (ReadWritePaths).
+  rm -f /etc/ipsec.d/cslvpn/* /etc/xl2tpd/cslvpn.d/* /etc/ppp/chap-secrets.d/* 2>/dev/null || true
+  install -d -m 700 /etc/ipsec.d/cslvpn /etc/ppp/chap-secrets.d
+  install -d -m 755 /etc/xl2tpd/cslvpn.d
 
   # Если NAT для 10.255.0.0/16 остался от предыдущих версий — убираем.
   IFACE="$(ip route show default | awk '/default/ {print $5; exit}')"

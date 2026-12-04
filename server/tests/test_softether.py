@@ -1,4 +1,5 @@
 """SoftEther: разбор вывода vpncmd, адаптер и reconciler (на модели сервера)."""
+import pathlib
 import re
 import subprocess
 
@@ -217,6 +218,8 @@ class FakeSoftEther:
         self.listeners: set[int] = {443, 992, 1194, 5555}
         self.ipsec = {"l2tp": "No", "raw": "No", "etherip": "No", "psk": "", "hub": "DEFAULT"}
         self.tap_addrs: dict[str, set[str]] = {}
+        # TAP появляется не сразу после BridgeCreate: сколько вызовов ip ещё «не видят» его
+        self.tap_missing: dict[str, int] = {}
         self.current_hub = ""
         self.calls: list[str] = []
         self.restarts = 0
@@ -287,6 +290,7 @@ class FakeSoftEther:
         if head == "BridgeCreate":
             hub, dev = arg.split()[0], re.search(r"/DEVICE:(\S+)", arg).group(1)
             self.bridges[hub] = dev
+            self.tap_missing[f"tap_{dev.lower()}"[:15]] = 2  # устройство появится не сразу
             return "The command completed successfully."
         if head == "BridgeDelete":
             self.bridges.pop(arg.split()[0], None)
@@ -313,12 +317,19 @@ class FakeSoftEther:
                 "l2tp": "Yes" if p.get("L2TP") == "yes" else "No",
                 "raw": "Yes" if p.get("L2TPRAW") == "yes" else "No",
                 "etherip": "Yes" if p.get("ETHERIP") == "yes" else "No",
-                "psk": p.get("PSK", ""), "hub": p.get("DEFAULTHUB", ""),
+                "psk": p.get("PSK", ""),
             })
+            # SoftEther применяет /DEFAULTHUB, только если такой хаб уже существует
+            if p.get("DEFAULTHUB", "") in self.hubs:
+                self.ipsec["hub"] = p["DEFAULTHUB"]
             return "The command completed successfully."
         if head == "ServerCertGet":
-            return ("ServerCertGet command\n"
-                    "-----BEGIN CERTIFICATE-----\nMIIBfake\n-----END CERTIFICATE-----\n")
+            # vpncmd сохраняет сертификат в файл, имя — первый аргумент команды
+            target = pathlib.Path(cmd.split(None, 1)[1])
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("-----BEGIN CERTIFICATE-----\nMIIBfake\n"
+                              "-----END CERTIFICATE-----\n", encoding="utf-8")
+            return "The command completed successfully."
         raise AssertionError(f"неожиданная команда vpncmd: {cmd!r}")
 
     def _hub_cmd(self, hub: str, cmd: str) -> str:
@@ -416,6 +427,9 @@ class FakeSoftEther:
         self.calls.append(" ".join(args))
         if args[:2] == ["ip", "-4"]:
             iface = args[-1]
+            if self.tap_missing.get(iface, 0) > 0:
+                self.tap_missing[iface] -= 1
+                return subprocess.CompletedProcess(args, 1, "", f'Device "{iface}" does not exist.')
             known = {f"tap_{d}" for d in self.bridges.values()} | set(self.tap_addrs)
             if iface not in known:
                 return subprocess.CompletedProcess(args, 1, "", f'Device "{iface}" does not exist.')
@@ -446,10 +460,15 @@ def fake_se(monkeypatch, tmp_path, set_setting):
     monkeypatch.setattr(protocols, "_vpncmd", fake.vpncmd)
     monkeypatch.setattr(sync_wireguard, "_vpncmd", fake.vpncmd)
     monkeypatch.setattr(protocols.subprocess, "run", fake.ip)
+    monkeypatch.setattr(protocols.time, "sleep", lambda seconds: None)
     monkeypatch.setattr(sync_wireguard, "udp_listening", lambda ports: True)
 
-    def _restart() -> bool:
+    def _restart(**kwargs) -> bool:
         fake.restarts += 1
+        # при перезапуске SoftEther пересоздаёт TAP-устройства мостов (без адресов)
+        fake.tap_addrs.clear()
+        for dev in fake.bridges.values():
+            fake.tap_missing[f"tap_{dev.lower()}"[:15]] = 2
         return True
 
     monkeypatch.setattr(sync_wireguard, "restart_softether", _restart)
@@ -488,8 +507,15 @@ class TestReconciler:
         assert 4443 in fake_se.listeners
         assert fake_se.ipsec["l2tp"] == "Yes"
         assert fake_se.ipsec["psk"] == settings.l2tp_psk
-        # хаб по умолчанию для IPsec — первый по порядку сетей с включённым L2TP
-        assert fake_se.ipsec["hub"] in fake_se.hubs
+        # хаб по умолчанию для IPsec — первый по порядку сетей с включённым L2TP;
+        # IPsec настраивается после создания хабов, иначе /DEFAULTHUB игнорируется
+        l2tp_hubs = [sync_wireguard._hub_of(net, ls)
+                     for net, ls, _ in sync_wireguard._softether_plans(db)
+                     if any(l.protocol == "softether-l2tp" for l in ls)]
+        assert l2tp_hubs and fake_se.ipsec["hub"] == l2tp_hubs[0]
+        assert hub in l2tp_hubs
+        assert fake_se.calls.index(f"HubCreate {l2tp_hubs[0]}") < next(
+            i for i, c in enumerate(fake_se.calls) if c.startswith("IPsecEnable"))
         assert fake_se.ipsec["raw"] == "No"  # L2TP без IPsec не включается
         assert fake_se.restarts == 1
         assert (settings.data_dir / "softether" / "server_cert.pem").exists()

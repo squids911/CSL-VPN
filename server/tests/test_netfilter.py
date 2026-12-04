@@ -17,9 +17,13 @@ def test_vpn_to_vpn_all_directions():
 
 def test_lan_rules_with_masquerade():
     fwd, nat = render_rules([WG], lan_nets=["10.254.100.0/24"], wan_iface="ens33", lan_nat=True)
+    assert len(nat.splitlines()) == len(set(nat.splitlines()))  # без дубликатов
     assert f"-A {FORWARD_CHAIN} -i csl1 -o ens33 -d 10.254.100.0/24 -j ACCEPT" in fwd
     assert f"-A {FORWARD_CHAIN} -i ens33 -o csl1 -s 10.254.100.0/24 -j ACCEPT" in fwd
     assert f"-A {NAT_CHAIN} -s 10.93.0.0/24 -o ens33 -d 10.254.100.0/24 -j MASQUERADE" in nat
+    # csl1 и tap_csl1 одной сети дают одинаковое правило masquerade — оно должно быть одно
+    _, nat2 = render_rules([WG, TAP], lan_nets=["10.254.100.0/24"], wan_iface="ens33", lan_nat=True)
+    assert nat2.count("MASQUERADE") == 1
 
 
 def test_lan_rules_without_nat():

@@ -79,7 +79,9 @@ def render_rules(
     for src, _ in segs:
         for dst, _ in segs:
             fwd.append(f"-A {FORWARD_CHAIN} -i {src.iface} -o {dst.iface} -j ACCEPT")
-    nat = ["*nat", f":{NAT_CHAIN} - [0:0]", f"-F {NAT_CHAIN}"]
+    # Правила masquerade зависят только от подсети сети, а не от интерфейса:
+    # у csl<N> и tap_csl<N> одной сети они совпали бы — убираем дубликаты.
+    nat_rules: list[str] = []
     for seg, net in segs:
         if seg.allow_lan:
             for lan in lans:
@@ -88,18 +90,19 @@ def render_rules(
                 if lan_nat:
                     # Без маршрута на шлюзе LAN обратный трафик не доходит:
                     # подменяем адрес источника адресом внешнего интерфейса.
-                    nat.append(f"-A {NAT_CHAIN} -s {net} -o {wan} -d {lan} -j MASQUERADE")
+                    nat_rules.append(f"-A {NAT_CHAIN} -s {net} -o {wan} -d {lan} -j MASQUERADE")
         if seg.allow_internet:
             fwd.append(f"-A {FORWARD_CHAIN} -i {seg.iface} -o {wan} -s {net} -j ACCEPT")
             fwd.append(f"-A {FORWARD_CHAIN} -i {wan} -o {seg.iface} -d {net} -j ACCEPT")
-            nat.append(f"-A {NAT_CHAIN} -s {net} -o {wan} -j MASQUERADE")
+            nat_rules.append(f"-A {NAT_CHAIN} -s {net} -o {wan} -j MASQUERADE")
     # Всё, что не разрешено выше и касается VPN-интерфейса, отбрасываем сами —
     # независимо от политики FORWARD (ufw может быть выключен или перезагружен).
     for seg, _ in segs:
         fwd.append(f"-A {FORWARD_CHAIN} -i {seg.iface} -j DROP")
         fwd.append(f"-A {FORWARD_CHAIN} -o {seg.iface} -j DROP")
     fwd.append("COMMIT")
-    nat.append("COMMIT")
+    nat = ["*nat", f":{NAT_CHAIN} - [0:0]", f"-F {NAT_CHAIN}",
+           *dict.fromkeys(nat_rules), "COMMIT"]
     return "\n".join(fwd) + "\n", "\n".join(nat) + "\n"
 
 
