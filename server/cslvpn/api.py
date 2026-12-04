@@ -6,21 +6,27 @@
   POST /api/v1/heartbeat                     телеметрия агента
   GET  /api/v1/me                            профиль устройства и адрес
   POST /api/v1/config                        конфигурация под выбранный протокол
+  GET  /api/v1/peers                         участники сети (имя, адрес, онлайн)
+  GET  /api/v1/speedtest/down?size=N         поток байт для замера скорости до сервера
+  POST /api/v1/speedtest/up                  приём потока байт (замер скорости от клиента)
 
 Административные маршруты (требуют Bearer-токен администратора): /api/admin/*
 """
 from __future__ import annotations
 
+import os
+import time
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .config import settings
 from .db import get_db
-from .models import EnrollmentToken, Member, Network, NetworkRequest, User, utcnow
+from .models import EnrollmentToken, Listener, Member, Network, NetworkRequest, User, utcnow
 from .protocols import ALL_PROTOCOLS, NATIVE_PROTOCOLS, PROTOCOL_LABELS, SOFTETHER_PROTOCOLS
 from .security import client_agent_auth, verify_api_token
 from .service import (
@@ -254,10 +260,53 @@ def enroll(req: EnrollRequest, db: Session = Depends(get_db)) -> dict:
         "configs": bundle["configs"],
         "active_protocol": bundle["active"],
         "protocol_info": _protocol_info(db, net, bundle["configs"]),
+        "speedtest_url": _speedtest_url(db, net),
     }
     if req.platform == "android":
         response["android"] = android_provisioning(db, member)
     return response
+
+
+def _server_vpn_ip(db: Session, net: Network) -> str:
+    """Адрес сервера внутри туннеля, по которому доступна панель.
+
+    WireGuard поднимает на шлюзе подсети свой интерфейс. Если его нет, адрес
+    зависит от стека: у SoftEther панель видна через шлюз TAP-моста хаба, у
+    нативного L2TP — по адресу PPP-сервера.
+    """
+    has_wg = db.scalar(
+        select(Listener.id).where(
+            Listener.network_id == net.id,
+            Listener.protocol == "wireguard",
+            Listener.enabled.is_(True),
+        )
+    )
+    if has_wg:
+        return net.gateway
+    if settings.native_l2tp:
+        from .service import _l2tp_local_ip
+
+        return _l2tp_local_ip(net)
+    from . import ipam
+
+    plan = ipam.hub_plan(net.cidr)
+    return plan.tap_ip if plan else net.gateway
+
+
+def _speedtest_url(db: Session, net: Network) -> str:
+    """Базовый URL панели внутри туннеля — для теста скорости до сервера."""
+    return f"http://{_server_vpn_ip(db, net)}:{settings.panel_port}"
+
+
+def _member_online(member: Member, now: datetime) -> bool:
+    """Онлайн = статус online и heartbeat не старше двух интервалов.
+
+    Статус «online» сам по себе не гарантирует присутствие: WireGuard-участник
+    остаётся online после последнего heartbeat, пока его никто не сбросит.
+    """
+    if member.status != "online" or member.last_seen_at is None:
+        return False
+    return (now - member.last_seen_at).total_seconds() <= settings.heartbeat_online_seconds * 2
 
 
 def _protocol_info(db: Session, net, configs: dict) -> dict:
@@ -267,8 +316,6 @@ def _protocol_info(db: Session, net, configs: dict) -> dict:
     Manager), WireGuard — свой порт на сеть. Если отдавать константы из
     ALL_PROTOCOLS, клиент подключится не туда.
     """
-    from .models import Listener
-
     ports = {
         lst.protocol: lst.port
         for lst in db.scalars(select(Listener).where(Listener.network_id == net.id))
@@ -338,7 +385,92 @@ def me(subject: str = Depends(client_agent_auth), db: Session = Depends(get_db))
         "protocol": member.protocol,
         "status": member.status,
         "expires_at": member.expires_at.isoformat() if member.expires_at else None,
+        "speedtest_url": _speedtest_url(db, net),
     }
+
+
+@router.get("/peers")
+def peers(subject: str = Depends(client_agent_auth), db: Session = Depends(get_db)) -> dict:
+    """Участники сети устройства — список как в Radmin VPN (имя, адрес, онлайн).
+
+    Видны только участники своей сети. «Онлайн» считается по свежести heartbeat,
+    а не по флагу status: WireGuard-участник остаётся online после отключения,
+    пока его никто не сбросил.
+    """
+    member = _member_from_subject(db, subject)
+    net = member.network
+    now = utcnow()
+    items = [
+        {
+            "member_id": m.id,
+            "hostname": m.hostname,
+            "vpn_ip": m.vpn_ip,
+            "online": _member_online(m, now),
+            "is_self": m.id == member.id,
+            "blocked": m.is_blocked,
+            "os": m.device_os,
+            "protocol": m.protocol,
+            "last_seen_at": m.last_seen_at.isoformat() if m.last_seen_at else None,
+            "rx_bytes": m.rx_bytes,
+            "tx_bytes": m.tx_bytes,
+        }
+        for m in db.scalars(
+            select(Member).where(Member.network_id == net.id).order_by(Member.hostname)
+        )
+    ]
+    return {
+        "network": {"slug": net.slug, "name": net.name, "cidr": net.cidr},
+        "self": member.id,
+        "server_time": now.isoformat(),
+        "online_window_seconds": settings.heartbeat_online_seconds * 2,
+        "peers": items,
+    }
+
+
+# Один запрос — не больше 64 МБ: тест скорости идёт несколько секунд, а не
+# «скачай всё, что можно».
+SPEEDTEST_MAX_BYTES = 64 * 1024 * 1024
+_SPEEDTEST_CHUNK = os.urandom(64 * 1024)
+
+
+@router.get("/speedtest/down")
+def speedtest_down(
+    size: int = Query(default=4 * 1024 * 1024, ge=1, le=SPEEDTEST_MAX_BYTES),
+    subject: str = Depends(client_agent_auth),
+    db: Session = Depends(get_db),
+):
+    """Поток случайных байт: клиент замеряет скорость до сервера внутри туннеля."""
+    _member_from_subject(db, subject)
+
+    def stream():
+        left = size
+        while left > 0:
+            n = min(len(_SPEEDTEST_CHUNK), left)
+            yield _SPEEDTEST_CHUNK[:n]
+            left -= n
+
+    return StreamingResponse(
+        stream(),
+        media_type="application/octet-stream",
+        headers={"Content-Length": str(size), "Cache-Control": "no-store"},
+    )
+
+
+@router.post("/speedtest/up")
+async def speedtest_up(
+    request: Request,
+    subject: str = Depends(client_agent_auth),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Принимает поток байт от клиента и отвечает, сколько принято и за какое время."""
+    _member_from_subject(db, subject)
+    started = time.perf_counter()
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > SPEEDTEST_MAX_BYTES * 4:
+            raise HTTPException(413, "Слишком большой объём")
+    return {"bytes": total, "seconds": round(time.perf_counter() - started, 6)}
 
 
 @router.get("/android/provisioning")

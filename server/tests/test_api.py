@@ -246,3 +246,128 @@ class TestMasterPasswordApi:
         cfg = e["configs"]["softether-l2tp"]["config"]
         # В SoftEther один PSK на весь узел, а не на сеть
         assert f"PreSharedKey={settings.l2tp_psk}" in cfg
+
+
+class TestPeersAndSpeedtest:
+    """Список участников сети и тест скорости до сервера (для клиента)."""
+
+    def _enroll(self, client, net, device_id, hostname):
+        r = client.post("/api/v1/enroll", json={
+            "network_slug": net.slug, "hostname": hostname, "device_id": device_id,
+            "master_password": PW,
+        })
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    @staticmethod
+    def _auth(enrolled: dict) -> dict:
+        return {"Authorization": f"Bearer {enrolled['agent_token']}"}
+
+    def test_peers_lists_own_network(self, client, db):
+        net = _open_network(db)
+        a = self._enroll(client, net, "HWID-PEER-A", "peer-a")
+        b = self._enroll(client, net, "HWID-PEER-B", "peer-b")
+        # онлайн считается по свежему heartbeat, а не по факту регистрации
+        hb = client.post("/api/v1/heartbeat", json={"member_id": a["member_id"]},
+                         headers=self._auth(a))
+        assert hb.status_code == 200
+        data = client.get("/api/v1/peers", headers=self._auth(a)).json()
+        assert data["network"]["slug"] == net.slug
+        assert data["self"] == a["member_id"]
+        ids = {p["member_id"] for p in data["peers"]}
+        assert {a["member_id"], b["member_id"]} <= ids
+        me = next(p for p in data["peers"] if p["member_id"] == a["member_id"])
+        assert me["is_self"] is True and me["online"] is True
+        other = next(p for p in data["peers"] if p["member_id"] == b["member_id"])
+        assert other["is_self"] is False and other["vpn_ip"] == b["vpn_ip"]
+        assert other["online"] is False
+
+    def test_peers_requires_token(self, client):
+        assert client.get("/api/v1/peers").status_code == 401
+
+    def test_peers_of_other_network_hidden(self, client, db):
+        """Участник видит только свою сеть: соседняя закрытая сеть ему не видна."""
+        from cslvpn.service import create_enrollment_token, create_network
+
+        net1 = _open_network(db)
+        net2 = db.scalar(select(Network).where(Network.name == "API-скрытая"))
+        if not net2:
+            net2 = create_network(db, name="API-скрытая", cidr="10.211.0.0/24",
+                                  is_hidden=True, admin="test")
+        a = self._enroll(client, net1, "HWID-X1", "x1")
+        tok = create_enrollment_token(db, net2, admin_id=None, ttl_days=5)
+        r = client.post("/api/v1/enroll", json={
+            "network_slug": net2.slug, "hostname": "x2", "device_id": "HWID-X2",
+            "token": tok.token,
+        })
+        assert r.status_code == 200, r.text
+        c = r.json()
+        ids = {p["member_id"] for p in client.get("/api/v1/peers", headers=self._auth(a)).json()["peers"]}
+        assert a["member_id"] in ids
+        assert c["member_id"] not in ids
+
+    def test_stale_heartbeat_is_offline(self, client, db):
+        from datetime import timedelta
+
+        from cslvpn.models import utcnow
+
+        net = _open_network(db)
+        e = self._enroll(client, net, "HWID-STALE", "stale")
+        member = db.get(Member, e["member_id"])
+        member.last_seen_at = utcnow() - timedelta(seconds=3600)
+        db.commit()
+        peer = next(p for p in client.get("/api/v1/peers", headers=self._auth(e)).json()["peers"]
+                    if p["member_id"] == e["member_id"])
+        assert peer["online"] is False
+
+    def test_blocked_member_shown_offline(self, client, db):
+        net = _open_network(db)
+        viewer = self._enroll(client, net, "HWID-VIEW", "viewer")
+        blocked = self._enroll(client, net, "HWID-BLOCK", "blocked")
+        member = db.get(Member, blocked["member_id"])
+        member.status = "blocked"
+        db.commit()
+        # заблокированному собственный токен уже не подходит — смотрим глазами соседа
+        assert client.get("/api/v1/peers", headers=self._auth(blocked)).status_code == 403
+        peer = next(p for p in client.get("/api/v1/peers", headers=self._auth(viewer)).json()["peers"]
+                    if p["member_id"] == blocked["member_id"])
+        assert peer["online"] is False and peer["blocked"] is True
+
+    def test_speedtest_down(self, client, db):
+        net = _open_network(db)
+        e = self._enroll(client, net, "HWID-ST-D", "st-down")
+        r = client.get("/api/v1/speedtest/down?size=100000", headers=self._auth(e))
+        assert r.status_code == 200
+        assert r.headers["content-type"].startswith("application/octet-stream")
+        assert len(r.content) == 100000
+
+    def test_speedtest_limits(self, client, db):
+        net = _open_network(db)
+        e = self._enroll(client, net, "HWID-ST-L", "st-limits")
+        h = self._auth(e)
+        assert client.get("/api/v1/speedtest/down?size=0", headers=h).status_code == 422
+        assert client.get("/api/v1/speedtest/down?size=999999999999", headers=h).status_code == 422
+
+    def test_speedtest_up(self, client, db):
+        net = _open_network(db)
+        e = self._enroll(client, net, "HWID-ST-U", "st-up")
+        payload = b"x" * (1024 * 1024)
+        r = client.post("/api/v1/speedtest/up", content=payload, headers=self._auth(e))
+        assert r.status_code == 200
+        body = r.json()
+        assert body["bytes"] == len(payload) and body["seconds"] >= 0
+
+    def test_speedtest_requires_token(self, client):
+        assert client.get("/api/v1/speedtest/down?size=1024").status_code == 401
+        assert client.post("/api/v1/speedtest/up", content=b"x").status_code == 401
+
+    def test_me_and_enroll_report_speedtest_url(self, client, db):
+        import ipaddress
+
+        net = _open_network(db)
+        e = self._enroll(client, net, "HWID-ST-URL", "st-url")
+        assert e["speedtest_url"].startswith("http://")
+        host = e["speedtest_url"].split("/")[2].split(":")[0]
+        assert host == net.gateway or ipaddress.ip_address(host) in ipaddress.ip_network(net.cidr)
+        me = client.get("/api/v1/me", headers=self._auth(e)).json()
+        assert me["speedtest_url"] == e["speedtest_url"]

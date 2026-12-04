@@ -1,25 +1,40 @@
-"""Ядро клиента: общая логика для GUI и CLI (без зависимостей от GUI)."""
+"""Ядро клиента: общая логика для GUI и CLI (без зависимостей от GUI).
+
+Устройство может быть подключено к нескольким сетям одновременно. Каждая сеть
+— это `NetworkProfile` в `ClientState` и `NetworkSession` в ядре: свой туннель,
+свой heartbeat, свой список участников и свой слушатель теста скорости.
+"""
 from __future__ import annotations
 
+import re
 import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .api import ApiError, ServerApi
-from .settings import ClientState, data_dir, device_id, hostname, platform_arch, platform_os
-from .tunnel import WIREGUARD_WINDOWS_URL, dry_run, is_admin, make_tunnel, wireguard_exe
+from .logs import ClientLog
+from .settings import (ClientState, NetworkProfile, data_dir, device_id, hostname, platform_arch,
+                       platform_os)
+from .speedtest import PeerListener, peer_test, probe, server_test
+from .tunnel import (WIREGUARD_WINDOWS_URL, adapter_ip, dry_run, is_admin, make_tunnel,
+                     set_tunnel_logger, wireguard_exe)
+
+RECONNECT_DELAYS = (5, 10, 20, 40, 60)
+MAX_RECONNECT_ATTEMPTS = len(RECONNECT_DELAYS)
 
 
 @dataclass
 class ClientEvents:
     """Колбэки для GUI (все опциональны)."""
 
-    on_networks: object = None
-    on_status: object = None
-    on_enrolled: object = None
-    on_error: object = None
-    on_stats: object = None
+    on_networks: object = None      # (networks)
+    on_status: object = None        # (slug, Status)
+    on_enrolled: object = None      # (result)
+    on_error: object = None         # (message)
+    on_stats: object = None         # (slug, stats)
+    on_peers: object = None         # (slug, peers_data)
+    on_listener: object = None      # (slug, running, message)
 
 
 @dataclass
@@ -32,23 +47,113 @@ class Status:
     meta: dict = field(default_factory=dict)
 
 
+class NetworkSession:
+    """Состояние одного подключения (сети)."""
+
+    def __init__(self, slug: str, profile: NetworkProfile):
+        self.slug = slug
+        self.profile = profile
+        self.tunnel = None
+        self.status = Status()
+        self.busy = False
+        self.connected_at = 0.0
+        self.stats: dict = {}
+        self.peers: list[dict] = []
+        self.peers_error = ""
+        self.reconnect_attempts = 0
+        self.next_retry_at = 0.0
+        self.listener: PeerListener | None = None
+        self.lock = threading.RLock()
+
+    @property
+    def connected(self) -> bool:
+        return self.status.state == "connected"
+
+    @property
+    def protocol(self) -> str:
+        return self.profile.protocol
+
+
 class ClientCore:
     def __init__(self, state: ClientState | None = None, events: ClientEvents | None = None,
-                 heartbeat_interval: int = 30):
+                 heartbeat_interval: int = 30, log: ClientLog | None = None):
         self.state = state or ClientState.load()
         self.events = events or ClientEvents()
-        self.api = ServerApi(self.state.server)
-        self._tunnel = None
-        self._stop = threading.Event()
-        self._thread: threading.Thread | None = None
+        self.log = log or ClientLog()
+        self.api = ServerApi(self.state.server, log=self.log)
         self.heartbeat_interval = heartbeat_interval
+        self.sessions: dict[str, NetworkSession] = {}
+        for slug, profile in self.state.networks.items():
+            self.sessions[slug] = NetworkSession(slug, profile)
+        self._stop = threading.Event()
+        self._monitor: threading.Thread | None = None
+        self._monitor_lock = threading.Lock()
+        self._save_lock = threading.Lock()
+        set_tunnel_logger(self.log)
+        self._register_secrets()
+
+    # ------------------------------------------------------------------ #
+    # Служебное
+    # ------------------------------------------------------------------ #
+    def _save(self) -> None:
+        with self._save_lock:
+            self.state.save()
+
+    def _register_secrets(self) -> None:
+        """Секреты профилей не должны попадать в журнал."""
+        for profile in self.state.networks.values():
+            self.log.add_secret(profile.agent_token)
+            for item in profile.configs.values():
+                text = (item or {}).get("config", "")
+                for key in ("PrivateKey", "Password", "PreSharedKey", "PSK", "PresharedKey"):
+                    for match in re.finditer(rf"{key}\s*[=:]\s*(\S+)", text, re.IGNORECASE):
+                        self.log.add_secret(match.group(1).strip('"'))
+
+    def _session(self, slug: str) -> NetworkSession | None:
+        session = self.sessions.get(slug)
+        if session is None:
+            profile = self.state.networks.get(slug)
+            if profile is None:
+                return None
+            session = self.sessions[slug] = NetworkSession(slug, profile)
+        return session
+
+    @property
+    def default_slug(self) -> str:
+        for slug, profile in self.state.networks.items():
+            if profile.enrolled:
+                return slug
+        return next(iter(self.state.networks), "")
+
+    def _profile(self, slug: str | None = None) -> NetworkProfile:
+        slug = slug or self.default_slug
+        profile = self.state.networks.get(slug)
+        if profile is None or not profile.enrolled:
+            raise ApiError("Устройство не зарегистрировано в этой сети")
+        return profile
+
+    def _status(self, slug: str, st: Status) -> None:
+        session = self._session(slug)
+        if session is not None:
+            session.status = st
+        self.log.info("core", f"[{slug}] {st.state}: {st.text}"
+                      + (f" | {st.detail[:200]}" if st.detail else ""))
+        if self.events.on_status:
+            self.events.on_status(slug, st)
+
+    def _error(self, message: str) -> None:
+        self.state.last_error = message
+        self.log.error("core", message)
+        if self.events.on_error:
+            self.events.on_error(message)
 
     # ------------------------------------------------------------------ #
     # Сеть и регистрация
     # ------------------------------------------------------------------ #
     def set_server(self, url: str) -> None:
         self.state.server = url.rstrip("/")
-        self.api = ServerApi(self.state.server)
+        self.api = ServerApi(self.state.server, log=self.log)
+        self._save()
 
     def load_networks(self) -> list[dict]:
         try:
@@ -56,6 +161,7 @@ class ClientCore:
         except ApiError as exc:
             self._error(str(exc))
             raise
+        self.log.info("core", f"получено сетей: {len(nets)}")
         if self.events.on_networks:
             self.events.on_networks(nets)
         return nets
@@ -77,37 +183,65 @@ class ClientCore:
             master_password=master_password,
             platform=self.state.platform,
         )
-        self.state.member_id = result["member_id"]
-        self.state.agent_token = result["agent_token"]
-        self.state.network_slug = result["network"]["slug"]
-        self.state.network_name = result["network"]["name"]
-        self.state.vpn_ip = result["vpn_ip"]
-        self.state.protocol = result.get("active_protocol", protocol)
-        self.state.configs = result.get("configs", {})
-        self.state.protocol_info = result.get("protocol_info", {})
         network = result.get("network") or {}
-        if network.get("cidr"):
-            self.state.protocol_info.setdefault("network_cidr", network["cidr"])
-            self.state.network_cidr = network["cidr"]
+        slug = network.get("slug") or network_slug
+        profile = self.state.networks.get(slug) or NetworkProfile(slug=slug)
+        profile.name = network.get("name") or profile.name or slug
+        profile.member_id = result["member_id"]
+        profile.agent_token = result["agent_token"]
+        profile.vpn_ip = result["vpn_ip"]
+        profile.protocol = result.get("active_protocol", protocol)
+        profile.configs = result.get("configs", {})
+        profile.protocol_info = result.get("protocol_info", {})
+        profile.network_cidr = network.get("cidr") or profile.network_cidr
+        profile.speedtest_url = result.get("speedtest_url", profile.speedtest_url)
+        profile.last_error = ""
+        self.state.networks[slug] = profile
+        session = self.sessions.get(slug)
+        if session is None:
+            session = self.sessions[slug] = NetworkSession(slug, profile)
+        else:
+            session.profile = profile
+        self.state.email = email or self.state.email
         if result.get("android"):
             self.state.platform = "android"
-        self.state.email = email
-        self.state.save()
+        self._register_secrets()
+        self._save()
+        self.log.info("core", f"устройство зарегистрировано: сеть «{profile.name}», "
+                              f"адрес {profile.vpn_ip}, протокол {profile.protocol}")
         if self.events.on_enrolled:
             self.events.on_enrolled(result)
-        self.loaded_member(result)
         return result
 
-    def android_provisioning(self) -> dict:
-        if not self.state.enrolled:
-            raise ApiError("Устройство не зарегистрировано")
-        return self.api.android_provisioning(self.state.agent_token)
+    def refresh_config(self, slug: str | None = None, protocol: str | None = None) -> dict:
+        profile = self._profile(slug)
+        bundle = self.api.config(profile.agent_token, profile.member_id or 0, protocol)
+        profile.configs = bundle.get("configs", {})
+        if protocol:
+            profile.protocol = protocol
+        if bundle.get("speedtest_url"):
+            profile.speedtest_url = bundle["speedtest_url"]
+        self._register_secrets()
+        self._save()
+        return bundle
 
-    def export_android(self, target_dir: str | None = None) -> dict:
+    def remove_network(self, slug: str) -> None:
+        """Отключиться и забыть сеть (профиль и токен удаляются с диска)."""
+        self.disconnect(slug)
+        self.state.networks.pop(slug, None)
+        self.sessions.pop(slug, None)
+        self._save()
+        self.log.info("core", f"сеть {slug} удалена из профилей")
+
+    def android_provisioning(self, slug: str | None = None) -> dict:
+        profile = self._profile(slug)
+        return self.api.android_provisioning(profile.agent_token)
+
+    def export_android(self, target_dir: str | None = None, slug: str | None = None) -> dict:
         """Выгружает .conf WireGuard и текстовые параметры для Android."""
         import json as _json
 
-        data = self.android_provisioning()
+        data = self.android_provisioning(slug)
         out_dir = Path(target_dir or (data_dir() / "android"))
         out_dir.mkdir(parents=True, exist_ok=True)
         written: dict[str, str] = {}
@@ -134,62 +268,37 @@ class ClientCore:
         written["json"] = str(path)
         return written
 
-    def refresh_config(self, protocol: str | None = None) -> dict:
-        if not self.state.enrolled:
-            raise ApiError("Устройство не зарегистрировано")
-        bundle = self.api.config(self.state.agent_token, self.state.member_id, protocol)
-        self.state.configs = bundle.get("configs", {})
-        if protocol:
-            self.state.protocol = protocol
-        self.state.save()
-        return bundle
+    def l2tp_params(self, slug: str | None = None) -> dict:
+        """Параметры L2TP/IPsec для системного VPN: сервер/логин/пароль/PSK."""
+        profile = self._profile(slug)
+        key, cfg = l2tp_config(profile.configs)
+        if not cfg:
+            bundle = self.refresh_config(slug)
+            key, cfg = l2tp_config(bundle.get("configs", {}))
+        if not cfg:
+            raise ApiError("Сервер не выдал профиль L2TP/IPsec: включён ли протокол в панели?")
+        params = _softether_params(cfg["config"])
+        return {
+            "protocol": key,
+            "server": params.get("host", ""),
+            "username": params.get("username", ""),
+            "password": params.get("password", ""),
+            "psk": params.get("presharedkey") or params.get("psk", ""),
+            "cidr": profile.network_cidr or "10.255.0.0/16",
+        }
 
     # ------------------------------------------------------------------ #
     # Подключение
     # ------------------------------------------------------------------ #
-    def loaded_member(self, result: dict) -> None:
-        """Подготовка туннеля после регистрации/обновления профиля."""
-        self._prepare_tunnel(result.get("configs", {}), protocol=result.get("active_protocol", self.state.protocol))
-
-    def _prepare_tunnel(self, configs: dict, protocol: str) -> None:
-        proto = protocol or self.state.protocol
-        cfg = configs.get(proto)
-        if not cfg:
-            return
-        tunnel = make_tunnel(proto)
-        self._tunnel = tunnel
-        self._last_config = cfg
-        params = _softether_params(cfg["config"])
-        if proto == "wireguard":
-            tunnel.write_config(cfg["config"])
-        elif proto == "l2tp-ipsec":
-            # Нативный L2TP/IPsec: адрес сервера, логин/пароль и PSK отдаёт сервер.
-            if params.get("psk") or params.get("presharedkey"):
-                tunnel.configure(
-                    host=params.get("host", ""),
-                    username=params.get("username", ""),
-                    password=params.get("password", ""),
-                    psk=params.get("presharedkey") or params.get("psk", ""),
-                    routes=self.routes_for_network(),
-                )
-        elif proto == "softether-l2tp":
-            if params.get("psk"):
-                tunnel.configure(host=params["host"], username=params["username"],
-                                 password=params["password"], psk=params["psk"])
-        else:
-            if params.get("host"):
-                tunnel.configure(host=params["host"], port=params.get("port", 443),
-                                 hub=params.get("hub", "VPN"), username=params["username"],
-                                 password=params["password"])
-
-    def routes_for_network(self) -> tuple[str, ...]:
+    def routes_for_network(self, slug: str | None = None) -> tuple[str, ...]:
         """Маршруты, которые нужны туннелю: только подсеть сети + дополнительные
         из профиля. Интернет-шлюз (0.0.0.0/0) намеренно НЕ добавляется."""
+        profile = self.state.networks.get(slug or self.default_slug)
         routes: list[str] = []
-        cidr = self.state.network_cidr or self._cidr_from_protocol_info()
+        cidr = (profile.network_cidr if profile else "") or self._cidr_from_protocol_info(profile)
         if cidr:
             routes.append(cidr)
-        for item in (self.state.extra_routes or "").split(","):
+        for item in ((profile.extra_routes if profile else "") or "").split(","):
             item = item.strip()
             if item and item not in routes:
                 routes.append(item)
@@ -198,23 +307,24 @@ class ClientCore:
         # страховка: маршрут по умолчанию через VPN не нужен ни при каких условиях
         return tuple(r for r in dict.fromkeys(routes) if r != "0.0.0.0/0")
 
-    def _cidr_from_protocol_info(self) -> str:
-        for value in self.state.protocol_info.values():
+    @staticmethod
+    def _cidr_from_protocol_info(profile: NetworkProfile | None) -> str:
+        if profile is None:
+            return ""
+        for value in profile.protocol_info.values():
             if isinstance(value, dict) and value.get("network_cidr"):
                 return value["network_cidr"]
         return ""
 
-    # ------------------------------------------------------------------ #
-    # Предварительные условия (что показать пользователю до подключения)
-    # ------------------------------------------------------------------ #
-    def preflight(self) -> list[str]:
+    def preflight(self, slug: str | None = None) -> list[str]:
         """Список проблем, мешающих подключению (пусто — всё в порядке).
 
         Проверки дешёвые и не меняют систему: права администратора, наличие
         клиента WireGuard для выбранного протокола.
         """
         problems: list[str] = []
-        proto = self.state.protocol
+        profile = self.state.networks.get(slug or self.default_slug)
+        proto = profile.protocol if profile else "wireguard"
         if not dry_run() and not is_admin():
             problems.append(
                 "Нужны права администратора: закройте клиент и запустите его "
@@ -227,97 +337,313 @@ class ClientCore:
             )
         return problems
 
-    def connect(self) -> Status:
-        if not self.state.enrolled:
+    def _prepare_tunnel(self, slug: str, configs: dict, protocol: str):
+        """Создаёт и настраивает туннель. Возвращает (tunnel, ошибка|None)."""
+        profile = self._profile(slug)
+        cfg = (configs or {}).get(protocol)
+        if not cfg:
+            return None, f"Сервер не выдал конфигурацию для {protocol}"
+        tunnel = make_tunnel(protocol, slug)
+        params = _softether_params(cfg["config"])
+        if protocol == "wireguard":
+            tunnel.write_config(cfg["config"])
+            return tunnel, None
+        if protocol in {"l2tp-ipsec", "softether-l2tp"}:
+            psk = params.get("presharedkey") or params.get("psk")
+            if not psk:
+                return None, "В профиле L2TP/IPsec нет предварительного ключа (PSK)"
+            res = tunnel.configure(host=params.get("host", ""), username=params.get("username", ""),
+                                   password=params.get("password", ""), psk=psk,
+                                   routes=self.routes_for_network(slug))
+        else:
+            if not params.get("host"):
+                return None, "В профиле SoftEther нет адреса сервера"
+            res = tunnel.configure(host=params["host"], port=params.get("port", 443),
+                                   hub=params.get("hub", "VPN"), username=params.get("username", ""),
+                                   password=params.get("password", ""))
+        if not res.ok:
+            return None, f"Не удалось настроить подключение: {res.message}"
+        del profile
+        return tunnel, None
+
+    def connect(self, slug: str | None = None, reconnect: bool = False) -> Status:
+        slug = slug or self.default_slug
+        session = self._session(slug)
+        if session is None:
             st = Status("error", "Сначала выберите сеть и зарегистрируйте устройство")
-            self._status(st)
+            self._status(slug, st)
             return st
-        problems = self.preflight()
+        with session.lock:
+            if session.busy:
+                return session.status
+            session.busy = True
+        try:
+            return self._connect_locked(session, reconnect)
+        finally:
+            session.busy = False
+
+    def _connect_locked(self, session: NetworkSession, reconnect: bool) -> Status:
+        slug, profile = session.slug, session.profile
+        if not profile.enrolled:
+            st = Status("error", "Сначала выберите сеть и зарегистрируйте устройство")
+            self._status(slug, st)
+            return st
+        problems = self.preflight(slug)
         if problems:
             st = Status("error", problems[0], detail="\n".join(problems))
-            self._status(st)
+            self._status(slug, st)
             return st
-        self._status(Status("connecting", "Подключение…"))
+        self._status(slug, Status("connecting",
+                                  "Переподключение…" if reconnect else "Подключение…"))
         try:
-            bundle = self.refresh_config(self.state.protocol)
+            bundle = self.refresh_config(slug, profile.protocol)
+            configs = bundle.get("configs", {})
         except ApiError as exc:
-            st = Status("error", f"Сервер отклонил подключение: {exc}")
-            self._status(st)
+            if not (reconnect and profile.configs.get(profile.protocol)):
+                st = Status("error", f"Сервер отклонил подключение: {exc}")
+                self._status(slug, st)
+                return st
+            self.log.warn("core", f"[{slug}] сервер недоступен ({exc}) — "
+                                  "использую сохранённый профиль")
+            configs = profile.configs
+        tunnel, error = self._prepare_tunnel(slug, configs, profile.protocol)
+        if tunnel is None:
+            st = Status("error", error)
+            self._status(slug, st)
             return st
-        self._prepare_tunnel(bundle.get("configs", {}), self.state.protocol)
-        if not self._tunnel:
-            st = Status("error", f"Сервер не выдал конфигурацию для {self.state.protocol}")
-            self._status(st)
-            return st
-        cfg = bundle["configs"][self.state.protocol]
-        if self.state.protocol == "wireguard":
-            res = self._tunnel.up(cfg["config"])
-        else:
-            res = self._tunnel.up()
+        cfg = configs[profile.protocol]
+        res = tunnel.up(cfg["config"]) if profile.protocol == "wireguard" else tunnel.up()
         if not res.ok:
-            st = Status("error", f"Не удалось подключиться: {res.message}",
-                        detail=res.detail)
-            self._status(st)
+            st = Status("error", f"Не удалось подключиться: {res.message}", detail=res.detail)
+            self._status(slug, st)
             return st
-        st = Status("connected", f"Подключено · {self.state.network_name} · {self.state.vpn_ip}")
-        self._status(st)
-        self._start_heartbeat()
+        # Интерфейс появляется не мгновенно: ждём до 6 с, иначе считаем ошибкой.
+        deadline = time.monotonic() + 6.0
+        while time.monotonic() < deadline and not tunnel.alive():
+            time.sleep(0.5)
+        if not tunnel.alive():
+            tunnel.down()
+            st = Status("error", "Туннель не поднялся: интерфейс не появился")
+            self._status(slug, st)
+            return st
+        session.tunnel = tunnel
+        session.connected_at = time.time()
+        session.reconnect_attempts = 0
+        session.next_retry_at = 0.0
+        profile.last_error = ""
+        self._save()
+        st = Status("connected", f"Подключено · {profile.name} · {profile.vpn_ip}",
+                    meta={"protocol": profile.protocol, "vpn_ip": profile.vpn_ip})
+        self._status(slug, st)
+        self._start_listener(session)
+        self._ensure_monitor()
         return st
 
-    def disconnect(self) -> Status:
-        self._stop.set()
-        if self._thread and self._thread.is_alive():
-            self._thread.join(timeout=3)
-        if self._tunnel:
-            self._tunnel.down()
+    def disconnect(self, slug: str | None = None) -> Status:
+        slug = slug or self.default_slug
+        session = self.sessions.get(slug)
+        if session is None:
+            return Status("idle", "Не подключено")
+        with session.lock:
+            self._stop_listener(session)
+            if session.tunnel is not None:
+                try:
+                    session.tunnel.down()
+                except Exception as exc:  # noqa: BLE001 — туннель не должен ронять выход
+                    self.log.warn("core", f"[{slug}] ошибка при отключении: {exc}")
+            session.tunnel = None
+            session.connected_at = 0.0
+            session.stats = {}
+            session.reconnect_attempts = 0
         st = Status("idle", "Не подключено")
-        self._status(st)
+        self._status(slug, st)
         return st
 
+    def disconnect_all(self) -> None:
+        for slug in list(self.sessions):
+            self.disconnect(slug)
+
+    def connect_all(self, auto_only: bool = True) -> dict[str, Status]:
+        """Подключает все сети (по умолчанию — только с флагом auto_connect)."""
+        result: dict[str, Status] = {}
+        for slug, profile in list(self.state.networks.items()):
+            if not profile.enrolled or (auto_only and not profile.auto_connect):
+                continue
+            result[slug] = self.connect(slug)
+        return result
+
+    def is_connected(self, slug: str) -> bool:
+        session = self.sessions.get(slug)
+        return bool(session and session.connected)
+
+    def connected_slugs(self) -> list[str]:
+        return [slug for slug, session in self.sessions.items() if session.connected]
+
+    def shutdown(self) -> None:
+        """Останов клиента: снимаем туннели и слушатели."""
+        self._stop.set()
+        self.disconnect_all()
+        monitor, self._monitor = self._monitor, None
+        if monitor is not None and monitor.is_alive():
+            monitor.join(timeout=3)
+
     # ------------------------------------------------------------------ #
-    # Heartbeat и статистика
+    # Слушатель теста скорости
     # ------------------------------------------------------------------ #
-    def send_heartbeat(self) -> None:
-        if not self.state.enrolled:
+    def _start_listener(self, session: NetworkSession) -> None:
+        if not self.state.speedtest_enabled or session.listener is not None:
             return
-        stats = self._tunnel.stats() if self._tunnel else {}
+        profile = session.profile
+        iface = session.tunnel.interface_name if session.tunnel else ""
+        ip = adapter_ip(iface) or profile.vpn_ip
+        listener = PeerListener(slug=session.slug, vpn_ip=ip, cidr=profile.network_cidr,
+                                iface=iface, log=self.log)
+        session.listener = listener
+
+        def worker() -> None:
+            ok = listener.start()
+            if self.events.on_listener:
+                self.events.on_listener(session.slug, ok,
+                                        f"{ip}:{listener.port}" if ok else "не запущен")
+
+        threading.Thread(target=worker, name=f"cslvpn-listener-{session.slug}",
+                         daemon=True).start()
+
+    def _stop_listener(self, session: NetworkSession) -> None:
+        listener, session.listener = session.listener, None
+        if listener is not None:
+            listener.stop()
+
+    # ------------------------------------------------------------------ #
+    # Heartbeat, участники, статистика
+    # ------------------------------------------------------------------ #
+    def send_heartbeat(self, slug: str) -> None:
+        session = self.sessions.get(slug)
+        if session is None or not session.connected:
+            return
+        profile = session.profile
+        stats = session.tunnel.stats() if session.tunnel else {}
+        session.stats = stats
         try:
             self.api.heartbeat(
-                self.state.agent_token,
-                self.state.member_id or 0,
+                profile.agent_token,
+                profile.member_id or 0,
                 stats.get("rx", 0),
                 stats.get("tx", 0),
                 endpoint=stats.get("endpoint", ""),
-                protocol=self.state.protocol,
+                protocol=profile.protocol,
             )
         except ApiError as exc:
             if exc.status in {401, 403}:
-                self._error(f"Доступ закрыт сервером: {exc}")
+                self._error(f"[{profile.name}] доступ закрыт сервером: {exc}")
+                self._status(slug, Status("error", f"Доступ закрыт сервером: {exc}"))
+            else:
+                self.log.warn("core", f"[{slug}] heartbeat не доставлен: {exc}")
         if self.events.on_stats:
-            self.events.on_stats(stats)
+            self.events.on_stats(slug, stats)
 
-    def _start_heartbeat(self) -> None:
-        if self._thread and self._thread.is_alive():
-            return
-        self._stop.clear()
+    def fetch_peers(self, slug: str) -> dict | None:
+        session = self.sessions.get(slug)
+        if session is None or not session.connected:
+            return None
+        try:
+            data = self.api.peers(session.profile.agent_token)
+        except ApiError as exc:
+            session.peers_error = str(exc)
+            self.log.warn("core", f"[{slug}] список участников недоступен: {exc}")
+            return None
+        session.peers = data.get("peers", [])
+        session.peers_error = ""
+        if self.events.on_peers:
+            self.events.on_peers(slug, data)
+        return data
 
-        def loop():
-            while not self._stop.is_set():
-                self.send_heartbeat()
-                self._stop.wait(self.heartbeat_interval)
+    def server_speedtest(self, slug: str | None = None, progress=None):
+        profile = self._profile(slug)
+        return server_test(profile.speedtest_url, profile.agent_token, progress=progress,
+                           log=self.log)
 
-        self._thread = threading.Thread(target=loop, name="cslvpn-heartbeat", daemon=True)
-        self._thread.start()
+    def peer_speedtest(self, ip: str, progress=None):
+        return peer_test(ip, progress=progress, log=self.log)
+
+    def probe_peer(self, ip: str) -> dict:
+        return probe(ip)
 
     # ------------------------------------------------------------------ #
-    def _status(self, st: Status) -> None:
-        if self.events.on_status:
-            self.events.on_status(st)
+    # Фоновый монитор: heartbeat, участники, контроль живости туннеля
+    # ------------------------------------------------------------------ #
+    def _ensure_monitor(self) -> None:
+        with self._monitor_lock:
+            if self._monitor is not None and self._monitor.is_alive():
+                return
+            self._stop.clear()
+            self._monitor = threading.Thread(target=self._monitor_loop, name="cslvpn-monitor",
+                                             daemon=True)
+            self._monitor.start()
 
-    def _error(self, message: str) -> None:
-        self.state.last_error = message
-        if self.events.on_error:
-            self.events.on_error(message)
+    def _monitor_loop(self) -> None:
+        last_hb = last_peers = 0.0
+        last_alive = time.monotonic()
+        idle_since = 0.0
+        while not self._stop.is_set():
+            now = time.monotonic()
+            slugs = self.connected_slugs()
+            if not slugs:
+                # Подключений нет — монитор засыпает; поднимется при следующем connect.
+                idle_since = idle_since or now
+                if now - idle_since > 5:
+                    return
+            else:
+                idle_since = 0.0
+                if now - last_hb >= self.heartbeat_interval:
+                    last_hb = now
+                    for slug in slugs:
+                        self.send_heartbeat(slug)
+                if now - last_peers >= max(5, self.state.peers_interval):
+                    last_peers = now
+                    for slug in slugs:
+                        self.fetch_peers(slug)
+                if now - last_alive >= 20:
+                    last_alive = now
+                    self._check_alive()
+            self._stop.wait(1.0)
+
+    def _check_alive(self) -> None:
+        for slug in self.connected_slugs():
+            session = self.sessions[slug]
+            if session.busy or session.tunnel is None:
+                continue
+            try:
+                alive = session.tunnel.alive()
+            except Exception as exc:  # noqa: BLE001
+                self.log.warn("core", f"[{slug}] не удалось проверить туннель: {exc}")
+                continue
+            if alive:
+                continue
+            self.log.warn("core", f"[{slug}] туннель пропал")
+            if not self.state.auto_reconnect:
+                self._status(slug, Status("error", "Связь потеряна"))
+                continue
+            if session.reconnect_attempts >= MAX_RECONNECT_ATTEMPTS:
+                self._status(slug, Status("error", "Связь потеряна: переподключение не помогло"))
+                continue
+            if time.monotonic() < session.next_retry_at:
+                continue
+            attempt = session.reconnect_attempts
+            session.reconnect_attempts += 1
+            session.next_retry_at = time.monotonic() + RECONNECT_DELAYS[attempt]
+            self._status(slug, Status("connecting",
+                                      f"Связь потеряна, переподключение через "
+                                      f"{RECONNECT_DELAYS[attempt]} с…"))
+            threading.Thread(target=self._reconnect_worker, args=(session, RECONNECT_DELAYS[attempt]),
+                             name=f"cslvpn-reconnect-{slug}", daemon=True).start()
+
+    def _reconnect_worker(self, session: NetworkSession, delay: float) -> None:
+        if self._stop.wait(delay):
+            return
+        if not self.state.auto_reconnect or session.connected:
+            return
+        self.connect(session.slug, reconnect=True)
 
 
 L2TP_KEYS = ("l2tp-ipsec", "softether-l2tp")
@@ -339,7 +665,7 @@ def l2tp_config(configs: dict) -> tuple[str, dict | None]:
 def _softether_params(config_text: str) -> dict:
     """Парсит профиль SoftEther в формате key=value (или «remote host port»)."""
     params: dict = {}
-    for line in config_text.splitlines():
+    for line in (config_text or "").splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
             continue

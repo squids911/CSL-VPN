@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cslvpn-client"
-version = "0.1.0"
+version = "0.2.0"
 description = "Клиент CSL-VPN для Windows 10/11/Server и Linux (Ubuntu, Rocky)"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -20,6 +20,7 @@ dependencies = []
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+gui = ["PySide6-Essentials>=6.6"]
 
 [project.gui-scripts]
 cslvpn-gui = "cslvpn_client.gui:run"
@@ -28,7 +29,7 @@ cslvpn-gui = "cslvpn_client.gui:run"
 cslvpn = "cslvpn_client.cli:main"
 
 [tool.setuptools]
-packages = ["cslvpn_client"]
+packages = ["cslvpn_client", "cslvpn_client.ui"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -4,7 +4,7 @@
 # Использует dpkg-deb, зависимостей сборки нет (чистый Python).
 set -Eeuo pipefail
 
-VERSION="${1:-0.1.0}"
+VERSION="${1:-0.2.0}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD="$ROOT/packaging/debian/build"
 PKG="cslvpn-client"
@@ -12,7 +12,7 @@ OUT="$ROOT/packaging/debian/dist"
 
 rm -rf "$BUILD"
 mkdir -p "$BUILD/DEBIAN" \
-         "$BUILD/usr/lib/cslvpn-client/cslvpn_client" \
+         "$BUILD/usr/lib/cslvpn-client/cslvpn_client/ui" \
          "$BUILD/usr/bin" \
          "$BUILD/usr/share/applications" \
          "$BUILD/usr/share/icons/hicolor/scalable/apps" \
@@ -24,8 +24,10 @@ mkdir -p "$BUILD/DEBIAN" \
 
 install -m 644 "$ROOT"/client/cslvpn_client/*.py \
     "$BUILD/usr/lib/cslvpn-client/cslvpn_client/"
-cat > "$BUILD/usr/lib/cslvpn-client/cslvpn_client/__init__.py" <<'EOF'
-__version__ = "0.1.0"
+install -m 644 "$ROOT"/client/cslvpn_client/ui/*.py \
+    "$BUILD/usr/lib/cslvpn-client/cslvpn_client/ui/"
+cat > "$BUILD/usr/lib/cslvpn-client/cslvpn_client/__init__.py" <<EOF
+__version__ = "$VERSION"
 EOF
 
 cat > "$BUILD/usr/bin/cslvpn" <<'EOF'
@@ -101,7 +103,7 @@ Version: $VERSION
 Section: net
 Priority: optional
 Architecture: amd64
-Depends: python3 (>= 3.10), python3-tk, wireguard-tools, iproute2, adduser
+Depends: python3 (>= 3.10), python3-pyside6.qtcore, python3-pyside6.qtgui, python3-pyside6.qtwidgets, wireguard-tools, iproute2, adduser
 Recommends: network-manager, strongswan
 Maintainer: CSL <vpn@csl.by>
 Homepage: https://v.csl.by

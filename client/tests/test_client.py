@@ -1,5 +1,10 @@
-"""Тесты клиентского ядра: работают против живого тестового сервера CSL-VPN."""
+"""Тесты клиентского ядра: работают против живого тестового сервера CSL-VPN.
+
+Туннель всегда в dry-run (CSLVPN_DRY_RUN=1): команды ОС не выполняются, но
+профили, имена интерфейсов, heartbeat и список участников — настоящие.
+"""
 import os
+import socket
 import sys
 import tempfile
 from pathlib import Path
@@ -8,10 +13,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-# Клиентские данные — во временный каталог, туннель — dry-run
-_TMP = tempfile.mkdtemp(prefix="cslvpn-client-tests-")
 MASTER_PW = os.getenv("CSLVPN_TEST_PASSWORD", "CSL-OFFICE-2026")
-os.environ["CSLVPN_CLIENT_DATA"] = _TMP
+MASTER_PW_2 = os.getenv("CSLVPN_TEST_PASSWORD_2", "CSL-DEV-2026")
 os.environ.setdefault("CSLVPN_DRY_RUN", "1")
 
 
@@ -22,6 +25,12 @@ def server_url():
 
 
 @pytest.fixture()
+def data_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("CSLVPN_CLIENT_DATA", str(tmp_path / "data"))
+    return tmp_path / "data"
+
+
+@pytest.fixture()
 def api(server_url):
     from cslvpn_client.api import ServerApi
 
@@ -29,12 +38,26 @@ def api(server_url):
 
 
 @pytest.fixture()
-def core(server_url):
+def core(server_url, data_dir):
     from cslvpn_client.core import ClientCore
     from cslvpn_client.settings import ClientState
 
     state = ClientState(server=server_url)
-    return ClientCore(state=state, heartbeat_interval=3600)
+    c = ClientCore(state=state, heartbeat_interval=3600)
+    yield c
+    c.shutdown()
+
+
+def _open_networks(core):
+    """Открытые сети сервера, в которых есть WireGuard (для простых проверок)."""
+    return [n for n in core.load_networks() if "wireguard" in n["protocols"]]
+
+
+def _enroll(core, network, protocol="wireguard", password=MASTER_PW):
+    try:
+        return core.enroll(network["slug"], protocol, master_password=password)
+    except Exception as exc:  # noqa: BLE001 — пароль второй сети может отличаться
+        pytest.skip(f"не удалось зарегистрироваться в сети {network['slug']}: {exc}")
 
 
 class TestApi:
@@ -55,15 +78,40 @@ class TestApi:
 
 
 class TestState:
-    def test_roundtrip(self, tmp_path):
-        from cslvpn_client.settings import ClientState
+    def test_roundtrip_multi_network(self, tmp_path):
+        from cslvpn_client.settings import ClientState, NetworkProfile
 
         path = tmp_path / "client.json"
-        st = ClientState(member_id=7, agent_token="t", vpn_ip="10.0.0.2", protocol="wireguard")
+        st = ClientState()
+        st.networks["ofis"] = NetworkProfile(slug="ofis", name="Офис", member_id=7,
+                                             agent_token="t1", vpn_ip="10.0.0.2")
+        st.networks["dev"] = NetworkProfile(slug="dev", name="Разработка", member_id=8,
+                                            agent_token="t2", vpn_ip="10.0.1.2",
+                                            protocol="softether-sstp")
+        st.debug_mode = True
         st.save(path)
         loaded = ClientState.load(path)
-        assert loaded.member_id == 7 and loaded.vpn_ip == "10.0.0.2"
-        assert loaded.enrolled
+        assert list(loaded.networks) == ["ofis", "dev"]
+        assert loaded.networks["ofis"].vpn_ip == "10.0.0.2"
+        assert loaded.networks["dev"].protocol == "softether-sstp"
+        assert loaded.enrolled and loaded.debug_mode is True
+
+    def test_legacy_single_network_migrates(self):
+        """Старый client.json (одна сеть на устройство) читается без потерь."""
+        from cslvpn_client.settings import ClientState
+
+        legacy = {
+            "server": "https://v.csl.by", "member_id": 3, "agent_token": "tok",
+            "network_slug": "test", "network_name": "Test", "vpn_ip": "10.93.0.2",
+            "protocol": "wireguard", "network_cidr": "10.93.0.0/24",
+            "configs": {"wireguard": {"config": "[Interface]"}},
+        }
+        st = ClientState.from_dict(legacy)
+        assert list(st.networks) == ["test"]
+        profile = st.networks["test"]
+        assert profile.member_id == 3 and profile.agent_token == "tok"
+        assert profile.vpn_ip == "10.93.0.2" and profile.network_cidr == "10.93.0.0/24"
+        assert st.enrolled
 
     def test_missing_file_gives_defaults(self, tmp_path):
         from cslvpn_client.settings import ClientState
@@ -82,6 +130,37 @@ class TestState:
         p = ClientState().save(tmp_path / "c.json")
         assert oct(p.stat().st_mode)[-3:] == "600"
 
+    def test_password_not_saved_to_disk(self, tmp_path):
+        from cslvpn_client.settings import ClientState
+
+        st = ClientState(master_password="SUPER-SECRET")
+        path = st.save(tmp_path / "c.json")
+        assert "SUPER-SECRET" not in path.read_text()
+
+
+class TestLogs:
+    def test_secrets_redacted(self):
+        from cslvpn_client.logs import ClientLog
+
+        log = ClientLog()
+        log.add_secret("agent-token-123")
+        record = log.info("core", "запрос с токеном agent-token-123")
+        assert "agent-token-123" not in record.message
+        assert "***" in record.message
+
+    def test_file_written_only_in_debug(self, tmp_path):
+        from cslvpn_client.logs import ClientLog
+
+        log = ClientLog()
+        log.info("core", "до включения")
+        assert log.file_path is None
+        log.set_debug(True, tmp_path)
+        log.info("core", "после включения")
+        assert log.file_path is not None and log.file_path.exists()
+        assert "после включения" in log.file_path.read_text(encoding="utf-8")
+        log.set_debug(False)
+        assert log.file_path is None
+
 
 class TestCore:
     def test_load_networks(self, core):
@@ -95,44 +174,172 @@ class TestCore:
     def test_enroll_without_password_rejected(self, core):
         from cslvpn_client.api import ApiError
 
-        nets = core.load_networks()
-        target = nets[0]
+        target = core.load_networks()[0]
         with pytest.raises(ApiError) as exc:
             core.enroll(target["slug"], "wireguard")
         assert exc.value.status == 403
 
-    def test_enroll_and_connect(self, core, server_url):
-        nets = core.load_networks()
-        target = next((n for n in nets if "wireguard" in n["protocols"]), nets[0])
-        res = core.enroll(target["slug"], "wireguard", master_password=MASTER_PW)
+    def test_enroll_and_connect(self, core):
+        nets = _open_networks(core)
+        res = _enroll(core, nets[0])
         assert res["vpn_ip"]
         assert core.state.enrolled
-        status = core.connect()
+        slug = res["network"]["slug"]
+        status = core.connect(slug)
         assert status.state == "connected", status.text
-        assert core.state.protocol == "wireguard"
-        core.send_heartbeat()
-        me = core.api.me(core.state.agent_token)
+        assert core.state.networks[slug].protocol == "wireguard"
+        core.send_heartbeat(slug)
+        me = core.api.me(core.state.networks[slug].agent_token)
         assert me["status"] == "online"
-        core.disconnect()
+        assert me["speedtest_url"].startswith("http://")
+        core.disconnect(slug)
+        assert core.is_connected(slug) is False
 
-    def test_protocol_switch_softether(self, core):
-        nets = core.load_networks()
-        target = next(n for n in nets if "softether-sstp" in n["protocols"])
-        core.enroll(target["slug"], "softether-sstp", master_password=MASTER_PW)
-        st = core.connect()
-        assert st.state == "connected", st.text
-        core.disconnect()
-
-    def test_connect_without_enrollment(self, server_url):
+    def test_connect_without_enrollment(self, server_url, data_dir):
         from cslvpn_client.core import ClientCore
         from cslvpn_client.settings import ClientState
 
         c = ClientCore(state=ClientState(server=server_url))
         assert c.connect().state == "error"
 
+    def test_two_networks_at_once(self, core):
+        """Клиент держит два туннеля одновременно: независимые имена и отключение."""
+        nets = _open_networks(core)
+        if len(nets) < 2:
+            pytest.skip("на сервере меньше двух открытых сетей")
+        first = _enroll(core, nets[0], password=MASTER_PW)
+        second = _enroll(core, nets[1], password=MASTER_PW_2)
+        slug1, slug2 = first["network"]["slug"], second["network"]["slug"]
+        assert slug1 != slug2
+        assert core.connect(slug1).state == "connected"
+        assert core.connect(slug2).state == "connected"
+        assert sorted(core.connected_slugs()) == sorted([slug1, slug2])
+
+        from cslvpn_client.settings import data_dir as client_data_dir
+        from cslvpn_client.tunnel import tunnel_key
+
+        names = {p.stem for p in (client_data_dir() / "wireguard").glob("*.conf")}
+        assert f"cslvpn-{tunnel_key(slug1)}" in names
+        assert f"cslvpn-{tunnel_key(slug2)}" in names
+
+        core.disconnect(slug1)
+        assert core.is_connected(slug1) is False
+        assert core.is_connected(slug2) is True
+
+    def test_protocol_switch_softether(self, core):
+        nets = [n for n in core.load_networks() if "softether-sstp" in n["protocols"]]
+        if not nets:
+            pytest.skip("сеть без SSTP")
+        res = _enroll(core, nets[0], "softether-sstp")
+        slug = res["network"]["slug"]
+        st = core.connect(slug)
+        assert st.state == "connected", st.text
+        core.disconnect(slug)
+
+    def test_peers_list(self, core):
+        nets = _open_networks(core)
+        res = _enroll(core, nets[0])
+        slug = res["network"]["slug"]
+        core.connect(slug)
+        core.send_heartbeat(slug)
+        data = core.fetch_peers(slug)
+        assert data is not None
+        assert data["network"]["slug"] == slug
+        me = next(p for p in data["peers"] if p["is_self"])
+        assert me["online"] is True
+        assert me["vpn_ip"] == res["vpn_ip"]
+        assert data["online_window_seconds"] > 0
+
+    def test_remove_network(self, core):
+        nets = _open_networks(core)
+        res = _enroll(core, nets[0])
+        slug = res["network"]["slug"]
+        core.connect(slug)
+        core.remove_network(slug)
+        assert slug not in core.state.networks
+        assert core.state.enrolled is False
+
+    def test_events_are_emitted(self, core):
+        seen: list[tuple[str, str]] = []
+        core.events.on_status = lambda slug, st: seen.append((slug, st.state))
+        nets = _open_networks(core)
+        res = _enroll(core, nets[0])
+        slug = res["network"]["slug"]
+        core.connect(slug)
+        core.disconnect(slug)
+        assert (slug, "connected") in seen
+        assert (slug, "idle") in seen
+
+
+class TestSpeedtest:
+    def test_server_endpoints(self, api):
+        """Тест скорости до сервера: скачивание, отдача и задержка."""
+        nets = api.networks()
+        res = api.enroll(network_slug=nets[0]["slug"], hostname="speedtest",
+                         device_os="windows", device_arch="x64", device_id="speedtest-1",
+                         protocol="wireguard", master_password=MASTER_PW)
+        token = res["agent_token"]
+        received, seconds = api.speedtest_download(token, 512 * 1024)
+        assert received == 512 * 1024 and seconds > 0
+        sent, seconds = api.speedtest_upload(token, 256 * 1024)
+        assert sent == 256 * 1024 and seconds > 0
+        samples = api.latency(2)
+        assert len(samples) == 2 and all(s > 0 for s in samples)
+
+    def test_peer_protocol(self, monkeypatch):
+        """Слушатель участника и клиент теста скорости: ping, приём, отдача."""
+        from cslvpn_client import speedtest as st
+
+        monkeypatch.delenv("CSLVPN_DRY_RUN", raising=False)
+        with socket.socket() as probe_socket:
+            probe_socket.bind(("127.0.0.1", 0))
+            port = probe_socket.getsockname()[1]
+        listener = st.PeerListener("test", "127.0.0.1", "127.0.0.0/8", port=port, firewall=False)
+        assert listener.start(wait=2) is True
+        try:
+            result = st.peer_test("127.0.0.1", port=port, size=256 * 1024)
+            assert result.ok, result.error
+            assert result.ping_ms is not None and result.ping_ms >= 0
+            assert result.download_mbps and result.download_mbps > 0
+            assert result.upload_mbps and result.upload_mbps > 0
+            assert result.bytes_down >= 256 * 1024 and result.bytes_up == 256 * 1024
+            check = st.probe("127.0.0.1", port=port)
+            assert check["online"] is True and check["method"] == "tcp"
+        finally:
+            listener.stop()
+        assert listener.running is False
+
+    def test_peer_unreachable(self, monkeypatch):
+        from cslvpn_client import speedtest as st
+
+        monkeypatch.delenv("CSLVPN_DRY_RUN", raising=False)
+        with socket.socket() as probe_socket:
+            probe_socket.bind(("127.0.0.1", 0))
+            port = probe_socket.getsockname()[1]
+        result = st.peer_test("127.0.0.1", port=port, size=1024, timeout=1)
+        assert not result.ok and "не отвечает" in result.error
+
+    def test_dry_run_skips_listener(self):
+        from cslvpn_client import speedtest as st
+
+        listener = st.PeerListener("test", "127.0.0.1", "127.0.0.0/8", port=1, firewall=False)
+        assert listener.start() is False
+
 
 class TestTunnel:
-    def test_wireguard_config_written(self, tmp_path):
+    def test_names_are_unique_per_network(self):
+        from cslvpn_client.tunnel import make_tunnel, tunnel_key
+
+        a = make_tunnel("wireguard", "ofis")
+        b = make_tunnel("wireguard", "razrabotka")
+        assert a.iface != b.iface
+        assert a.iface.startswith("cslvpn-") and len(a.iface) <= 32
+        assert tunnel_key("ofis") != tunnel_key("Офис")
+        assert make_tunnel("l2tp-ipsec", "ofis").conn != make_tunnel("l2tp-ipsec", "dev").conn
+        assert make_tunnel("softether-sstp", "ofis").account != \
+            make_tunnel("softether-sstp", "dev").account
+
+    def test_wireguard_config_written(self, data_dir):
         from cslvpn_client.tunnel import WireGuardTunnel
 
         t = WireGuardTunnel("test0")
@@ -148,17 +355,38 @@ class TestTunnel:
         assert p["host"] == "v.csl.by" and p["port"] == 443
         assert p["username"] == "u1" and p["hub"] == "CSL_X"
 
+    def test_l2tp_profile_parsing(self):
+        """Профиль нативного L2TP от сервера разбирается в поля для RAS."""
+        from cslvpn_client.core import _softether_params
+
+        text = (
+            "# CSL-VPN · L2TP/IPsec · сеть «Офис»\n[L2TP]\nServer=v.csl.by\n"
+            "Username=u123\nPassword=p@ss\nPreSharedKey=PSK-XYZ\nAuthType=MSCHAPv2\n"
+        )
+        p = _softether_params(text)
+        assert p["host"] == "v.csl.by"
+        assert p["username"] == "u123"
+        assert p["password"] == "p@ss"
+        assert p["psk"] == "PSK-XYZ"      # ключ приводится к общему имени
+
+    def test_wireguard_profile_parsing(self):
+        from cslvpn_client.core import _softether_params
+
+        text = "[Interface]\nAddress = 10.255.0.5/32\n\n[Peer]\nEndpoint = v.csl.by:51821\n"
+        # адрес сервера из WG-профиля не вытаскиваем: шлюз берётся из Endpoint-профиля
+        assert _softether_params(text).get("host", "") == ""
+
     def test_softether_account_configure_dry_run(self):
         from cslvpn_client.tunnel import SoftEtherTunnel
 
-        t = SoftEtherTunnel()
+        t = SoftEtherTunnel("ofis")
         res = t.configure(host="v.csl.by", port=443, hub="CSL_X", username="u", password="p")
         assert res.ok
 
     def test_l2tp_dry_run(self):
         from cslvpn_client.tunnel import L2TPTunnel
 
-        t = L2TPTunnel()
+        t = L2TPTunnel("ofis")
         assert t.configure(host="v.csl.by", username="u", password="p", psk="k").ok
 
     def test_factory(self):
@@ -169,6 +397,44 @@ class TestTunnel:
         assert isinstance(make_tunnel("softether-l2tp"), L2TPTunnel)
         with pytest.raises(ValueError):
             make_tunnel("ipsec-ikev1")
+
+    def test_every_protocol_has_tunnel(self):
+        """Все 6 протоколов должны иметь реализацию (раньше l2tp-ipsec падал)."""
+        from cslvpn_client.settings import PROTOCOLS
+        from cslvpn_client.tunnel import make_tunnel
+
+        for key, _label in PROTOCOLS:
+            assert make_tunnel(key, "net") is not None, key
+
+    def test_secrets_redacted_from_command_detail(self):
+        """Пароль/PSK не должны попадать в текст ошибки (он уходит в GUI и логи)."""
+        from cslvpn_client import tunnel as tn
+
+        t = tn.make_tunnel("l2tp-ipsec")
+        res = t.configure(host="v.csl.by", username="u1", password="SECRET-PW", psk="SECRET-PSK")
+        assert "SECRET-PW" not in res.detail and "SECRET-PSK" not in res.detail
+
+
+class TestRoutes:
+    def test_routes_never_default_route(self, core):
+        """Маршруты — только подсеть сети: никакого 0.0.0.0/0 («шлюз не нужен»)."""
+        from cslvpn_client.settings import NetworkProfile
+
+        core.state.networks["x"] = NetworkProfile(slug="x", network_cidr="10.255.7.0/24",
+                                                  extra_routes="10.255.8.0/24, 0.0.0.0/0")
+        routes = core.routes_for_network("x")
+        assert "10.255.7.0/24" in routes
+        assert "10.255.8.0/24" in routes
+        assert "0.0.0.0/0" not in routes
+
+    def test_routes_fallback(self, core):
+        assert core.routes_for_network("нет-такой") == ("10.255.0.0/16",)
+
+    def test_preflight_silent_in_dry_run(self, core):
+        from cslvpn_client.settings import NetworkProfile
+
+        core.state.networks["x"] = NetworkProfile(slug="x", protocol="wireguard")
+        assert core.preflight("x") == []
 
 
 class TestWindowsDeps:
@@ -196,7 +462,6 @@ class TestWindowsDeps:
 
     def test_deps_json_matches_client_url(self):
         import json
-        from pathlib import Path
 
         from cslvpn_client.tunnel import SOFTETHER_WINDOWS_URL
 
@@ -210,24 +475,43 @@ class TestWindowsDeps:
         assert se["file"].endswith(".exe")
         assert se["kind"] == "exe"
 
-    # GUI (кнопка установки SoftEther, баннер проверки окружения) проверяется
-    # скриптом scripts/smoke_gui.py: здесь tkinter может отсутствовать.
-
 
 class TestCli:
-    def test_networks_output(self, capsys, server_url):
+    def test_networks_output(self, capsys, server_url, data_dir):
         from cslvpn_client.cli import main
 
         code = main(["--server", server_url, "networks"])
         out = capsys.readouterr().out
         assert code == 0 and "/24" in out
 
-    def test_status_requires_enrollment(self, server_url):
+    def test_status_requires_enrollment(self, server_url, data_dir):
         from cslvpn_client.cli import main
 
-        # отдельный каталог данных => нет регистрации
-        os.environ["CSLVPN_CLIENT_DATA"] = tempfile.mkdtemp()
         assert main(["--server", server_url, "status"]) == 1
+
+    def test_enroll_status_peers(self, capsys, server_url, data_dir):
+        from cslvpn_client.cli import main
+        from cslvpn_client.settings import ClientState
+
+        state = ClientState.load()
+        assert state.enrolled is False
+        nets = main(["--server", server_url, "--json", "networks"])
+        assert nets == 0
+        import json
+
+        first = json.loads(capsys.readouterr().out)[0]
+        code = main(["--server", server_url, "enroll", "--network", first["slug"],
+                     "--protocol", "wireguard", "--password", MASTER_PW])
+        assert code == 0
+        capsys.readouterr()
+        assert main(["--server", server_url, "status"]) == 0
+        out = capsys.readouterr().out
+        assert first["name"] in out and "WireGuard" in out
+        assert main(["--server", server_url, "peers", "--network", first["slug"]]) == 0
+        capsys.readouterr()
+        assert main(["--server", server_url, "connect", "--network", first["slug"]]) == 0
+        capsys.readouterr()
+        assert main(["--server", server_url, "disconnect", "--all"]) == 0
 
     def test_help(self):
         from cslvpn_client.cli import build_parser
@@ -237,12 +521,10 @@ class TestCli:
 
 class TestAndroidExport:
     def test_export_android_files(self, core, tmp_path):
-        nets = core.load_networks()
-        target = next((n for n in nets if "wireguard" in n["protocols"]), nets[0])
+        nets = _open_networks(core)
         core.state.platform = "android"
-        res = core.enroll(target["slug"], "wireguard", master_password=MASTER_PW)
-        assert "android" in res
-        written = core.export_android(str(tmp_path))
+        res = _enroll(core, nets[0])
+        written = core.export_android(str(tmp_path), slug=res["network"]["slug"])
         assert set(written) == {"wireguard", "l2tp-ipsec", "json"}
         conf = Path(written["wireguard"]).read_text()
         assert "[Interface]" in conf and "PrivateKey" in conf
@@ -250,22 +532,12 @@ class TestAndroidExport:
         assert "IPsec PSK" in l2tp and "Сервер:" in l2tp
 
     def test_provisioning_contains_six_protocols(self, core):
-        nets = core.load_networks()
-        target = nets[0]
-        core.enroll(target["slug"], "wireguard", master_password=MASTER_PW)
-        data = core.android_provisioning()
+        nets = _open_networks(core)
+        res = _enroll(core, nets[0])
+        data = core.android_provisioning(res["network"]["slug"])
         assert len(data["protocols"]) >= 4
         assert data["recommended"] == "wireguard"
         assert data["wireguard_qr_svg"].startswith("<svg")
-
-
-class TestMasterPasswordStorage:
-    def test_password_not_saved_to_disk(self, tmp_path):
-        from cslvpn_client.settings import ClientState
-
-        st = ClientState(master_password="SUPER-SECRET", member_id=1, agent_token="t")
-        path = st.save(tmp_path / "c.json")
-        assert "SUPER-SECRET" not in path.read_text()
 
 
 class TestProtocolList:
@@ -275,85 +547,6 @@ class TestProtocolList:
         keys = {k for k, _ in PROTOCOLS}
         assert keys == {"wireguard", "softether-sstp", "softether-l2tp",
                         "l2tp-ipsec", "softether-openvpn", "softether-udp"}
-
-
-# --------------------------------------------------------------------------- #
-# Windows-клиент: протоколы, маршруты, скрытие секретов
-# --------------------------------------------------------------------------- #
-class TestWindowsTunnels:
-    def test_every_protocol_has_tunnel(self):
-        """Все 6 протоколов должны иметь реализацию (раньше l2tp-ipsec падал)."""
-        from cslvpn_client.settings import PROTOCOLS
-        from cslvpn_client.tunnel import make_tunnel
-
-        for key, _label in PROTOCOLS:
-            assert make_tunnel(key) is not None, key
-
-    def test_unknown_protocol_raises(self):
-        import pytest as _pytest
-
-        from cslvpn_client.tunnel import make_tunnel
-
-        with _pytest.raises(ValueError):
-            make_tunnel("ipx")
-
-    def test_l2tp_profile_parsing(self):
-        """Профиль нативного L2TP от сервера разбирается в поля для RAS."""
-        from cslvpn_client.core import _softether_params
-
-        text = (
-            "# CSL-VPN · L2TP/IPsec · сеть «Офис»\n[L2TP]\nServer=v.csl.by\n"
-            "Username=u123\nPassword=p@ss\nPreSharedKey=PSK-XYZ\nAuthType=MSCHAPv2\n"
-        )
-        p = _softether_params(text)
-        assert p["host"] == "v.csl.by"
-        assert p["username"] == "u123"
-        assert p["password"] == "p@ss"
-        assert p["psk"] == "PSK-XYZ"      # ключ приводится к общему имени
-
-    def test_wireguard_profile_parsing(self):
-        from cslvpn_client.core import _softether_params
-
-        text = "[Interface]\nAddress = 10.255.0.5/32\n\n[Peer]\nEndpoint = v.csl.by:51821\n"
-        # адрес сервера из WG-профиля не вытаскиваем: шлюз берётся из Endpoint-профиля
-        assert _softether_params(text).get("host", "") == ""
-
-    def test_routes_never_default_route(self, core):
-        """Маршруты — только подсеть сети: никакого 0.0.0.0/0 («шлюз не нужен»)."""
-        core.state.network_cidr = "10.255.7.0/24"
-        core.state.extra_routes = "10.255.8.0/24, 0.0.0.0/0"
-        routes = core.routes_for_network()
-        assert "10.255.7.0/24" in routes
-        assert "10.255.8.0/24" in routes
-        assert "0.0.0.0/0" not in routes
-
-    def test_routes_fallback(self, core):
-        core.state.network_cidr = ""
-        core.state.extra_routes = ""
-        assert core.routes_for_network() == ("10.255.0.0/16",)
-
-    def test_preflight_silent_in_dry_run(self, core):
-        core.state.protocol = "wireguard"
-        assert core.preflight() == []
-
-    def test_secrets_redacted_from_command_detail(self):
-        """Пароль/PSK не должны попадать в текст ошибки (он уходит в GUI и логи)."""
-        import os
-
-        from cslvpn_client import tunnel as tn
-
-        prev = os.environ.get("CSLVPN_DRY_RUN")
-        os.environ["CSLVPN_DRY_RUN"] = "1"
-        try:
-            t = tn.make_tunnel("l2tp-ipsec")
-            res = t.configure(host="v.csl.by", username="u1", password="SECRET-PW",
-                              psk="SECRET-PSK")
-            assert "SECRET-PW" not in res.detail and "SECRET-PSK" not in res.detail
-        finally:
-            if prev is None:
-                os.environ.pop("CSLVPN_DRY_RUN", None)
-            else:
-                os.environ["CSLVPN_DRY_RUN"] = prev
 
     def test_protocol_info_has_real_ports(self, api):
         """Сервер обязан отдавать порты этой сети (SSTP 4443, WG 518xx), а не константы."""

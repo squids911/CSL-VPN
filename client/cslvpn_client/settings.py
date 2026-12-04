@@ -1,4 +1,9 @@
-"""Локальные настройки клиента и состояние между запусками."""
+"""Локальные настройки клиента и состояние между запусками.
+
+Устройство может состоять в нескольких сетях одновременно, поэтому всё, что
+относится к конкретной сети (токен, адрес, протокол, профили), хранится в
+`NetworkProfile`, а `ClientState` держит общие настройки и словарь профилей.
+"""
 from __future__ import annotations
 
 import json
@@ -6,10 +11,11 @@ import os
 import platform
 import sys
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 APP_NAME = "CSL-VPN"
+CLIENT_VERSION = "0.2.0"
 
 # Каталог протоколов (единый для GUI и CLI; порядок = порядок в интерфейсе).
 PROTOCOLS = [
@@ -100,25 +106,65 @@ def hostname() -> str:
 
 
 @dataclass
-class ClientState:
-    server: str = DEFAULT_SERVER
-    invite_token: str = ""
-    master_password: str = ""       # не сохраняем; поле для однократного ввода
-    platform: str = "desktop"       # desktop | android (Android-обвязка)
-    # результат регистрации
+class NetworkProfile:
+    """Одна сеть, к которой подключено устройство."""
+
+    slug: str
+    name: str = ""
     member_id: int | None = None
     agent_token: str = ""
-    network_slug: str = ""
-    network_name: str = ""
     vpn_ip: str = ""
     protocol: str = "wireguard"
     network_cidr: str = ""          # подсеть сети: единственный маршрут по умолчанию
     extra_routes: str = ""          # доп. маршруты через VPN (через запятую), без 0.0.0.0/0
     configs: dict = field(default_factory=dict)
-    email: str = ""
     protocol_info: dict = field(default_factory=dict)
-    auto_connect: bool = False
+    speedtest_url: str = ""         # адрес панели внутри туннеля (тест скорости до сервера)
+    auto_connect: bool = True       # подключать при старте клиента
+    collapsed: bool = False         # состояние секции в списке сетей
     last_error: str = ""
+
+    @property
+    def enrolled(self) -> bool:
+        return bool(self.member_id and self.agent_token)
+
+
+# Поля старого формата client.json (одна сеть на устройство) — мигрируются в профиль.
+_LEGACY_KEYS = (
+    "member_id", "agent_token", "network_slug", "network_name", "vpn_ip", "protocol",
+    "network_cidr", "extra_routes", "configs", "protocol_info",
+)
+
+
+@dataclass
+class ClientState:
+    server: str = DEFAULT_SERVER
+    invite_token: str = ""
+    master_password: str = ""       # не сохраняем; поле для однократного ввода
+    platform: str = "desktop"       # desktop | android (Android-обвязка)
+    email: str = ""
+    # slug сети → профиль; порядок сохраняется (dict в JSON идёт в порядке вставки)
+    networks: dict = field(default_factory=dict)
+
+    # --- настройки интерфейса ---
+    debug_mode: bool = False        # показывать панель логов и писать журнал в файл
+    auto_connect: bool = True       # подключать сети с auto_connect при старте
+    auto_reconnect: bool = True     # переподключать упавший туннель
+    minimize_to_tray: bool = True   # сворачивать в трей вместо закрытия
+    start_with_windows: bool = False
+    notifications: bool = True
+    speedtest_enabled: bool = True  # принимать тесты скорости от участников сети
+    peers_interval: int = 15        # период обновления списка участников, с
+    theme: str = "dark"
+    window_geometry: str = ""
+    last_error: str = ""
+
+    @property
+    def enrolled(self) -> bool:
+        return any(p.enrolled for p in self.networks.values())
+
+    def profile(self, slug: str) -> NetworkProfile | None:
+        return self.networks.get(slug)
 
     def save(self, path: Path | None = None) -> Path:
         target = path or (data_dir() / "client.json")
@@ -141,9 +187,52 @@ class ClientState:
             data = json.loads(target.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return cls()
-        known = {f for f in cls.__dataclass_fields__}
-        return cls(**{k: v for k, v in data.items() if k in known})
+        if not isinstance(data, dict):
+            return cls()
+        return cls.from_dict(data)
 
-    @property
-    def enrolled(self) -> bool:
-        return bool(self.member_id and self.agent_token)
+    @classmethod
+    def from_dict(cls, data: dict) -> "ClientState":
+        data = dict(data)
+        legacy = {key: data.pop(key, None) for key in _LEGACY_KEYS}
+        known = {f.name for f in fields(cls)}
+        state = cls(**{k: v for k, v in data.items() if k in known})
+
+        raw = data.get("networks") or {}
+        if isinstance(raw, dict):
+            for slug, item in raw.items():
+                profile = _profile_from_dict(str(slug), item)
+                if profile is not None:
+                    state.networks[profile.slug] = profile
+
+        # Старый формат: одна сеть на устройство.
+        if not state.networks and legacy.get("agent_token") and legacy.get("network_slug"):
+            slug = str(legacy["network_slug"])
+            state.networks[slug] = NetworkProfile(
+                slug=slug,
+                name=str(legacy.get("network_name") or slug),
+                member_id=legacy.get("member_id"),
+                agent_token=str(legacy.get("agent_token") or ""),
+                vpn_ip=str(legacy.get("vpn_ip") or ""),
+                protocol=str(legacy.get("protocol") or "wireguard"),
+                network_cidr=str(legacy.get("network_cidr") or ""),
+                extra_routes=str(legacy.get("extra_routes") or ""),
+                configs=legacy.get("configs") if isinstance(legacy.get("configs"), dict) else {},
+                protocol_info=(legacy.get("protocol_info")
+                               if isinstance(legacy.get("protocol_info"), dict) else {}),
+            )
+        return state
+
+
+def _profile_from_dict(slug: str, item) -> NetworkProfile | None:
+    if isinstance(item, NetworkProfile):
+        return item
+    if not isinstance(item, dict):
+        return None
+    known = {f.name for f in fields(NetworkProfile)}
+    values = {k: v for k, v in item.items() if k in known and k != "slug"}
+    values.setdefault("name", slug)
+    try:
+        return NetworkProfile(slug=str(item.get("slug") or slug), **values)
+    except TypeError:
+        return None

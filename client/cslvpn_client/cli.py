@@ -1,11 +1,13 @@
 """CLI-клиент CSL-VPN (Linux/Windows, без GUI — для серверов и автоматизации).
 
 Примеры:
-  cslvpn networks                     список сетей
+  cslvpn networks                     список сетей на сервере
   cslvpn enroll --network ofis-minsk --protocol wireguard
-  cslvpn connect                      подключить туннель и держать сессию
-  cslvpn status                       состояние и статистика
-  cslvpn disconnect                   отключить
+  cslvpn connect --all                подключить все сети профиля
+  cslvpn status                       состояние и статистика по каждой сети
+  cslvpn peers --network ofis-minsk   участники сети
+  cslvpn speedtest --network ofis-minsk [--peer 10.93.0.5]
+  cslvpn disconnect --all             отключить всё
 """
 from __future__ import annotations
 
@@ -19,8 +21,8 @@ from pathlib import Path
 
 from .api import ApiError
 from .core import ClientCore
-from .settings import APP_NAME, ClientState, data_dir
-from .tunnel import WIREGUARD_WINDOWS_URL, platform_banner
+from .settings import APP_NAME, PROTOCOLS, ClientState, data_dir
+from .tunnel import WIREGUARD_WINDOWS_URL, platform_banner, protocol_label
 
 WIREGUARD_HINT = f"скачайте {WIREGUARD_WINDOWS_URL} (wireguard-amd64.msi)"
 
@@ -29,14 +31,24 @@ def _print_json(data) -> None:
     print(json.dumps(data, ensure_ascii=False, indent=2))
 
 
+def _human(n: int | float) -> str:
+    n = float(n or 0)
+    for unit in ("Б", "КБ", "МБ", "ГБ"):
+        if n < 1024:
+            return f"{n:.0f} {unit}"
+        n /= 1024
+    return f"{n:.1f} ТБ"
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="cslvpn", description=f"{APP_NAME} — клиент командной строки")
     p.add_argument("--server", help="адрес сервера, например https://v.csl.by")
     p.add_argument("--json", action="store_true", help="вывод в JSON")
+    p.add_argument("--debug", action="store_true", help="подробный журнал в файл client.log")
     sub = p.add_subparsers(dest="cmd")
 
     sub.add_parser("networks", help="показать доступные сети")
-    sub.add_parser("status", help="состояние устройства")
+    sub.add_parser("status", help="состояние устройства по каждой сети")
 
     e = sub.add_parser("enroll", help="зарегистрировать устройство в сети")
     e.add_argument("--network", required=True, help="slug сети")
@@ -51,11 +63,25 @@ def build_parser() -> argparse.ArgumentParser:
                    help="то же, что --device-os windows (профили для Windows-клиента)")
 
     c = sub.add_parser("connect", help="подключить туннель")
+    c.add_argument("--network", default=None, help="slug сети (по умолчанию — первая в профиле)")
     c.add_argument("--protocol", default=None)
+    c.add_argument("--all", action="store_true", help="подключить все сети профиля")
     c.add_argument("--foreground", action="store_true", help="держать процесс и слать heartbeat")
 
-    sub.add_parser("disconnect", help="отключить туннель")
-    sub.add_parser("config", help="показать конфигурации профилей")
+    d = sub.add_parser("disconnect", help="отключить туннель")
+    d.add_argument("--network", default=None)
+    d.add_argument("--all", action="store_true", help="отключить все сети")
+
+    pr = sub.add_parser("peers", help="участники сети")
+    pr.add_argument("--network", default=None)
+
+    st = sub.add_parser("speedtest", help="тест скорости до сервера или участника сети")
+    st.add_argument("--network", default=None)
+    st.add_argument("--peer", default="", help="VPN-адрес участника (иначе — до сервера)")
+    st.add_argument("--size", type=int, default=8, help="объём замера, МБ (по умолчанию 8)")
+
+    cfg = sub.add_parser("config", help="показать конфигурации профилей")
+    cfg.add_argument("--network", default=None)
 
     n = sub.add_parser("request-network", help="заявка на создание новой сети")
     n.add_argument("--name", required=True)
@@ -72,10 +98,15 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("doctor", help="проверка окружения: права, WireGuard, сервер, профиль")
 
     l = sub.add_parser("l2tp", help="параметры L2TP/IPsec для системного VPN (можно без клиента)")
+    l.add_argument("--network", default=None)
     l.add_argument("--out", default=None, help="каталог для файла параметров")
 
     a = sub.add_parser("android", help="параметры подключения Android и QR (сохраняет файлы)")
+    a.add_argument("--network", default=None)
     a.add_argument("--out", default=None, help="каталог для .conf и параметров")
+
+    lg = sub.add_parser("logs", help="последние записи журнала клиента")
+    lg.add_argument("-n", "--lines", type=int, default=50)
     return p
 
 
@@ -131,7 +162,7 @@ def cmd_setup(core: ClientCore, args) -> int:
 
 def cmd_doctor(core: ClientCore, args) -> int:
     """Быстрая диагностика: что мешает подключению именно на этой машине."""
-    from .tunnel import dry_run, is_admin, platform_banner, wireguard_exe
+    from .tunnel import dry_run, is_admin, wireguard_exe
 
     checks: list[tuple[str, bool, str]] = []
     checks.append(("Права администратора", is_admin(),
@@ -144,7 +175,7 @@ def cmd_doctor(core: ClientCore, args) -> int:
     except ApiError as exc:
         checks.append(("Сервер доступен", False, str(exc)))
     checks.append(("Устройство зарегистрировано", core.state.enrolled,
-                   f"{core.state.network_name} · {core.state.vpn_ip}" if core.state.enrolled else
+                   f"сетей в профиле: {len(core.state.networks)}" if core.state.enrolled else
                    "выполните: cslvpn setup"))
     checks.append(("DRY-RUN отключён", not dry_run(),
                    "CSLVPN_DRY_RUN=1 — туннель не поднимается" if dry_run() else ""))
@@ -157,9 +188,9 @@ def cmd_doctor(core: ClientCore, args) -> int:
             mark = "✔" if ok else "✖"
             print(f" {mark} {name:<26} {detail}")
         print()
-        if core.state.enrolled:
-            for problem in core.preflight():
-                print(f" ! {problem}")
+        for slug, profile in core.state.networks.items():
+            for problem in core.preflight(slug):
+                print(f" ! [{profile.name}] {problem}")
     return 0 if all(ok for _, ok, _ in checks) else 1
 
 
@@ -169,25 +200,7 @@ def cmd_l2tp(core: ClientCore, args) -> int:
     Нужны, когда клиент не хочется ставить: набрать эти 4 поля в Windows/Android
     можно вручную. В файл пишем с правами 0600.
     """
-    from .core import _softether_params, l2tp_config
-    from .settings import data_dir
-
-    if not core.state.enrolled:
-        print("Устройство не зарегистрировано. Сначала: cslvpn setup", file=sys.stderr)
-        return 1
-    if not l2tp_config(core.state.configs)[1]:
-        core.refresh_config()
-    _, cfg = l2tp_config(core.state.configs)
-    if not cfg:
-        print("Сервер не выдал профиль L2TP/IPsec: включён ли протокол в панели?", file=sys.stderr)
-        return 2
-    p = _softether_params(cfg["config"])
-    data = {
-        "server": p.get("host", ""),
-        "username": p.get("username", ""),
-        "password": p.get("password", ""),
-        "psk": p.get("presharedkey") or p.get("psk", ""),
-    }
+    data = core.l2tp_params(args.network)
     if args.json:
         _print_json(data)
     else:
@@ -215,6 +228,16 @@ def cmd_l2tp(core: ClientCore, args) -> int:
     return 0
 
 
+def _print_speedtest(result) -> None:
+    if result.error:
+        print(f"Ошибка: {result.error}")
+        return
+    print(f"Цель: {result.target}")
+    print(f"  Задержка:   {result.ping_ms} мс (джиттер {result.jitter_ms} мс)")
+    print(f"  Приём:      {result.download_mbps} Мбит/с ({_human(result.bytes_down)})")
+    print(f"  Отдача:     {result.upload_mbps} Мбит/с ({_human(result.bytes_up)})")
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     state = ClientState.load()
@@ -222,6 +245,8 @@ def main(argv: list[str] | None = None) -> int:
         state.server = args.server
         state.save()
     core = ClientCore(state=state)
+    if args.debug:
+        core.log.set_debug(True, data_dir() / "logs")
 
     try:
         if args.cmd == "networks":
@@ -265,7 +290,7 @@ def main(argv: list[str] | None = None) -> int:
                     port = f":{meta['port']}" if meta.get("port") else ""
                     print(f"  - {meta.get('label', name)} ({meta.get('transport','')}{port})")
             if args.android or core.state.platform == "android":
-                written = core.export_android()
+                written = core.export_android(slug=res["network"]["slug"])
                 print("Android-файлы:")
                 for k, v in written.items():
                     print(f"  {k}: {v}")
@@ -278,7 +303,7 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_l2tp(core, args)
 
         if args.cmd == "android":
-            written = core.export_android(args.out)
+            written = core.export_android(args.out, slug=args.network)
             if args.json:
                 _print_json(written)
             else:
@@ -292,43 +317,119 @@ def main(argv: list[str] | None = None) -> int:
             if not core.state.enrolled:
                 print("Устройство не зарегистрировано. Запустите: cslvpn setup")
                 return 1
-            me = core.api.me(core.state.agent_token)
-            _print_json(me) if args.json else print(
-                f"{me['hostname']} · {me['vpn_ip']} · {me['network']['name']} · "
-                f"{me['status']} · {me['protocol']}"
-            )
+            rows = []
+            for slug, profile in core.state.networks.items():
+                session = core.sessions.get(slug)
+                st = session.status if session else None
+                stats = session.stats if session else {}
+                rows.append({
+                    "network": slug, "name": profile.name, "vpn_ip": profile.vpn_ip,
+                    "protocol": profile.protocol, "state": st.state if st else "idle",
+                    "text": st.text if st else "Не подключено",
+                    "rx": stats.get("rx", 0), "tx": stats.get("tx", 0),
+                    "members": len(session.peers) if session else 0,
+                })
+            if args.json:
+                _print_json(rows)
+            else:
+                for r in rows:
+                    mark = {"connected": "●", "connecting": "…", "error": "✖"}.get(r["state"], "○")
+                    print(f" {mark} {r['name']:<22} {r['vpn_ip']:<14} "
+                          f"{protocol_label(r['protocol']):<14} {r['state']:<10} "
+                          f"↓{_human(r['rx'])} ↑{_human(r['tx'])}")
             return 0
 
+        if args.cmd == "peers":
+            profile = core._profile(args.network)  # noqa: SLF001 — выбор сети по умолчанию
+            data = core.api.peers(profile.agent_token)
+            if args.json:
+                _print_json(data)
+            else:
+                print(f"Сеть «{data['network']['name']}» ({data['network']['cidr']}):")
+                for p in data["peers"]:
+                    mark = "●" if p["online"] else "○"
+                    me = "  (это устройство)" if p["is_self"] else ""
+                    print(f" {mark} {p['hostname']:<24} {p['vpn_ip']:<14} "
+                          f"↓{_human(p['rx_bytes'])} ↑{_human(p['tx_bytes'])}{me}")
+            return 0
+
+        if args.cmd == "speedtest":
+            size = max(1, min(64, args.size)) * 1024 * 1024
+            if args.peer:
+                from .speedtest import peer_test
+
+                result = peer_test(args.peer, size=size, log=core.log)
+            else:
+                from .speedtest import server_test
+
+                profile = core._profile(args.network)  # noqa: SLF001
+                result = server_test(profile.speedtest_url, profile.agent_token, size=size,
+                                     log=core.log)
+            if args.json:
+                _print_json(result.__dict__)
+            else:
+                _print_speedtest(result)
+            return 0 if result.ok else 1
+
         if args.cmd == "config":
-            if not core.state.configs:
-                core.refresh_config()
-            for name, item in core.state.configs.items():
+            profile = core._profile(args.network)  # noqa: SLF001
+            if not profile.configs:
+                core.refresh_config(profile.slug)
+            for name, item in profile.configs.items():
                 print(f"# ===== {name} · {item.get('description', '')} =====")
                 print(item["config"])
                 print()
             return 0
 
         if args.cmd == "connect":
-            if args.protocol and args.protocol != core.state.protocol:
-                core.state.protocol = args.protocol
-                core.state.save()
-            st = core.connect()
-            print(st.text)
-            if not args.foreground:
-                return 0 if st.state == "connected" else 1
-            if st.state != "connected":
-                return 1
+            if args.all:
+                result = core.connect_all(auto_only=False)
+                if not result:
+                    print("В профиле нет зарегистрированных сетей")
+                    return 1
+                ok = True
+                for slug, st in result.items():
+                    print(f"[{slug}] {st.text}")
+                    ok = ok and st.state == "connected"
+                if not args.foreground:
+                    return 0 if ok else 1
+            else:
+                slug = args.network or core.default_slug
+                profile = core.state.networks.get(slug)
+                if profile is None:
+                    print(f"Сеть {slug or '(не выбрана)'} не найдена в профиле", file=sys.stderr)
+                    return 1
+                if args.protocol and args.protocol != profile.protocol:
+                    if args.protocol not in dict(PROTOCOLS):
+                        print(f"Неизвестный протокол: {args.protocol}", file=sys.stderr)
+                        return 2
+                    profile.protocol = args.protocol
+                    core._save()  # noqa: SLF001
+                st = core.connect(slug)
+                print(st.text)
+                if not args.foreground:
+                    return 0 if st.state == "connected" else 1
             print("Heartbeat активен. Ctrl+C для выхода.")
             try:
                 while True:
                     time.sleep(5)
             except KeyboardInterrupt:
-                core.disconnect()
+                core.shutdown()
             return 0
 
         if args.cmd == "disconnect":
-            core.disconnect()
-            print("Отключено")
+            if args.all:
+                core.disconnect_all()
+                print("Отключено: все сети")
+            else:
+                core.disconnect(args.network)
+                print("Отключено")
+            return 0
+
+        if args.cmd == "logs":
+            records = core.log.records()[-max(1, args.lines):]
+            for r in records:
+                print(r.formatted())
             return 0
 
     except ApiError as exc:

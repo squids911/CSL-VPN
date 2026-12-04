@@ -17,7 +17,7 @@
     powershell -ExecutionPolicy Bypass -File scripts\build-client-windows.ps1 -Version 0.1.0
 #>
 param(
-    [string]$Version = "0.1.0",
+    [string]$Version = "0.2.0",
     [string]$ServerUrl = "https://v.csl.by",
     [switch]$SkipDeps
 )
@@ -64,8 +64,8 @@ Write-Host "[cslvpn] Сборка клиента версии $Version" -Foregro
 
 # ---------------------------------------------------------------- зависимости
 if (-not $SkipDeps) {
-    Write-Host "[cslvpn] Установка PyInstaller"
-    $rc = Invoke-Native @("python", "-m", "pip", "install", "--upgrade", "pip", "pyinstaller")
+    Write-Host "[cslvpn] Установка PyInstaller и PySide6 (GUI на Qt 6)"
+    $rc = Invoke-Native @("python", "-m", "pip", "install", "--upgrade", "pip", "pyinstaller", "PySide6-Essentials")
     if ($rc -ne 0) { throw "pip install pyinstaller завершился с ошибкой ($rc)" }
 
     # Версии и ссылки — в packaging\windows\deps.json (один источник правды)

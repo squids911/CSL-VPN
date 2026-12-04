@@ -3,7 +3,7 @@
 
 
 Name:           cslvpn-client
-Version:        0.1.0
+Version:        0.2.0
 Release:        1%{?dist}
 Summary:        Клиент CSL-VPN (WireGuard + SoftEther)
 License:        Proprietary
@@ -11,7 +11,9 @@ URL:            https://v.csl.by
 Source0:        %{name}-%{version}.tar.gz
 BuildArch:      noarch
 Requires:       python3 >= 3.9
-Requires:       python3-tkinter
+# GUI собран на PySide6 (Qt 6). В базовых репозиториях Rocky 9/10 пакета
+# python3-pyside6 нет — клиент при запуске GUI подскажет команду:
+#   pip install PySide6-Essentials
 Requires:       wireguard-tools
 Requires:       iproute
 Requires:       polkit
@@ -33,8 +35,9 @@ Rocky Linux 9/10. Поддерживает WireGuard и SoftEther (SSTP/L2TP),
 # Чистый Python — сборка не требуется.
 
 %install
-install -d %{buildroot}%{_libdir}/cslvpn-client/cslvpn_client
+install -d %{buildroot}%{_libdir}/cslvpn-client/cslvpn_client/ui
 install -m 644 client/cslvpn_client/*.py %{buildroot}%{_libdir}/cslvpn-client/cslvpn_client/
+install -m 644 client/cslvpn_client/ui/*.py %{buildroot}%{_libdir}/cslvpn-client/cslvpn_client/ui/
 install -d %{buildroot}%{_bindir}
 cat > %{buildroot}%{_bindir}/cslvpn <<'PYEOF'
 #!/usr/bin/python3
@@ -109,5 +112,9 @@ echo "CSL-VPN установлен. Настройка: sudo cslvpn setup"
 systemctl stop cslvpn-client.service &>/dev/null || :
 
 %changelog
+* Fri Dec 04 2026 CSL <vpn@csl.by> - 0.2.0-1
+- Интерфейс на Qt 6 (PySide6) в стиле Radmin VPN: несколько сетей одновременно,
+  участники с задержкой, тест скорости, debug mode с журналом, трей
+
 * Thu Dec 03 2026 CSL <vpn@csl.by> - 0.1.0-1
 - Первый выпуск клиента CSL-VPN

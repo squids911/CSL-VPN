@@ -1,216 +1,209 @@
-"""Smoke-прогон GUI-клиента без дисплея.
+#!/usr/bin/env python3
+"""Smoke-проверка GUI клиента без дисплея (PySide6, QT_QPA_PLATFORM=offscreen).
 
-Зачем: Tkinter-интерфейс нельзя проверить юнит-тестами «в лоб» — окно просто не
-создаётся без дисплея. Этот скрипт подменяет tkinter заглушками и создаёт все
-окна, которые видит пользователь (мастер установки, главный экран, L2TP, Android,
-настройки). Ловит опечатки, битые импорты и ошибки конструирования виджетов.
+Строит главное окно на поддельном профиле из двух сетей, прогоняет основные
+сценарии (индикатор протоколов, секции и участники, поиск, debug mode, диалоги,
+кнопка питания, закрытие окна) и падает с кодом 1 при любой ошибке.
 
 Запуск:
-    CSLVPN_DRY_RUN=1 CSLVPN_CLIENT_DATA=/tmp/cslvpn-gui-smoke \
-        python3 scripts/smoke_gui.py
+    CSLVPN_DRY_RUN=1 CSLVPN_CLIENT_DATA=/tmp/cslvpn-gui-smoke python3 scripts/smoke_gui.py
+
+Если задать CSLVPN_SMOKE_SHOTS=<каталог>, сохраняет скриншоты окна.
 """
 from __future__ import annotations
 
 import os
-import queue
 import sys
-import types
+import tempfile
+import time
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "client"))
 
-class _Widget:
-    """Универсальная заглушка tkinter-виджета: принимает всё, возвращает себя."""
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("CSLVPN_DRY_RUN", "1")
+os.environ.setdefault("CSLVPN_CLIENT_DATA", tempfile.mkdtemp(prefix="cslvpn-gui-smoke-"))
 
-    def __init__(self, *args, **kwargs):
-        # важно: имя _children НЕ должно совпадать с атрибутом класса-списка,
-        # поэтому храним в object.__setattr__ со «своим» именем
-        object.__setattr__(self, "_kids", [])
-        self._kwargs = kwargs
-        self._text = kwargs.get("text", "")
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton  # noqa: E402
 
-    # конструирование/размещение
-    def pack(self, *a, **k):
-        return None
+from cslvpn_client.core import Status  # noqa: E402
+from cslvpn_client.settings import ClientState, NetworkProfile  # noqa: E402
+from cslvpn_client.tunnel import tunnel_key  # noqa: E402
+from cslvpn_client.ui import dialogs  # noqa: E402
+from cslvpn_client.ui.theme import STYLESHEET  # noqa: E402
+from cslvpn_client.ui.window import MainWindow  # noqa: E402
 
-    def grid(self, *a, **k):
-        return None
-
-    def place(self, *a, **k):
-        return None
-
-    def pack_forget(self, *a, **k):
-        return None
-
-    def winfo_children(self):
-        return list(getattr(self, "_kids", []))
-
-    def winfo_class(self):
-        return type(self).__name__
-
-    # свойства
-    def configure(self, *a, **k):
-        if "text" in k:
-            self._text = k["text"]
-        return None
-
-    config = configure
-
-    def cget(self, key, *a):
-        return self._kwargs.get(key, "")
-
-    def __setitem__(self, key, value):
-        self._kwargs[key] = value
-
-    def __getitem__(self, key):
-        return self._kwargs.get(key, "")
-
-    # текст
-    def insert(self, index, text):
-        self._text = f"{self._text}{text}"
-
-    def delete(self, *a):
-        self._text = ""
-
-    def get(self, *a):
-        return self._kwargs.get("textvariable_value", "")
-
-    def see(self, *a):
-        return None
-
-    def focus_set(self, *a):
-        return None
-
-    # переменные Tk
-    def set(self, *a):
-        return None
-
-    def trace_add(self, *a):
-        return None
-
-    # прочее поведение
-    def __getattr__(self, item):
-        return lambda *a, **k: None
+SHOTS = os.getenv("CSLVPN_SMOKE_SHOTS", "")
+FAILURES: list[str] = []
 
 
-def _module(name: str, attrs: list[str], base=_Widget) -> types.ModuleType:
-    mod = types.ModuleType(name)
-    for attr in attrs:
-        setattr(mod, attr, type(attr, (base,), {}))
-    return mod
+def check(condition: bool, message: str) -> None:
+    if condition:
+        print(f"  ✔ {message}")
+    else:
+        print(f"  ✖ {message}")
+        FAILURES.append(message)
 
 
-def install_tk_stubs() -> dict:
-    """Подменяет tkinter/ttk/messagebox заглушками; возвращает журнал диалогов."""
-    dialogs: list[tuple[str, tuple]] = []
-
-    tk = _module("tkinter", ["Tk", "Toplevel", "StringVar", "BooleanVar", "IntVar",
-                             "Text", "Frame", "Label", "Canvas"])
-    ttk = _module("tkinter.ttk", ["Frame", "Label", "Button", "Entry", "Combobox",
-                                  "Checkbutton", "Progressbar", "Style", "Treeview",
-                                  "Notebook", "Scrollbar", "Separator", "Labelframe"])
-
-    class _Style(_Widget):
-        def theme_use(self, *a, **k):
-            return None
-
-        def configure(self, *a, **k):
-            return None
-
-        map = configure
-
-    ttk.Style = _Style
-
-    messagebox = types.ModuleType("tkinter.messagebox")
-    for name in ("showinfo", "showerror", "showwarning"):
-        setattr(messagebox, name, lambda *a, _n=name, **k: dialogs.append((_n, a)))
-    messagebox.askyesno = lambda *a, **k: (dialogs.append(("askyesno", a)) or True)
-
-    tk.ttk = ttk
-    tk.messagebox = messagebox
-    sys.modules["tkinter"] = tk
-    sys.modules["tkinter.ttk"] = ttk
-    sys.modules["tkinter.messagebox"] = messagebox
-    return {"dialogs": dialogs}
+def peers(prefix: str, count: int, self_ip: str) -> list[dict]:
+    items = []
+    for i in range(count):
+        ip = f"{prefix}.{10 + i}"
+        items.append({
+            "member_id": i + 1, "hostname": f"PC-{i:02d}", "vpn_ip": ip,
+            "online": i % 3 != 2, "is_self": ip == self_ip, "blocked": False,
+            "os": "windows", "protocol": "wireguard", "last_seen_at": None,
+            "rx_bytes": 1024 * i, "tx_bytes": 2048 * i,
+        })
+    return items
 
 
 def main() -> int:
-    root = Path(__file__).resolve().parents[1]
-    sys.path.insert(0, str(root / "client"))
-    os.environ.setdefault("CSLVPN_DRY_RUN", "1")
-    os.environ.setdefault("CSLVPN_CLIENT_DATA", "/tmp/cslvpn-gui-smoke")
+    app = QApplication.instance() or QApplication([])
+    app.setStyle("Fusion")
+    app.setStyleSheet(STYLESHEET)
 
-    journal = install_tk_stubs()
+    state = ClientState(server="https://v.csl.by")
+    state.auto_connect = False
+    state.networks["ofis"] = NetworkProfile(
+        slug="ofis", name="Офис Минск", member_id=1, agent_token="fake-token-1",
+        vpn_ip="10.255.0.2", protocol="wireguard", network_cidr="10.255.0.0/24",
+        configs={"wireguard": {"config": "[Interface]\nPrivateKey = x\n"},
+                 "softether-sstp": {"config": "Server=v.csl.by:4443\n"}},
+        speedtest_url="http://10.255.0.1:8080")
+    state.networks["dev"] = NetworkProfile(
+        slug="dev", name="Разработка", member_id=2, agent_token="fake-token-2",
+        vpn_ip="10.255.10.2", protocol="softether-sstp", network_cidr="10.255.10.0/24",
+        configs={"softether-sstp": {"config": "Server=v.csl.by:4443\n"}},
+        speedtest_url="http://10.255.10.1:8080")
 
-    from cslvpn_client.core import ClientCore
-    from cslvpn_client.gui import CslVpnApp
-    from cslvpn_client.settings import ClientState
+    print("Главное окно")
+    window = MainWindow(state=state)
+    window.core.probe_peer = lambda ip: {"online": True, "rtt_ms": 12.3, "method": "tcp"}
+    window.show()
+    app.processEvents()
+    check(len(window.sections) == 2, "две секции сетей")
+    check(window.empty_hint.isVisible() is False, "подсказка «нет сетей» скрыта")
+    check(len(window.findChildren(QLabel)) > 10, "виджеты созданы")
+    check(window.card.button.isVisible(), "круглая кнопка на карточке устройства")
 
-    state = ClientState(server=os.getenv("CSLVPN_SMOKE_SERVER", "https://v.csl.by"))
-    core = ClientCore(state=state)
+    print("Подключение двух сетей")
+    for slug in ("ofis", "dev"):
+        window.core.sessions[slug].peers = peers(
+            "10.255.0" if slug == "ofis" else "10.255.10", 6,
+            state.networks[slug].vpn_ip)
+        window._on_peers(slug, {"peers": window.core.sessions[slug].peers, "self": 1})
+        window.core._status(slug, Status("connected", f"Подключено · {slug}"))
+    app.processEvents()
+    pills = [window.proto_box.itemAt(i).widget() for i in range(window.proto_box.count())]
+    pills = [p for p in pills if p is not None]
+    check(len(pills) == 2, "вверху два индикатора протоколов")
+    check(any("WireGuard" in p.text() for p in pills), "индикатор WireGuard")
+    check(any("SSTP" in p.text() for p in pills), "индикатор SSTP")
+    check("10.255.0.2" in window.card.ips.text() and "10.255.10.2" in window.card.ips.text(),
+          "на карточке устройства оба адреса")
+    check(window.card.badge.text() == "В сети", "статус «В сети»")
+    check(all(s.button.text() == "Отключить" for s in window.sections.values()),
+          "кнопки секций переключились на «Отключить»")
+    rows = window.sections["ofis"].rows
+    check(len(rows) == 6, "шесть участников в секции «Офис»")
+    check("PC-00" in rows["10.255.0.10"].name.text(), "строка участника содержит имя")
+    if SHOTS:
+        Path(SHOTS).mkdir(parents=True, exist_ok=True)
+        window.grab().save(str(Path(SHOTS) / "01-connected.png"))
 
-    # 1) окно первого запуска
-    app = object.__new__(CslVpnApp)
-    app.core = core
-    app.networks = []
-    app._kids = []                 # без tk.Tk.__init__ списка виджетов нет
-    app._queue = queue.Queue()
-    app._build_setup()
-    print("✔ экран установки построен")
+    print("Задержка участников")
+    window._apply_probe("ofis", "10.255.0.10", {"online": True, "rtt_ms": 12.3, "method": "tcp"})
+    check("мс" in rows["10.255.0.10"].latency.text(), "задержка показана в строке")
 
-    # 2) главный экран с «пустым» профилем (как у нового устройства)
-    state.member_id, state.agent_token = 1, "smoke"
-    state.network_name, state.network_slug = "Смоук", "smoke"
-    state.vpn_ip, state.network_cidr = "10.255.0.2", "10.255.0.0/24"
-    state.configs = {"l2tp-ipsec": {"config": "Server=v.csl.by\nUsername=u\nPassword=p\nPreSharedKey=k\n"}}
-    app._build_main()
-    print("✔ главный экран построен")
+    print("Поиск")
+    window.search.setText("pc-03")
+    app.processEvents()
+    visible = [r for r in rows.values() if r.isVisible()]
+    check(len(visible) == 1 and visible[0].hostname == "PC-03", "фильтр оставил одного участника")
+    window.search.setText("")
+    app.processEvents()
+    check(all(r.isVisible() for r in rows.values()), "фильтр сброшен")
 
-    # 3) список сетей: подстановка значений в combobox и выбор сети
-    class _Combo(_Widget):
-        def __init__(self, *a, **k):
-            super().__init__(*a, **k)
-            self._idx = -1
-            self._vals: list = []
+    print("Debug mode")
+    check(window.log_pane.isVisible() is False, "панель логов скрыта по умолчанию")
+    window._apply_debug(True)
+    app.processEvents()
+    check(window.log_pane.isVisible(), "панель логов показана после включения debug mode")
+    check(window.log_view.blockCount() >= 1, "в журнале есть записи")
+    check(window.log.file_path is not None and window.log.file_path.exists(),
+          "журнал пишется в файл")
+    if SHOTS:
+        window.grab().save(str(Path(SHOTS) / "02-debug.png"))
+    window.level.setCurrentText("ERROR")
+    app.processEvents()
+    window.level.setCurrentText("Все")
+    window._apply_debug(False)
+    app.processEvents()
+    check(window.log_pane.isVisible() is False, "панель логов снова скрыта")
 
-        def __setitem__(self, key, value):
-            if key == "values":
-                self._vals = list(value)
+    print("Диалоги")
+    for name, factory in (
+        ("настройки", lambda: dialogs.SettingsDialog(window.core, window)),
+        ("параметры сети", lambda: dialogs.NetworkDialog(window.core, "ofis", window)),
+        ("тест скорости (сервер)", lambda: dialogs.SpeedTestDialog(window.core, "ofis", parent=window)),
+        ("тест скорости (участник)",
+         lambda: dialogs.SpeedTestDialog(window.core, "ofis", "10.255.0.10", "PC-00", window)),
+        ("L2TP/IPsec", lambda: dialogs.L2tpDialog(window.core, "ofis", window)),
+        ("Android", lambda: dialogs.AndroidDialog(window.core, "ofis", window)),
+        ("новая сеть", lambda: dialogs.NewNetworkDialog(window.core, "", window)),
+        ("добавление сети", lambda: dialogs.AddNetworkDialog(window.core, window)),
+        ("о программе", lambda: dialogs.AboutDialog(window)),
+    ):
+        try:
+            dialog = factory()
+            dialog.show()
+            app.processEvents()
+            if SHOTS and name in {"настройки", "тест скорости (участник)", "добавление сети"}:
+                dialog.grab().save(str(Path(SHOTS) / f"dlg-{name.replace(' ', '_')}.png"))
+            dialog.close()
+            app.processEvents()
+            check(True, f"диалог «{name}» открывается и закрывается")
+        except Exception as exc:  # noqa: BLE001
+            check(False, f"диалог «{name}»: {exc!r}")
 
-        def __getitem__(self, key):
-            return self._vals
+    print("Настройки: сохранение")
+    settings = dialogs.SettingsDialog(window.core, window)
+    settings.debug.setChecked(True)
+    settings.interval.setValue(20)
+    settings.accept()
+    check(state.debug_mode is True and state.peers_interval == 20, "настройки сохранены в профиль")
+    window._apply_debug(state.debug_mode)
 
-        def current(self, idx=None):
-            if idx is None:
-                return self._idx
-            self._idx = idx
-            return idx
+    print("Кнопка питания и завершение")
+    buttons = [b for b in window.findChildren(QPushButton) if b.text() == "Отключить"]
+    check(len(buttons) >= 2, "кнопки отключения на месте")
+    window.card.button.clicked.emit()
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and any(
+            s.status.state == "connected" for s in window.core.sessions.values()):
+        app.processEvents()
+        time.sleep(0.05)
+    app.processEvents()  # доставляем сигналы статуса из рабочих потоков в GUI
+    time.sleep(0.1)
+    app.processEvents()
+    check(all(s.status.state == "idle" for s in window.core.sessions.values()),
+          "кнопка питания отключила все сети")
+    check(window.card.badge.text() == "Не в сети", "статус «Не в сети»")
+    window.close()
+    app.processEvents()
+    check(True, "окно закрыто")
 
-        def bind(self, *a, **k):
-            return None
+    print("Имена туннелей")
+    check(tunnel_key("ofis") != tunnel_key("dev"), "у сетей разные имена интерфейсов")
 
-    app.network_combo = _Combo()
-    app._on_networks([
-        {"slug": "ofis", "name": "Офис", "cidr": "10.255.0.0/24", "members": 3,
-         "online": 1, "protocols": ["wireguard", "l2tp-ipsec"], "requires_password": True,
-         "password_hint": "у админа", "description": "Офисная сеть"},
-    ])
-    print("✔ список сетей подставлен в выпадающий список:", app.network_combo["values"])
-
-    # диалоги, которые открываются кнопками
-    app._show_native_l2tp()
-    print("✔ окно «L2TP для Windows» построено")
-    app._show_settings()
-    print("✔ окно настроек построено")
-
-    # 4) Android-окно без сети (должно не падать, а показать ошибку)
-    app._show_android()
-    print("✔ окно «Android (QR)» построено")
-
-    # 5) предупреждения об окружении
-    app._refresh_env_notice()
-    print("✔ блок проверок окружения обновляется")
-
-    print(f"\nGUI smoke: OK (диалогов вызвано: {len(journal['dialogs'])})")
+    if FAILURES:
+        print(f"\nПровалено проверок: {len(FAILURES)}")
+        for item in FAILURES:
+            print(f"  - {item}")
+        return 1
+    print("\nsmoke_gui: OK")
     return 0
 
 

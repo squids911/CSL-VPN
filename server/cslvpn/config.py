@@ -103,6 +103,10 @@ class Settings:
     # Порт SSTP по умолчанию для новых сетей. TLS панели обслуживает Nginx Proxy
     # Manager (443/tcp занят им), поэтому SSTP по умолчанию — 4443.
     sstp_port: int = _env_int("CSLVPN_SSTP_PORT", 4443)
+    # Порт панели внутри туннеля: по нему клиент меряет скорость до сервера.
+    # Публичный 443 обслуживает Nginx Proxy Manager, а в туннеле панель доступна
+    # напрямую (uvicorn слушает 0.0.0.0:<panel_port>).
+    panel_port: int = _env_int("CSLVPN_PANEL_PORT", 8080)
     # Мастер-пароль сети: единый секрет на присоединение (аналог пароля сети в Radmin VPN)
     require_master_password: bool = _env_bool("CSLVPN_MASTER_PASSWORD_REQUIRED", True)
     public_network_requests_fallback: bool = _env_bool("CSLVPN_REQUESTS_FALLBACK", False)
