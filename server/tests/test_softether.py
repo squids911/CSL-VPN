@@ -344,7 +344,10 @@ class FakeSoftEther:
             return "The command completed successfully."
         if head == "SecureNatHostGet":
             if not self._hub(hub)["securenat"]:
-                return "Error occurred. (Error code: 36)\nSecureNAT is not enabled."
+                # как в SoftEther: настройки отдаются и при выключенном SecureNAT
+                return self._rows([{"MAC Address": "00-00-00-00-00-00",
+                                    "IP Address": "192.168.30.1",
+                                    "Subnet Mask": "255.255.255.0"}])
             return self._rows([self._hub(hub)["host"]])
         if head == "SecureNatHostSet":
             p = self._params(cmd)
@@ -407,8 +410,9 @@ class FakeSoftEther:
             self._hub(hub)["users"].pop(arg, None)
             return "The command completed successfully."
         if head == "SessionList":
-            rows = [{"Session Name": "SID-SECURENAT-1", "User Name": "SecureNAT"},
-                    {"Session Name": "SID-LOCALBRIDGE-2", "User Name": "Local Bridge"}]
+            rows = [{"Session Name": "SID-LOCALBRIDGE-2", "User Name": "Local Bridge"}]
+            if self._hub(hub)["securenat"]:
+                rows.insert(0, {"Session Name": "SID-SECURENAT-1", "User Name": "SecureNAT"})
             rows += [{"Session Name": f"SID-{u}-[L2TP]-3", "User Name": u}
                      for u in self._hub(hub)["users"]]
             return self._rows(rows)

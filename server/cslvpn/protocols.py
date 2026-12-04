@@ -621,12 +621,11 @@ class SoftEtherAdapter:
         текущих настроек, поэтому повторный вызов ничего не трогает.
         """
         changed = False
-        host = self._secure_nat_host()
-        if not host:
+        if not self._secure_nat_running():
             # SecureNAT выключен: без него не работают ни DHCP, ни виртуальный хост
             self._row("SecureNatEnable")
             changed = True
-            host = {}
+        host = self._row("SecureNatHostGet")
         if _row_get(host, "IP Address") != ip or _row_get(host, "Subnet Mask") != mask:
             self._row(f"SecureNatHostSet /MAC:none /IP:{ip} /MASK:{mask}")
             changed = True
@@ -656,12 +655,19 @@ class SoftEtherAdapter:
             changed = True
         return changed
 
-    def _secure_nat_host(self) -> dict[str, str]:
-        """Настройки виртуального хоста SecureNAT; пустой словарь — SecureNAT выключен."""
-        try:
-            return self._row("SecureNatHostGet")
-        except ProtocolError:
-            return {}
+    def _secure_nat_running(self) -> bool:
+        """Работает ли SecureNAT в хабе (есть ли сессия виртуального хоста).
+
+        SecureNatHostGet и SecureNatStatus отвечают и при выключенном SecureNAT
+        (отдают сохранённые настройки), поэтому ориентируемся на сессию
+        SID-SECURENAT-* в списке сессий хаба.
+        """
+        rows = _vpncmd_rows(_vpncmd(f"Hub {self.hub}", "SessionList"))
+        return any(
+            _row_get(r, "User Name").lower() == "securenat"
+            or _row_get(r, "Session Name").upper().startswith("SID-SECURENAT")
+            for r in rows
+        )
 
     # ---------------- reconciler: мост хаба на TAP ---------------- #
     @staticmethod
