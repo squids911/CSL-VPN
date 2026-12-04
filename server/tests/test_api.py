@@ -205,14 +205,14 @@ class TestMasterPasswordApi:
             "network_slug": net.slug, "hostname": "token-host", "token": tok.token})
         assert r.status_code == 200
 
-    def test_all_six_protocols_in_enroll(self, client, db):
+    def test_all_protocols_in_enroll(self, client, db):
         net = self._net(db)
         r = client.post("/api/v1/enroll", json={
             "network_slug": net.slug, "hostname": "six", "device_id": "HWID-SIX",
             "master_password": PW})
         cfg = r.json()["configs"]
         assert set(cfg) == {"wireguard", "softether-sstp", "softether-l2tp",
-                            "softether-openvpn", "softether-udp", "l2tp-ipsec"}
+                            "softether-openvpn", "softether-udp"}
 
     def test_android_platform_returns_provisioning(self, client, db):
         net = self._net(db)
@@ -223,7 +223,7 @@ class TestMasterPasswordApi:
         assert "android" in body
         android = body["android"]
         assert android["recommended"] == "wireguard"
-        assert {"wireguard", "l2tp-ipsec"} <= set(android["protocols"])
+        assert {"wireguard", "softether-l2tp"} <= set(android["protocols"])
         assert android["wireguard_qr_svg"].startswith("<svg")
 
     def test_android_provisioning_endpoint(self, client, db):
@@ -234,12 +234,15 @@ class TestMasterPasswordApi:
         r = client.get("/api/v1/android/provisioning",
                        headers={"Authorization": f"Bearer {e['agent_token']}"})
         assert r.status_code == 200
-        assert "l2tp-ipsec" in r.json()["protocols"]
+        assert "softether-l2tp" in r.json()["protocols"]
 
-    def test_l2tp_profile_has_psk(self, client, db):
+    def test_l2tp_profile_has_server_psk(self, client, db):
+        from cslvpn.config import settings
+
         net = self._net(db)
         e = client.post("/api/v1/enroll", json={
             "network_slug": net.slug, "hostname": "l2tp", "device_id": "HWID-L2TP",
             "master_password": PW}).json()
-        cfg = e["configs"]["l2tp-ipsec"]["config"]
-        assert "PreSharedKey" in cfg and net.l2tp_psk in cfg
+        cfg = e["configs"]["softether-l2tp"]["config"]
+        # В SoftEther один PSK на весь узел, а не на сеть
+        assert f"PreSharedKey={settings.l2tp_psk}" in cfg

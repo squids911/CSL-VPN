@@ -56,6 +56,17 @@ def db():
 
 
 @pytest.fixture()
+def native_stack():
+    """Переключает стек L2TP на нативный (xl2tpd + strongSwan) на время теста."""
+    from cslvpn.config import settings
+
+    old = settings.l2tp_stack
+    object.__setattr__(settings, "l2tp_stack", "native")
+    yield
+    object.__setattr__(settings, "l2tp_stack", old)
+
+
+@pytest.fixture()
 def admin_user(db):
     from sqlalchemy import select
 

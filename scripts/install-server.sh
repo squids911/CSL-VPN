@@ -93,7 +93,7 @@ apt-get install -y -qq \
   wireguard wireguard-tools iptables nftables iproute2 \
   strongswan strongswan-pki libstrongswan-extra-plugins xl2tpd ppp libcharon-extra-plugins \
   build-essential cmake pkg-config libssl-dev libsodium-dev libreadline-dev zlib1g-dev \
-  chrony unattended-upgrades xz-utils
+  chrony unattended-upgrades xz-utils patch
 
 # ---------------------------------------------------------------- пользователь
 if ! id cslvpn >/dev/null 2>&1; then
@@ -212,6 +212,11 @@ CSLVPN_ADMIN_PASSWORD="$ADMIN_PASSWORD"
 CSLVPN_WG_MODE=real
 CSLVPN_SE_MODE=$([[ "$WITH_SOFTETHER" == "1" ]] && echo real || echo lab)
 CSLVPN_L2TP_MODE=real
+# Стек L2TP/IPsec: softether — встроенная функция SoftEther (любое число сетей),
+# native — xl2tpd + strongSwan (один LNS на одну сеть). Порт UDP 500/4500 общий.
+CSLVPN_L2TP_STACK=${CSLVPN_L2TP_STACK:-softether}
+# Общий IPsec PSK узла. 9 символов — рекомендация SoftEther (старые Android).
+CSLVPN_L2TP_PSK=$(openssl rand -base64 12 | tr -dc 'A-Za-z0-9' | cut -c1-9)
 CSLVPN_MASTER_PASSWORD_REQUIRED=1
 # auto: Secure-cookie только за HTTPS (NPM). Для прямого http://<IP>:8080 подходит
 CSLVPN_COOKIE_SECURE=auto
@@ -291,6 +296,39 @@ if ! ( set -a; source /etc/cslvpn/server.env; set +a ) 2>/dev/null; then
 fi
 set -a; source /etc/cslvpn/server.env; set +a
 
+# Недостающие переменные (установки, созданные прежними версиями) — дописываем,
+# не трогая то, что уже задано администратором.
+cslvpn_ensure_env() {  # ключ, значение, комментарий
+  local key="$1" value="$2" comment="${3:-}"
+  grep -q "^${key}=" /etc/cslvpn/server.env && return 0
+  { [[ -n "$comment" ]] && echo "# $comment"; echo "${key}=${value}"; } >> /etc/cslvpn/server.env
+  log "server.env: добавлен $key"
+}
+cslvpn_ensure_env CSLVPN_L2TP_STACK "${CSLVPN_L2TP_STACK:-softether}" \
+  "Стек L2TP/IPsec: softether | native (xl2tpd + strongSwan)"
+if [[ -z "${CSLVPN_L2TP_PSK:-}" ]]; then
+  CSLVPN_L2TP_PSK="$(openssl rand -base64 12 | tr -dc 'A-Za-z0-9' | cut -c1-9)"
+fi
+cslvpn_ensure_env CSLVPN_L2TP_PSK "$CSLVPN_L2TP_PSK" \
+  "Общий IPsec PSK узла (SoftEther L2TP/IPsec). 9 символов — рекомендация SoftEther"
+# Подсеть LAN сервера (интерфейс маршрута по умолчанию) — для доступа из VPN
+WAN_IF="$(ip -4 route show default | awk '/default/ {print $5; exit}')"
+LAN_CIDR=""
+if [[ -n "$WAN_IF" ]]; then
+  LAN_ADDR="$(ip -4 -o addr show dev "$WAN_IF" | awk '{print $4; exit}')"
+  [[ -n "$LAN_ADDR" ]] && LAN_CIDR="$(python3 -c 'import ipaddress,sys; print(ipaddress.ip_interface(sys.argv[1]).network)' "$LAN_ADDR")"
+fi
+cslvpn_ensure_env CSLVPN_LAN_SUBNETS "${CSLVPN_LAN_SUBNETS:-$LAN_CIDR}" \
+  "Подсети LAN сервера через запятую: доступ из VPN для сетей с allow_lan"
+cslvpn_ensure_env CSLVPN_LAN_NAT "${CSLVPN_LAN_NAT:-1}" \
+  "1 — masquerade VPN→LAN (работает без маршрута на шлюзе LAN); 0 — маршрутизация без NAT"
+cslvpn_ensure_env CSLVPN_SE_CERT "${CSLVPN_SE_CERT:-/etc/cslvpn/se/fullchain.pem}" \
+  "TLS-сертификат для SSTP/OpenVPN в SoftEther (экспорт из Nginx Proxy Manager)"
+cslvpn_ensure_env CSLVPN_SE_KEY "${CSLVPN_SE_KEY:-/etc/cslvpn/se/privkey.pem}" \
+  "Приватный ключ этого сертификата"
+mkdir -p /etc/cslvpn/se && chmod 700 /etc/cslvpn/se
+set -a; source /etc/cslvpn/server.env; set +a
+
 # ---------------------------------------------------------------- systemd
 log "Установка systemd-юнитов"
 install -m 644 "$APPDIR/deploy/server/cslvpn-server.service" /etc/systemd/system/
@@ -327,21 +365,41 @@ install -d -m 700 /etc/wireguard
 # Транзит между сетями и NAT не включаем: VPN нужен только для связанности
 # устройств внутри подсетей (решение заказчика). Маршрутизацию внутри одной
 # подсети обеспечивает сам интерфейс сети, ip_forward для этого не нужен.
+# ip_forward=1: сервер маршрутизирует между интерфейсами VPN-сетей (csl<N>,
+# tap_csl<N>) и LAN. Что именно разрешено — решают цепочки CSLVPN-FWD/CSLVPN-POST,
+# которые пересобирает cslvpn-wg-sync (deploy/server/cslvpn-wg-sync.service).
+# rp_filter=2 (свободный): адреса клиентов SoftEther лежат в верхней половине
+# подсети сети, а маршрут в нижнюю половину идёт через другой интерфейс.
 cat > /etc/sysctl.d/90-cslvpn.conf <<'SYSCTL'
-net.ipv4.ip_forward=0
+net.ipv4.ip_forward=1
 net.ipv6.conf.all.forwarding=0
+net.ipv4.conf.all.rp_filter=2
+net.ipv4.conf.default.rp_filter=2
 SYSCTL
 sysctl --system >/dev/null
 
-# ---------------------------------------------------------------- Нативный L2TP/IPsec
-log "Настройка нативного L2TP/IPsec (xl2tpd + strongSwan)"
-bash "$APPDIR/deploy/server/cslvpn-l2tp-setup.sh" || log "L2TP-настройка завершилась с замечаниями — см. вывод"
+# ---------------------------------------------------------------- L2TP/IPsec
+log "Настройка L2TP/IPsec (стек: ${CSLVPN_L2TP_STACK:-softether})"
+CSLVPN_L2TP_STACK="${CSLVPN_L2TP_STACK:-softether}" bash "$APPDIR/deploy/server/cslvpn-l2tp-setup.sh" \
+  || log "L2TP-настройка завершилась с замечаниями — см. вывод"
 
 # ---------------------------------------------------------------- SoftEther (опционально)
 # Свежих готовых бинарников под Linux SoftEther не публикует, поэтому сборка из
 # исходников — но с понятной диагностикой и правильными зависимостями (cmake).
 if [[ "$WITH_SOFTETHER" == "1" ]]; then
-  if [[ ! -x /usr/local/vpnserver/vpnserver ]]; then
+  SE_PATCH="${CSLVPN_SE_PATCH:-1}"
+  SE_PATCH_FILE="$APPDIR/deploy/softether/0001-ppp-do-not-starve-the-receive-tube.patch"
+  SE_PATCH_SUM=""
+  [[ -f "$SE_PATCH_FILE" ]] && SE_PATCH_SUM="$(sha256sum "$SE_PATCH_FILE" | awk '{print $1}')"
+  # Уже установленная сборка без патча PPPGetNextPacket пересобирается: без него
+  # L2TP-сессии зависают на IPCP (подтверждено трассировкой 03.12.2026).
+  SE_INSTALLED_MARK="$(cat /usr/local/vpnserver/.cslvpn-ppp-fix 2>/dev/null || true)"
+  if [[ -x /usr/local/vpnserver/vpnserver && "$SE_PATCH" == "1" && -n "$SE_PATCH_SUM" \
+        && "$SE_INSTALLED_MARK" != "$SE_PATCH_SUM" ]]; then
+    log "Установлен SoftEther без актуального патча PPP — пересобираю"
+    SE_REBUILD=1
+  fi
+  if [[ ! -x /usr/local/vpnserver/vpnserver || "${SE_REBUILD:-0}" == "1" ]]; then
     log "Установка зависимостей сборки SoftEther (cmake, pkg-config, компилятор)"
     apt-get install -y -qq build-essential cmake pkg-config libssl-dev libsodium-dev \
       libreadline-dev zlib1g-dev git xz-utils pkgconf \
@@ -372,6 +430,19 @@ if [[ "$WITH_SOFTETHER" == "1" ]]; then
     mkdir -p "$tmp/src"
     # -a: автоопределение сжатия (tar.xz по умолчанию, .tar.gz — через CSLVPN_SE_TARBALL)
     tar -xaf "$tmp/se.tar.xz" -C "$tmp/src" --strip-components=1 || die "архив SoftEther повреждён"
+
+    # Исправление зависания IPCP в L2TP (PPPGetNextPacket): без него клиент
+    # подтверждает запрос сервера, а сервер не читает ответ из очереди.
+    if [[ "$SE_PATCH" == "1" ]]; then
+      [[ -f "$SE_PATCH_FILE" ]] || die "нет файла патча $SE_PATCH_FILE"
+      patch -p1 --dry-run -s -d "$tmp/src" < "$SE_PATCH_FILE" \
+        || die "патч $SE_PATCH_FILE не подходит к исходникам SoftEther (другая версия?).
+       Отключить проверку: CSLVPN_SE_PATCH=0 bash scripts/install-server.sh"
+      patch -p1 -s -d "$tmp/src" < "$SE_PATCH_FILE" || die "не удалось применить патч PPP"
+      log "Применён патч PPPGetNextPacket (L2TP: защита от зависания на IPCP)"
+    else
+      log "Патч PPP отключён (CSLVPN_SE_PATCH=0): L2TP может зависать на IPCP"
+    fi
 
     # Проект на CMake: configure создаёт Makefile в подкаталоге build/,
     # поэтому и собираем, и устанавливаем через "make -C build".
@@ -409,6 +480,8 @@ if [[ "$WITH_SOFTETHER" == "1" ]]; then
     if [[ -x "$SE_DIR/vpnserver" ]]; then
       # Симлинк для совместимости: и приложение, и документация ждут /usr/local/vpnserver
       ln -sfn "$SE_DIR" /usr/local/vpnserver
+      # Отметка о применённом патче — по ней установщик поймёт, что пересборка не нужна
+      [[ "$SE_PATCH" == "1" && -n "$SE_PATCH_SUM" ]] && echo "$SE_PATCH_SUM" > "$SE_DIR/.cslvpn-ppp-fix"
       VPNCMD="$(command -v vpncmd || true)"
       [[ -z "$VPNCMD" ]] && VPNCMD="$SE_DIR/vpncmd"
       mkdir -p /etc/cslvpn
@@ -487,6 +560,8 @@ if command -v ufw >/dev/null; then
   ufw allow 80/tcp >/dev/null || true
   ufw allow 443/tcp >/dev/null || true
   ufw allow 443/udp >/dev/null || true
+  # SSTP: TLS-порт SoftEther (443/tcp занят Nginx Proxy Manager)
+  ufw allow "${CSLVPN_SSTP_PORT:-4443}/tcp" >/dev/null || true
   ufw allow "${WG_PORT_BASE}:$((WG_PORT_BASE + 200))/udp" >/dev/null || true
   ufw allow 1701/udp >/dev/null || true
   ufw allow 500/udp >/dev/null || true
@@ -494,6 +569,15 @@ if command -v ufw >/dev/null; then
   ufw allow 1194/udp >/dev/null || true
   ufw allow 5555/udp >/dev/null || true
   ufw --force enable >/dev/null || true
+fi
+
+# ---------------------------------------------------------------- сети и правила
+# Первый запуск reconciler: хабы, мосты TAP, DHCP, пользователи SoftEther,
+# L2TP/IPsec, правила пересылки VPN↔VPN и VPN↔LAN. Дальше — каждые 2 минуты.
+log "Синхронизация сетей (WireGuard, SoftEther, правила пересылки)"
+if ! ( cd "$APPDIR/server" && PYTHONPATH="$APPDIR/server" \
+       "$APPDIR/.venv/bin/python" -m cslvpn.sync_wireguard ) 2>&1 | tail -25; then
+  log "Синхронизация завершилась с ошибкой — journalctl -u cslvpn-wg-sync"
 fi
 
 # ---------------------------------------------------------------- проверка живости

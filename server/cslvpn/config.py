@@ -82,7 +82,24 @@ class Settings:
     wg_base_port: int = _env_int("CSLVPN_WG_PORT", 51820)
     softether_mode: str = os.getenv("CSLVPN_SE_MODE", "lab")  # lab | real
     l2tp_mode: str = os.getenv("CSLVPN_L2TP_MODE", "lab")  # lab | real (xl2tpd + strongSwan)
+    # IPsec PSK. В стеке softether он общий для всего узла (SoftEther держит
+    # один PSK и один IKE-сервер на UDP 500/4500), в стеке native — запасной
+    # для сетей без собственного l2tp_psk. Установщик генерирует случайный.
     l2tp_psk: str = os.getenv("CSLVPN_L2TP_PSK", "cslvpn-l2tp-psk")
+    # Стек L2TP/IPsec на узле:
+    #   native    — xl2tpd + strongSwan (один LNS, обслуживает одну сеть);
+    #   softether — встроенная функция L2TP/IPsec в SoftEther (любое число сетей).
+    # Оба используют UDP 500/4500, поэтому одновременно работать не могут.
+    l2tp_stack: str = os.getenv("CSLVPN_L2TP_STACK", "softether").strip().lower()
+    # Подсети LAN сервера через запятую: их получают клиенты сетей с allow_lan
+    # (маршруты WireGuard и правила firewall). Пусто — определять нечего.
+    lan_subnets: str = os.getenv("CSLVPN_LAN_SUBNETS", "")
+    # Трансляция адресов при выходе VPN-клиентов в LAN сервера:
+    #   1 — masquerade на внешнем интерфейсе (работает без маршрута на шлюзе LAN,
+    #       но в LAN не видно, какой клиент обращался);
+    #   0 — маршрутизация без NAT: на шлюзе LAN нужен статический маршрут
+    #       в подсети VPN через этот сервер.
+    lan_nat: bool = _env_bool("CSLVPN_LAN_NAT", True)
     # Порт SSTP по умолчанию для новых сетей. TLS панели обслуживает Nginx Proxy
     # Manager (443/tcp занят им), поэтому SSTP по умолчанию — 4443.
     sstp_port: int = _env_int("CSLVPN_SSTP_PORT", 4443)
@@ -91,6 +108,12 @@ class Settings:
     public_network_requests_fallback: bool = _env_bool("CSLVPN_REQUESTS_FALLBACK", False)
     store_client_keys: bool = _env_bool("CSLVPN_STORE_KEYS", True)
     vpncmd_path: str = os.getenv("CSLVPN_VPNCMD", "/usr/local/libexec/softether/vpncmd/vpncmd")
+    # Пароль администратора SoftEther (пусто — без пароля, как после установки)
+    softether_password: str = os.getenv("CSLVPN_SE_PASSWORD", "")
+    # TLS-сертификат для SSTP/OpenVPN в SoftEther: fullchain и ключ в PEM.
+    # Reconciler загружает их в SoftEther при изменении файлов.
+    se_cert: str = os.getenv("CSLVPN_SE_CERT", "")
+    se_key: str = os.getenv("CSLVPN_SE_KEY", "")
     heartbeat_online_seconds: int = _env_int("CSLVPN_HEARTBEAT_ONLINE", 120)
 
     # --- клиентские сборки ---
@@ -101,6 +124,15 @@ class Settings:
     demo_mode: bool = _env_bool("CSLVPN_DEMO", True)
     # --- Android / QR ---
     qr_enabled: bool = _env_bool("CSLVPN_QR", True)
+
+    @property
+    def native_l2tp(self) -> bool:
+        """True — L2TP/IPsec обслуживает xl2tpd + strongSwan, а не SoftEther."""
+        return self.l2tp_stack == "native"
+
+    @property
+    def lan_subnet_list(self) -> list[str]:
+        return [c.strip() for c in self.lan_subnets.split(",") if c.strip()]
 
     @property
     def resolved_db_url(self) -> str:

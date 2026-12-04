@@ -23,7 +23,7 @@
       <p class="kv"><span>Мастер-пароль</span>
         <code class="mono">{{ 'задан' if network.master_password_hash else 'НЕ ЗАДАН — присоединение запрещено' }}</code></p>
       <p class="kv"><span>Подсказка</span><code class="mono">{{ network.master_password_hint or '—' }}</code></p>
-      <p class="kv"><span>IPsec PSK (L2TP)</span><code class="mono">{{ network.l2tp_psk or '—' }}</code></p>
+      <p class="kv"><span>IPsec PSK (L2TP{% if l2tp_stack != 'native' %}, общий для узла{% endif %})</span><code class="mono">{{ l2tp_psk or '—' }}</code></p>
       {% if admin.can_write %}
       <form method="post" action="/networks/{{ network.id }}/master-password" class="form" style="margin-top:10px">
         {{ csrf_input(csrf) }}
@@ -46,7 +46,7 @@
         <table class="table compact">
           <thead><tr><th>Вкл.</th><th>Протокол</th><th>Порт</th><th>Транспорт</th><th>Режим</th></tr></thead>
           <tbody>
-          {% for l in network.listeners %}
+          {% for l in listeners %}
             {% set fixed_port = l.protocol in fixed_port_protocols %}
             <tr>
               <td><input type="checkbox" name="enabled_{{ l.id }}" {% if l.enabled %}checked{% endif %}></td>
@@ -63,14 +63,20 @@
           </tbody>
         </table>
         <p class="hint">SSTP по умолчанию 4443: 443/tcp занят Nginx Proxy Manager.
-          Порт 1701/udp у SoftEther-L2TP и UDP 500/4500 у нативного L2TP — общие для узла,
-          поэтому не меняются. Остальные порты можно задать для каждой сети отдельно.</p>
+          L2TP/IPsec работает на общих для узла UDP 500/4500 (1701/udp — порт L2TP внутри
+          туннеля), поэтому порты L2TP не меняются. Остальные порты можно задать для каждой
+          сети отдельно.</p>
+        {% if inactive_listeners %}
+        <p class="hint">Не используются при стеке L2TP «{{ l2tp_stack }}» (UDP 500/4500 общий):
+          {% for l in inactive_listeners %}{{ protocol_labels.get(l.protocol, l.protocol) }}{% if not loop.last %}, {% endif %}{% endfor %}.
+          Эти протоколы будут выключены при сохранении.</p>
+        {% endif %}
         <button class="btn primary" type="submit">Сохранить порты</button>
       </form>
       {% else %}
       <table class="table compact">
         <tbody>
-        {% for l in network.listeners %}
+        {% for l in listeners %}
           <tr><td><span class="tag proto">{{ protocol_labels.get(l.protocol, l.protocol) }}</span></td>
               <td class="mono">{{ l.port }}/{{ all_protocols.get(l.protocol, {}).get('transport', '') }}</td></tr>
         {% endfor %}
@@ -116,10 +122,11 @@
       <label>Описание <input name="description" value="{{ network.description }}"></label>
       <label>DNS клиентов <input name="dns_servers" value="{{ network.dns_servers }}" class="mono"></label>
       <label>Сплит-туннель <input name="split_tunnel_cidrs" value="{{ network.split_tunnel_cidrs }}" class="mono"></label>
-      <p class="hint">Сеть обеспечивает только связанность устройств внутри подсети
-        <code class="mono">{{ network.cidr }}</code> по IP-адресам. Маршрута в интернет и
-        транзита в другие подсети нет.</p>
-      <label class="check"><input type="checkbox" name="allow_lan" {% if network.allow_lan %}checked{% endif %}> Доступ к локальной сети клиента (необязательно)</label>
+      <p class="hint">Сеть обеспечивает связанность устройств внутри подсети
+        <code class="mono">{{ network.cidr }}</code> по IP-адресам. Маршрута в интернет нет.
+        При включённом SoftEther верхняя половина подсети выдаётся клиентам SoftEther
+        (адреса по DHCP), участникам WireGuard — нижняя.</p>
+      <label class="check"><input type="checkbox" name="allow_lan" {% if network.allow_lan %}checked{% endif %}> Доступ к локальной сети сервера (LAN)</label>
       <label class="check"><input type="checkbox" name="is_hidden" {% if network.is_hidden %}checked{% endif %}> Скрытая сеть</label>
       <label class="check"><input type="checkbox" name="is_active" {% if network.is_active %}checked{% endif %}> Сеть активна</label>
       <button class="btn primary" type="submit">Сохранить</button>

@@ -14,7 +14,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from . import api, admin
 from .config import settings
 from .db import SessionLocal, init_db
-from .service import bootstrap
+from .service import bootstrap, default_protocols
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("cslvpn")
@@ -143,5 +143,6 @@ def version() -> dict:
         "name": "CSL-VPN",
         "version": settings.client_version,
         "domain": settings.domain,
-        "protocols": ["wireguard", "softether-sstp", "softether-l2tp", "softether-openvpn", "softether-udp"],
+        "protocols": default_protocols(),
+        "l2tp_stack": settings.l2tp_stack,
     }

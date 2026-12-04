@@ -33,17 +33,40 @@ from .protocols import (
 )
 
 # Политика заказчика: все протоколы включаются сразу при создании сети.
+# L2TP/IPsec на узле один (UDP 500/4500), поэтому в сети активен ровно один
+# из двух вариантов — по выбранному стеку (CSLVPN_L2TP_STACK).
 DEFAULT_PROTOCOLS = [
     "wireguard",
     "softether-sstp",
     "softether-l2tp",
     "softether-openvpn",
     "softether-udp",
-    "l2tp-ipsec",
 ]
 
 # Порты, общие для платформы: сеть №N занимает базовый порт + N (WireGuard и нативный L2TP).
 WG_PORT_BASE = 51820
+
+
+def default_protocols() -> list[str]:
+    """Протоколы, включаемые при создании сети."""
+    if settings.native_l2tp:
+        return ["wireguard", "softether-sstp", "softether-openvpn", "softether-udp", "l2tp-ipsec"]
+    return list(DEFAULT_PROTOCOLS)
+
+
+def unsupported_protocols() -> set[str]:
+    """Протоколы, которые нельзя включить при текущем стеке L2TP."""
+    return {"softether-l2tp"} if settings.native_l2tp else {"l2tp-ipsec"}
+
+
+def default_hub_name(slug: str) -> str:
+    """Имя виртуального хаба SoftEther для сети."""
+    return f"CSL_{slug.upper().replace('-', '_')}"
+
+
+def softether_enabled(network: Network) -> bool:
+    """Включён ли в сети хотя бы один протокол SoftEther."""
+    return any(l.enabled and l.protocol in SOFTETHER_PROTOCOLS for l in network.listeners)
 
 
 # --------------------------------------------------------------------------- #
@@ -95,6 +118,25 @@ def used_ips(db: Session, network: Network) -> list[str]:
     return list(db.scalars(select(Member.vpn_ip).where(Member.network_id == network.id)))
 
 
+def member_ip_pool(network: Network) -> str | None:
+    """Подсеть, из которой выдаются адреса участников (None — вся подсеть).
+
+    Если в сети включены протоколы SoftEther, верхняя половина подсети
+    выделена под клиентов SoftEther (см. ipam.hub_plan), поэтому участники
+    WireGuard получают адреса только из нижней половины.
+    """
+    if softether_enabled(network):
+        plan = ipam.hub_plan(network.cidr)
+        if plan is not None:
+            return str(plan.wg_net)
+    return None
+
+
+def allocate_member_ip(db: Session, network: Network, requested: str | None = None) -> str:
+    return ipam.allocate(network.cidr, used_ips(db, network), network.gateway, requested,
+                         pool=member_ip_pool(network))
+
+
 def members_online(db: Session, network: Network) -> int:
     return db.scalar(
         select(func.count(Member.id)).where(
@@ -137,6 +179,11 @@ def _se_password(member: Member) -> str:
         return unseal(settings.secret_key, member.se_password, b"softether")
     except Exception:  # noqa: BLE001
         return ""
+
+
+def se_password_of(member: Member) -> str:
+    """Пароль учётной записи SoftEther участника — для reconciler."""
+    return _se_password(member)
 
 
 def _l2tp_local_ip(net: Network) -> str:
@@ -226,22 +273,30 @@ def create_network(
     db.add(net)
     db.flush()
 
-    protocols = protocols or DEFAULT_PROTOCOLS
+    requested = list(protocols) if protocols else default_protocols()
+    # L2TP/IPsec на узле один: вариант, не поддерживаемый выбранным стеком,
+    # молча убираем (форма создания сети присылает все протоколы).
+    skipped = [p for p in requested if p in unsupported_protocols()]
+    requested = [p for p in requested if p not in unsupported_protocols()]
+    if not requested:
+        raise ValueError("Не выбрано ни одного поддерживаемого протокола")
+    if any(p in SOFTETHER_PROTOCOLS for p in requested) and ipam.hub_plan(cidr) is None:
+        raise ValueError(
+            f"Подсеть {cidr} слишком мала для протоколов SoftEther: нужна /{ipam.MIN_SPLIT_PREFIX} "
+            "или шире (верхняя половина подсети выделяется под клиентов SoftEther)"
+        )
     port = wg_port_for(net.id)
-    for proto in protocols:
+    for proto in requested:
         if proto == "wireguard":
             db.add(Listener(network_id=net.id, protocol=proto, port=port, mode=settings.wg_mode))
         elif proto in SOFTETHER_PROTOCOLS:
-            port_for_protocol = SOFTETHER_PROTOCOLS[proto]["port"]
-            if proto == "softether-sstp":
-                port_for_protocol = settings.sstp_port
             db.add(
                 Listener(
                     network_id=net.id,
                     protocol=proto,
-                    port=port_for_protocol,
+                    port=SOFTETHER_PROTOCOLS[proto]["port"],
                     mode=settings.softether_mode,
-                    options={"hub": f"CSL_{net.slug.upper().replace('-', '_')}"},
+                    options={"hub": default_hub_name(net.slug)},
                 )
             )
         elif proto in NATIVE_PROTOCOLS:
@@ -258,18 +313,28 @@ def create_network(
                 )
             )
     db.flush()
-    audit(db, actor=admin, action="network.create", target=net.name, details=f"cidr={cidr}")
+    details = f"cidr={cidr}"
+    if skipped:
+        details += f"; не поддерживаются стеком {settings.l2tp_stack}: {', '.join(skipped)}"
+    audit(db, actor=admin, action="network.create", target=net.name, details=details)
     db.commit()
     db.refresh(net)
     return net
 
 
 def render_network_server_config(db: Session, network: Network) -> dict:
-    """Формирует серверные конфиги для всех включённых листенеров сети."""
+    """Формирует серверные конфиги для всех включённых листенеров сети.
+
+    Протоколы, не поддерживаемые выбранным стеком L2TP, пропускаются: на узле
+    работает либо SoftEther-L2TP, либо xl2tpd + strongSwan (UDP 500/4500 общий).
+    """
     keys = server_keys(db)
     members = list(db.scalars(select(Member).where(Member.network_id == network.id)))
+    unsupported = unsupported_protocols()
     result: dict[str, str] = {}
     for lst in db.scalars(select(Listener).where(Listener.network_id == network.id, Listener.enabled.is_(True))):
+        if lst.protocol in unsupported:
+            continue
         if lst.protocol == "wireguard":
             adapter = WireGuardAdapter(f"{settings.wg_interface_prefix}{network.id}", lst.mode)
             peers = [
@@ -318,7 +383,7 @@ def render_network_server_config(db: Session, network: Network) -> dict:
             except Exception as exc:  # noqa: BLE001
                 result["l2tp-ipsec.error"] = str(exc)
         else:
-            hub = (lst.options or {}).get("hub") or f"CSL_{network.slug.upper()}"
+            hub = (lst.options or {}).get("hub") or default_hub_name(network.slug)
             adapter = SoftEtherAdapter(hub, lst.mode)
             prof = adapter.render_hub_profile(
                 network_name=network.name,
@@ -358,7 +423,7 @@ def create_member(
     admin: str = "system",
     expires_days: int | None = None,
 ) -> tuple[Member, dict]:
-    ip = ipam.allocate(network.cidr, used_ips(db, network), network.gateway, requested_ip)
+    ip = allocate_member_ip(db, network, requested_ip)
     hostname = _unique_hostname(db, network, hostname)
 
     # всегда генерируем оба набора — клиент выбирает протокол переключением
@@ -438,7 +503,8 @@ def client_bundle(db: Session, member: Member, secrets_out: dict, protocol: str 
             allowed_parts = ["0.0.0.0/0"]
         allowed_parts += network.split_tunnel_list
         if network.allow_lan:
-            allowed_parts += ["192.168.0.0/16", "172.16.0.0/12"]
+            # Подсети LAN сервера (CSLVPN_LAN_SUBNETS); без них — частные диапазоны
+            allowed_parts += settings.lan_subnet_list or ["192.168.0.0/16", "172.16.0.0/12"]
         allowed = ", ".join(dict.fromkeys(allowed_parts))
         cfg = adapter.render_client_config(
             network_name=network.name,
@@ -459,17 +525,19 @@ def client_bundle(db: Session, member: Member, secrets_out: dict, protocol: str 
             "description": f"WireGuard UDP {wg_lst.port} · быстрый, нативный клиент",
         }
 
+    unsupported = unsupported_protocols()
     for proto_name, meta in SOFTETHER_PROTOCOLS.items():
         lst = listeners.get(proto_name)
-        if not lst:
+        if not lst or proto_name in unsupported:
             continue
-        adapter = SoftEtherAdapter((lst.options or {}).get("hub") or f"CSL_{network.slug.upper()}", lst.mode)
+        adapter = SoftEtherAdapter((lst.options or {}).get("hub") or default_hub_name(network.slug), lst.mode)
         se_password = secrets_out.get("se_password", "")
         if not se_password and member.se_password:
             try:
                 se_password = unseal(settings.secret_key, member.se_password, b"softether")
             except Exception:  # noqa: BLE001
                 se_password = "<перевыпустите ключи в панели>"
+        ports = meta.get("ports") or f"{meta['transport']} {lst.port}"
         bundles[proto_name] = {
             "protocol": proto_name,
             "filename": f"cslvpn-{network.slug}-{member.hostname}.{proto_name.split('-')[-1]}.txt",
@@ -479,11 +547,13 @@ def client_bundle(db: Session, member: Member, secrets_out: dict, protocol: str 
                 username=secrets_out.get("se_username", member.se_username),
                 password=se_password,
                 protocol=proto_name,
+                # В SoftEther один PSK на весь узел (общий IKE-сервер на UDP 500/4500)
+                psk=settings.l2tp_psk if proto_name == "softether-l2tp" else "",
             ),
-            "description": meta["desc"] + f" · {meta['transport']} {lst.port}",
+            "description": f"{meta['desc']} · {ports}",
         }
     l2tp_lst = listeners.get("l2tp-ipsec")
-    if l2tp_lst:
+    if l2tp_lst and settings.native_l2tp:
         adapter = NativeL2TPAdapter(network.slug, l2tp_lst.mode, port=l2tp_lst.port)
         bundles["l2tp-ipsec"] = {
             "protocol": "l2tp-ipsec",
@@ -646,10 +716,13 @@ def android_provisioning(db: Session, member: Member) -> dict:
         if settings.qr_enabled:
             out["wireguard_qr_svg"] = qr_svg(wg["config"])
 
-    l2tp = bundle["configs"].get("l2tp-ipsec")
+    # L2TP/IPsec: нативный стек (l2tp-ipsec) или SoftEther (softether-l2tp) —
+    # в зависимости от того, что реально доступно в этой сети.
+    l2tp_key = "l2tp-ipsec" if "l2tp-ipsec" in bundle["configs"] else "softether-l2tp"
+    l2tp = bundle["configs"].get(l2tp_key)
     if l2tp:
         p = _profile_params(l2tp["config"])
-        out["protocols"]["l2tp-ipsec"] = {
+        out["protocols"][l2tp_key] = {
             "label": "L2TP/IPsec PSK (системный VPN Android)",
             "app": "system",
             "host": p.get("host", server_endpoint()),
@@ -660,23 +733,25 @@ def android_provisioning(db: Session, member: Member) -> dict:
         }
         if settings.qr_enabled:
             out["l2tp_qr_svg"] = qr_svg(
-                f"L2TP/IPsec\n{out['protocols']['l2tp-ipsec']['host']}\n"
-                f"{out['protocols']['l2tp-ipsec']['username']}\n"
-                f"{out['protocols']['l2tp-ipsec']['password']}\n"
-                f"PSK {out['protocols']['l2tp-ipsec']['psk']}"
+                f"L2TP/IPsec\n{out['protocols'][l2tp_key]['host']}\n"
+                f"{out['protocols'][l2tp_key]['username']}\n"
+                f"{out['protocols'][l2tp_key]['password']}\n"
+                f"PSK {out['protocols'][l2tp_key]['psk']}"
             )
 
     sstp = bundle["configs"].get("softether-sstp")
     if sstp:
         p = _profile_params(sstp["config"])
+        sstp_port = p.get("port", str(settings.sstp_port))
         out["protocols"]["softether-sstp"] = {
             "label": "SSTP (сторонний клиент Android, обход DPI)",
             "app": "third-party",
             "host": p.get("host", server_endpoint()),
-            "port": p.get("port", "443"),
+            "port": sstp_port,
             "username": p.get("username", ""),
             "password": p.get("password", ""),
-            "note": "Порт 443/TCP; проверка сертификата включена. Приложение: «SSTP Client» / strongSwan.",
+            "note": f"Порт {sstp_port}/TCP; проверка сертификата включена. "
+                    "Приложение: «SSTP Client» / strongSwan.",
         }
 
     ovpn = bundle["configs"].get("softether-openvpn")

@@ -41,7 +41,7 @@
       </label>
       <fieldset>
         <legend>Протоколы подключения (все включены по умолчанию)</legend>
-        {% for key, meta in all_protocols.items() %}
+        {% for key, meta in active_protocols.items() %}
         <label class="check"><input type="checkbox" name="protocols" value="{{ key }}" checked>
           {{ protocol_labels.get(key, key) }} — {{ meta.desc }}</label>
         {% endfor %}

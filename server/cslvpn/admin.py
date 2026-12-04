@@ -38,6 +38,7 @@ from .security import (
     require_superadmin,
 )
 from .service import (
+    allocate_member_ip,
     audit,
     client_bundle,
     create_enrollment_token,
@@ -51,7 +52,9 @@ from .service import (
     render_network_server_config,
     server_keys,
     set_master_password,
+    softether_enabled,
     token_valid,
+    unsupported_protocols,
 )
 from . import ipam
 
@@ -60,9 +63,13 @@ templates = Jinja2Templates(directory=str(BASE / "templates"))
 templates.env.globals.update(
     protocol_labels=PROTOCOL_LABELS,
     all_protocols=ALL_PROTOCOLS,
+    # Протоколы, доступные при текущем стеке L2TP (нативный L2TP и SoftEther-L2TP
+    # одновременно работать не могут — общий UDP 500/4500)
+    active_protocols={k: v for k, v in ALL_PROTOCOLS.items() if k not in unsupported_protocols()},
     domain=settings.domain,
     client_version=settings.client_version,
     softether_protocols=SOFTETHER_PROTOCOLS,
+    l2tp_stack=settings.l2tp_stack,
     now=utcnow,
 )
 
@@ -310,16 +317,23 @@ def network_detail(
         )
     )
     keys = server_keys(db)
+    unsupported = unsupported_protocols()
     return templates.TemplateResponse(
         request,
         "network_detail.html",
         _ctx(
             request, admin, "networks", network=net, members=members, tokens=tokens,
             fixed_port_protocols=FIXED_PORT_PROTOCOLS,
-            server_pubkey=keys.public_key, capacity=ipam.host_capacity(net.cidr),
+            server_pubkey=keys.public_key,
+            # При включённом SoftEther участникам доступна нижняя половина подсети
+            capacity=ipam.host_capacity(net.cidr, softether=softether_enabled(net)),
             ipam_used=len(members), wg_port=next(
                 (l.port for l in net.listeners if l.protocol == "wireguard"), 0
             ),
+            listeners=[l for l in net.listeners if l.protocol not in unsupported],
+            inactive_listeners=[l for l in net.listeners if l.protocol in unsupported],
+            # В SoftEther PSK общий для узла, в нативном стеке — свой у каждой сети
+            l2tp_psk=net.l2tp_psk if settings.native_l2tp else settings.l2tp_psk,
         ),
     )
 
@@ -480,6 +494,8 @@ async def network_listeners(
         if new_port != lst.port:
             updated.append(f"{lst.protocol}={new_port}")
             lst.port = new_port
+        # Протоколы, недоступные при текущем стеке L2TP, в форму не попадают —
+        # тем самым они выключаются при первом же сохранении.
         lst.enabled = bool(form.get(f"enabled_{lst.id}"))
     if not any(lst.enabled for lst in listeners):
         return _redirect(f"/networks/{net_id}", err="Нужно оставить хотя бы один протокол включённым")
@@ -492,6 +508,8 @@ async def network_listeners(
         return _redirect(f"/networks/{net_id}", err=f"Сохранено, но конфиг не применён: {exc}")
     msg = "Порты и протоколы обновлены"
     native = next((l for l in listeners if l.protocol == "l2tp-ipsec" and l.enabled), None)
+    if not settings.native_l2tp:
+        native = None
     if native and l2tp_taken:
         msg += (" · внимание: нативный L2TP уже включён у другой сети — на узле один LNS "
                 "(UDP 500/4500/1701), работать будет только один из них")
@@ -899,11 +917,7 @@ def member_update(
         new_net = db.get(Network, network_id)
         if new_net:
             try:
-                member.vpn_ip = ipam.allocate(
-                    new_net.cidr,
-                    list(db.scalars(select(Member.vpn_ip).where(Member.network_id == new_net.id))),
-                    new_net.gateway,
-                )
+                member.vpn_ip = allocate_member_ip(db, new_net)
                 member.network_id = new_net.id
             except ValueError as exc:
                 return _redirect(f"/members/{member_id}", err=str(exc))

@@ -1,6 +1,10 @@
+import ipaddress
+
 import pytest
 from sqlalchemy import select
 
+from cslvpn import ipam
+from cslvpn.config import settings
 from cslvpn.models import Listener, Member, Network
 from cslvpn.protocols import NativeL2TPAdapter
 from cslvpn.service import (
@@ -25,22 +29,53 @@ def net(db):
 
 
 class TestNetworks:
-    def test_create_network_sets_gateway_and_all_six_listeners(self, db, net):
+    def test_create_network_sets_gateway_and_all_listeners(self, db, net):
         """Политика заказчика: все протоколы включаются сразу при создании сети."""
         assert net.gateway == "10.201.0.1"
         protos = {l.protocol for l in db.scalars(select(Listener).where(Listener.network_id == net.id))}
         assert protos == {
             "wireguard", "softether-sstp", "softether-l2tp", "softether-openvpn",
-            "softether-udp", "l2tp-ipsec",
+            "softether-udp",
         }
 
-    def test_native_l2tp_has_psk_and_ike_port(self, db, net):
+    def test_softether_l2tp_listener(self, db, net):
         lst = db.scalar(select(Listener).where(
-            Listener.network_id == net.id, Listener.protocol == "l2tp-ipsec"))
+            Listener.network_id == net.id, Listener.protocol == "softether-l2tp"))
         assert lst is not None
-        assert net.l2tp_psk and len(net.l2tp_psk) >= 16
-        # Порт IKE/UDP 500 общий: нативный L2TP живёт на одном LNS, а не по сети
+        # 1701 — порт L2TP внутри IPsec; внешние порты — UDP 500/4500, общие для узла
+        assert lst.port == 1701
+        assert (lst.options or {}).get("hub") == "CSL_SERVIS_TEST"
+
+    def test_native_stack_creates_native_l2tp(self, db, native_stack):
+        n = create_network(db, name="Нативный стек", cidr="10.208.0.0/24", admin="test")
+        protos = {l.protocol for l in db.scalars(select(Listener).where(Listener.network_id == n.id))}
+        assert "l2tp-ipsec" in protos and "softether-l2tp" not in protos
+        lst = db.scalar(select(Listener).where(
+            Listener.network_id == n.id, Listener.protocol == "l2tp-ipsec"))
         assert lst.port == 500
+        assert n.l2tp_psk and len(n.l2tp_psk) >= 16
+
+    def test_members_allocated_from_lower_half(self, db):
+        """Верхняя половина подсети выдана клиентам SoftEther (DHCP хаба)."""
+        n = create_network(db, name="Половины", cidr="10.212.0.0/24", admin="test")
+        for i in range(3):
+            m, _ = create_member(db, network=n, hostname=f"half-{i}", admin="test")
+            assert ipaddress.ip_address(m.vpn_ip) in ipaddress.ip_network("10.212.0.0/25")
+        assert ipam.host_capacity(n.cidr, softether=True) == 125
+
+    def test_requested_ip_from_softether_half_rejected(self, db, net):
+        with pytest.raises(ipam.IPAMError, match="SoftEther"):
+            create_member(db, network=net, hostname="upper", requested_ip="10.201.0.200", admin="test")
+
+    def test_small_subnet_rejected_for_softether(self, db):
+        with pytest.raises(ValueError, match="слишком мала"):
+            create_network(db, name="Мелкая сеть", cidr="10.213.0.0/29", admin="test")
+
+    def test_small_subnet_ok_without_softether(self, db):
+        n = create_network(db, name="Мелкая WG", cidr="10.214.0.0/29",
+                           protocols=["wireguard"], admin="test")
+        m, _ = create_member(db, network=n, hostname="tiny", admin="test")
+        assert m.vpn_ip == "10.214.0.2"
 
     def test_wireguard_port_scheme(self, db, net):
         lst = db.scalar(select(Listener).where(
@@ -79,10 +114,12 @@ class TestMembers:
         bundle = client_bundle(db, member, secrets)
         assert set(bundle["configs"]) == {
             "wireguard", "softether-sstp", "softether-l2tp", "softether-openvpn",
-            "softether-udp", "l2tp-ipsec",
+            "softether-udp",
         }
-        l2tp = bundle["configs"]["l2tp-ipsec"]["config"]
-        assert "PreSharedKey" in l2tp and "[L2TP]" in l2tp
+        l2tp = bundle["configs"]["softether-l2tp"]["config"]
+        assert "[L2TP]" in l2tp and f"PreSharedKey={settings.l2tp_psk}" in l2tp
+        # Системный клиент Windows не умеет указывать хаб — он в суффиксе логина
+        assert f"Username={member.se_username}@CSL_SERVIS_TEST" in l2tp
         wg = bundle["configs"]["wireguard"]["config"]
         assert "[Interface]" in wg and "[Peer]" in wg
         assert f"Address = {member.vpn_ip}/32" in wg
@@ -115,15 +152,24 @@ class TestMembers:
         n = create_network(db, name="Без транзита", cidr="10.207.0.0/24", admin="test")
         assert n.allow_internet is False
 
-    def test_l2tp_ppp_has_no_default_route(self, db, net):
+    def test_l2tp_ppp_has_no_default_route(self, db, native_stack):
         """PPP-опции нативного L2TP не назначают сервер маршрутом по умолчанию."""
-        m, s = create_member(db, network=net, hostname="l2tp-nat", admin="test")
+        n = create_network(db, name="Нативный L2TP", cidr="10.209.0.0/24", admin="test")
+        m, s = create_member(db, network=n, hostname="l2tp-nat", admin="test")
         conf = client_bundle(db, m, s)["configs"]["l2tp-ipsec"]["config"]
         assert "L2TP/IPsec" in conf
-        files = NativeL2TPAdapter(net.slug, "lab").render_server_files(
-            cidr=net.cidr, gateway=net.gateway, psk="PSK-X", accounts=[]
+        files = NativeL2TPAdapter(n.slug, "lab").render_server_files(
+            cidr=n.cidr, gateway=n.gateway, psk="PSK-X", accounts=[]
         )
         assert "nodefaultroute" in files["ppp"].text
+
+    def test_openvpn_profile_is_valid(self, db, net):
+        """Inline-блок auth-user-pass: логин и пароль — отдельными строками."""
+        m, s = create_member(db, network=net, hostname="ovpn", admin="test")
+        conf = client_bundle(db, m, s)["configs"]["softether-openvpn"]["config"]
+        block = conf.split("<auth-user-pass>\n", 1)[1].split("\n</auth-user-pass>", 1)[0]
+        assert block.splitlines() == [f"{m.se_username}@CSL_SERVIS_TEST", s["se_password"]]
+        assert "client" in conf and "dev tun" in conf
 
     def test_blocked_peer_marked_in_server_config(self, db, net):
         m, _ = create_member(db, network=net, hostname="blocked-host", admin="test")
@@ -214,9 +260,9 @@ class TestAndroidProvisioning:
         assert data["recommended"] == "wireguard"
         assert "wireguard" in data["protocols"]
         assert data["protocols"]["wireguard"]["config"].startswith("# CSL-VPN")
-        assert "l2tp-ipsec" in data["protocols"]
-        l2tp = data["protocols"]["l2tp-ipsec"]
-        assert l2tp["type"] == "L2TP/IPsec PSK" and l2tp["psk"]
+        assert "softether-l2tp" in data["protocols"]
+        l2tp = data["protocols"]["softether-l2tp"]
+        assert l2tp["type"] == "L2TP/IPsec PSK" and l2tp["psk"] == settings.l2tp_psk
         assert data["wireguard_qr_svg"].lstrip().startswith("<svg")
 
     def test_qr_is_valid_svg(self, db, net):

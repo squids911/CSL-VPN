@@ -10,9 +10,11 @@
 | Сеть | публичный IPv4 | IPv4 + IPv6, 1 Гбит/с |
 | ОС | Ubuntu 24.04/26.04 | Ubuntu 26.04 LTS, kernel с WireGuard |
 
-Порты: `443/tcp` (панель + SSTP), `80/tcp` (ACME), `51820+N/udp` (WireGuard, по одному на сеть),
-`1701/udp` + `500/udp` + `4500/udp` (L2TP/IPsec — SoftEther и нативный), `1194/udp` (OpenVPN),
-`52000+N/udp` (нативный L2TP по сетям), `5555/udp` (SE-UDP).
+Порты: `443/tcp` (панель), `80/tcp` (ACME), `4443/tcp` (SSTP; меняется `CSLVPN_SSTP_PORT`),
+`51820+N/udp` (WireGuard, по одному на сеть), `500/udp` + `4500/udp` (L2TP/IPsec — общий для
+SoftEther и нативного стека), `1194/udp` (OpenVPN), `5555/udp` (SoftEther UDP).
+`1701/udp` нужен только нативному стеку (`CSLVPN_L2TP_STACK=native`) — «сырой» L2TP без IPsec
+не используется и закрыт.
 
 ## 2. Автоматическая установка
 
@@ -28,11 +30,17 @@ sudo ./scripts/install-server.sh --domain v.csl.by --email admin@csl.by
 2. Создаёт системного пользователя `cslvpn` и разворачивает код в `/opt/cslvpn`.
 3. Готовит venv и зависимости (`server/requirements.txt`).
 4. Генерирует `/etc/cslvpn/server.env` со случайным `CSLVPN_SECRET` и паролем админа.
-5. Настраивает **нативный L2TP/IPsec** (`deploy/server/cslvpn-l2tp-setup.sh`: xl2tpd + strongSwan,
-   include-директивы, NAT, sysctl) и собирает/запускает **SoftEther VPN Server** (~5 минут).
-6. Включает `cslvpn-server.service` и таймер `cslvpn-wg-sync.timer`.
-7. Настраивает nginx как reverse proxy и выпускает сертификат Let's Encrypt.
-8. Включает `ufw` и `ip_forward`.
+5. Собирает и запускает **SoftEther VPN Server** 5.2.5192 (~5–15 минут) с патчем
+   `deploy/softether/0001-ppp-do-not-starve-the-receive-tube.patch` — без него L2TP-сессии
+   зависают на IPCP (см. 5.1).
+6. Настраивает L2TP/IPsec (`deploy/server/cslvpn-l2tp-setup.sh`): по умолчанию стек
+   `softether` — xl2tpd и strongSwan отключаются, открываются UDP 500/4500. Стек `native`
+   (xl2tpd + strongSwan) включается переменной `CSLVPN_L2TP_STACK=native`.
+7. Включает `ip_forward=1`, `rp_filter=2` и `ufw`.
+8. Включает `cslvpn-server.service` и таймер `cslvpn-wg-sync.timer` (каждые 2 минуты:
+   WireGuard, хабы/мосты/DHCP/пользователи SoftEther, L2TP/IPsec, правила пересылки
+   `CSLVPN-FWD` / `CSLVPN-POST`), затем один раз запускает синхронизацию вручную.
+9. TLS и публичный адрес — на внешнем **Nginx Proxy Manager** (сертификат Let's Encrypt).
 
 После установки: `https://v.csl.by` → логин `admin`, пароль — в `/etc/cslvpn/server.env`
 (`CSLVPN_ADMIN_PASSWORD`). **Смените пароль** на странице «Настройки».
@@ -105,7 +113,13 @@ TLS: на узле nginx/certbot не требуются — сертифика�
 | `CSLVPN_ADMIN_USER` / `_PASSWORD` | admin / Admin!2345 | создаются при первом старте |
 | `CSLVPN_WG_MODE` | `lab` | `real` — применять WireGuard |
 | `CSLVPN_SE_MODE` | `lab` | `real` — управлять SoftEther через `vpncmd` |
-| `CSLVPN_L2TP_MODE` | `lab` | `real` — применять нативный L2TP/IPsec (xl2tpd+strongSwan) |
+| `CSLVPN_L2TP_MODE` | `lab` | `real` — применять L2TP/IPsec (любой стек) |
+| `CSLVPN_L2TP_STACK` | `softether` | `softether` — L2TP/IPsec встроен в SoftEther (любое число сетей); `native` — xl2tpd + strongSwan (один LNS на сеть) |
+| `CSLVPN_L2TP_PSK` | `cslvpn-l2tp-psk` | общий IPsec PSK узла для стека `softether` (установщик генерирует 9 символов; у нативного стека PSK свой на каждую сеть) |
+| `CSLVPN_LAN_SUBNETS` | пусто | подсети LAN сервера через запятую (установщик подставляет подсеть интерфейса маршрута по умолчанию) |
+| `CSLVPN_LAN_NAT` | `1` | `1` — masquerade VPN→LAN на сервере (работает без маршрута на шлюзе LAN); `0` — маршрутизация без NAT |
+| `CSLVPN_SE_CERT` / `CSLVPN_SE_KEY` | пусто | PEM-файлы TLS-сертификата для SSTP/OpenVPN в SoftEther; пусто или файлы отсутствуют — остаётся самоподписанный сертификат |
+| `CSLVPN_SE_PATCH` | `1` | `0` — собирать SoftEther без патча PPP (не рекомендуется) |
 | `CSLVPN_MASTER_PASSWORD_REQUIRED` | `1` | `0` — разрешить сети без мастер-пароля |
 | `CSLVPN_SSTP_PORT` | `4443` | порт SSTP для новых сетей (443 занят Nginx Proxy Manager) |
 | `CSLVPN_WG_PORT` | `51820` | базовый UDP-порт (сеть N → 51820+N) |
@@ -132,24 +146,48 @@ TLS: на узле nginx/certbot не требуются — сертифика�
 
 Отключить: удалить строку из `/etc/cslvpn/server.env` и перезапустить сервис.
 
-## 5. Нативный L2TP/IPsec (отдельно от SoftEther)
+## 5. L2TP/IPsec
+
+Стек выбирается переменной `CSLVPN_L2TP_STACK` в `/etc/cslvpn/server.env`; скрипт
+идемпотентен и при смене стека приводит службы и firewall в соответствие:
 
 ```bash
-sudo ./deploy/server/cslvpn-l2tp-setup.sh       # идемпотентно
-sudo ./deploy/server/cslvpn-l2tp-setup.sh   # повторный запуск безопасен
+sudo ./deploy/server/cslvpn-l2tp-setup.sh                 # стек из server.env
+sudo CSLVPN_L2TP_STACK=native ./deploy/server/cslvpn-l2tp-setup.sh
 ```
+
+### 5.0. Стек `softether` (по умолчанию)
+
+L2TP/IPsec — встроенная функция SoftEther, поэтому **xl2tpd и strongSwan отключаются**
+(порт UDP 500/4500 один на весь узел, «сырой» L2TP на UDP 1701 не включается и закрыт в ufw).
+Один и тот же PSK (`CSLVPN_L2TP_PSK`) и хаб по умолчанию настраивает `cslvpn-wg-sync`:
+
+```
+IPsecEnable /L2TP:yes /L2TPRAW:no /ETHERIP:no /PSK:<9 символов> /DEFAULTHUB:<первый хаб>
+```
+
+Пользователи подключаются как `uXXXXXXXX@<имя хаба>` (логин и пароль — из карточки
+участника в панели), адреса выдаёт виртуальный DHCP хаба.
+
+Проверка:
+```bash
+ss -lunp | grep -E ':(500|4500)\b'
+vpncmd /SERVER localhost /CMD IPsecGet
+journalctl -u cslvpn-wg-sync -n 40 --no-pager
+```
+
+### 5.0.1. Стек `native` (xl2tpd + strongSwan)
 
 Скрипт ставит `xl2tpd`/`strongSwan`, добавляет в `/etc/ipsec.conf` и `/etc/ipsec.secrets`
 строки `include /etc/ipsec.d/cslvpn/*` (с пометкой `cslvpn managed`, перед правкой — `.bak`),
 готовит `/etc/xl2tpd/cslvpn.d/`, открывает порты `500/4500/1701 udp`.
-
-**NAT и `ip_forward` не включаются**: VPN нужен только для связанности устройств внутри
-подсети по IP-адресам. Если NAT `10.255.0.0/16` остался от прежней версии — скрипт его удаляет.
+У нативного стека один LNS на одну сеть, PSK — на сеть (виден в панели), учётные записи —
+по устройству (MSCHAPv2). NAT для `10.255.0.0/16` не включается; если остался от прежней
+версии — удаляется.
 
 Файлы конкретных сетей генерирует приложение при `CSLVPN_L2TP_MODE=real`:
 `/etc/ipsec.d/cslvpn/<slug>.conf`, `/etc/xl2tpd/cslvpn.d/<slug>.conf`,
 `/etc/ppp/options.cslvpn-<slug>`, `/etc/ppp/chap-secrets.d/<slug>`.
-PSK — на сеть (виден в панели), учётные записи — по устройству (MSCHAPv2).
 
 Проверка:
 ```bash
@@ -161,7 +199,9 @@ journalctl -u xl2tpd -n 30 --no-pager
 ## 5.1. SoftEther: сборка из исходников
 
 Готовых Linux-бинарников SoftEther не публикует, поэтому сервер собирается из tarball
-(~5–15 минут на 2 vCPU). Установщик сам ставит зависимости и **проверяет их до сборки**:
+(~5–15 минут на 2 vCPU). Перед сборкой установщик применяет патч
+`deploy/softether/0001-ppp-do-not-starve-the-receive-tube.patch` (`patch -p1`, с проверкой
+`--dry-run`). Установщик сам ставит зависимости и **проверяет их до сборки**:
 
 ```
 cmake, make, gcc, pkg-config, libssl-dev, libsodium-dev, libreadline-dev, zlib1g-dev, xz-utils
@@ -175,10 +215,29 @@ SoftEther: cmake pkg-config … Установите: apt-get install -y …` �
 в подкаталоге `build/`, и все команды выполняются с `-C build`:
 
 ```bash
+patch -p1 -d <src> < deploy/softether/0001-ppp-do-not-starve-the-receive-tube.patch
 cmake -S <src> -B <src>/build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_INSTALL_PREFIX=/usr/local
 make -C <src>/build -j$(nproc)
 make -C <src>/build install
 ```
+
+### Зачем нужен патч PPP (`PPPGetNextPacket`)
+
+В SoftEther 5.02.5192 клиентский IPCP/IPv6CP Configure-Request откладывается
+(`DelayTicks = 1`), и `PPPGetNextPacket()` возвращал отложенный пакет **раньше**, чем
+опрашивал очередь приёма. Когда отложенных пакетов два (IPCP + IPV6CP), один из них
+всегда был «готов», очередь больше не читалась, и подтверждение клиента
+(ConfAck на запрос сервера) оставалось непрочитанным: сессия зависала в состоянии
+`CONFIG` и через 20 секунд обрывалась («A timeout on the PPP data transmitting occurred»).
+Сбой зависел от порядка постановки пакетов, поэтому проявлялся случайно.
+
+Исправление: сначала читается очередь приёма, и только если нового пакета нет —
+берётся первый «созревший» отложенный. Проверка на трассировочной сборке: 10/10 успешных
+подключений (до патча — 2/10), на боевой: 8/8 «сырой» L2TP и 6/6 L2TP/IPsec.
+
+Установщик помечает собранную версию файлом `.cslvpn-ppp-fix` (sha256 патча) рядом с
+`vpnserver`. Если метка отсутствует или не совпадает (например, SoftEther поставили
+вручную), установщик пересоберёт сервер. Отключить: `CSLVPN_SE_PATCH=0`.
 
 Бинарники ставятся в `${CMAKE_INSTALL_LIBEXECDIR}/softether/vpnserver` —
 на Debian/Ubuntu это `/usr/local/libexec/softether/vpnserver/vpnserver`
@@ -187,9 +246,32 @@ make -C <src>/build install
 `/etc/cslvpn/server.env`.
 
 ```bash
-sudo ./scripts/install-server.sh              # ставит cmake, собирает SoftEther
+sudo ./scripts/install-server.sh              # ставит cmake, собирает SoftEther с патчем
 sudo ./scripts/install-server.sh --no-softether   # пропустить сборку
 ```
+
+### 5.1.1. Как устроены сети и доступ в LAN
+
+* Каждая сеть панели — одна подсеть. **Нижняя половина** адресов используется WireGuard
+  (шлюз — первый адрес), **верхняя половина** — SoftEther: мост `tap_csl<N>` получает
+  первый адрес верхней половины, виртуальный DHCP хаба выдаёт клиентам остальные адреса
+  (SecureNAT host — последний адрес подсети, NAT в SoftEther выключен, маршрутизирует ядро).
+  Минимальный размер сети для SoftEther — `/28`.
+* `cslvpn-wg-sync` каждые 2 минуты пересобирает цепочки iptables:
+  * `CSLVPN-FWD` (в `FORWARD`): разрешён трафик между интерфейсами VPN-сетей и, при
+    `allow_lan`, в подсети `CSLVPN_LAN_SUBNETS`; остальное — `DROP`;
+  * `CSLVPN-POST` (в `POSTROUTING`): masquerade трафика VPN→LAN при `CSLVPN_LAN_NAT=1`.
+    Без NAT на шлюзе LAN должен быть маршрут в подсети VPN.
+* Правила не сохраняются в `iptables-save`: при перезагрузке их восстановит первый запуск
+  таймера. Проверка:
+
+```bash
+sysctl net.ipv4.ip_forward                       # 1
+iptables -S CSLVPN-FWD; iptables -t nat -S CSLVPN-POST
+ip -4 -o addr show | grep -E 'csl[0-9]+|tap_csl'
+```
+
+Транзит в интернет не предоставляется: `allow_internet` у сетей всегда выключен.
 
 Что даёт SoftEther и что работает без него:
 
@@ -365,6 +447,9 @@ sudo tar czf /root/cslvpn-$(date +%F).tgz /var/lib/cslvpn /etc/cslvpn /etc/wireg
 | SSTP и панель делят 443 | 443/tcp занят Nginx Proxy Manager | SSTP по умолчанию **4443** (`CSLVPN_SSTP_PORT`), в панели порт узловых протоколов не меняется |
 | панель не открывается по домену | в Nginx Proxy Manager прокси на `http://<IP узла>:8080`, WebSocket-поддержка включена, `CSLVPN_TRUSTED_HOSTS=*` |
 | `certbot` не выпустил сертификат | сертификат выписывается в Nginx Proxy Manager (Let's Encrypt, DNS-01/HTTP-01), на узле certbot не нужен |
-| клиенты не подключаются по L2TP | открыть `500/udp`, `4500/udp`, `1701/udp`; в Windows разрешить IPsec-службу |
+| клиенты не подключаются по L2TP | открыть `500/udp`, `4500/udp`; в Windows разрешить IPsec-службу; логин — `uXXXXXXXX@<хаб>`, PSK — `CSLVPN_L2TP_PSK` |
+| L2TP подключается, но через ~20 с обрывается, адрес не получен | установлен SoftEther без патча PPP → `sudo ./scripts/install-server.sh` (пересоберёт) |
+| UDP 500/4500 не слушают | `systemctl restart softether-vpnserver`; настройка IPsec выполняется только после перезапуска |
+| из VPN не пингуется LAN | `CSLVPN_LAN_NAT=1`, `CSLVPN_LAN_SUBNETS` содержит нужную подсеть, у сети включён доступ в LAN; `iptables -S CSLVPN-FWD` |
 | панель отдаёт 500 после обновления | `journalctl -u cslvpn-server`; чаще всего несовпадение схемы БД (пересоздать dev-БД) |
 | SoftEther не отвечает | `systemctl status softether-vpnserver`, логи в `/usr/local/vpnserver/server_log/` |

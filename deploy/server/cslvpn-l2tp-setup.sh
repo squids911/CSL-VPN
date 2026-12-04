@@ -1,18 +1,24 @@
 #!/usr/bin/env bash
-# Установка и настройка нативного L2TP/IPsec на узле CSL-VPN (xl2tpd + strongSwan).
-# Идемпотентно. Вызывается из scripts/install-server.sh и вручную:
+# Настройка L2TP/IPsec на узле CSL-VPN. Идемпотентно. Вызывается из
+# scripts/install-server.sh и вручную:
 #   sudo ./deploy/server/cslvpn-l2tp-setup.sh
 #
-# Что делает:
-#   * ставит xl2tpd и strongSwan (если ещё нет);
-#   * включает charon, PPP-модули, sysctl для L2TP;
-#   * подключает каталоги, куда приложение пишет файлы сетей:
-#       /etc/ipsec.d/cslvpn/*.conf|*.secrets, /etc/xl2tpd/cslvpn.d/*.conf,
-#       /etc/ppp/chap-secrets.d/*;
-#   * открывает UDP 500/4500/1701 в ufw;
-#   * НЕ включает NAT и не проксирует ARP: сеть нужна только для связанности
-#     устройств внутри подсети по IP (решение заказчика от 03.12.2026).
-# Файлы конкретных сетей генерирует приложение (NativeL2TPAdapter) в режиме real.
+# Стек задаётся переменной CSLVPN_L2TP_STACK (как в /etc/cslvpn/server.env):
+#
+#   softether (по умолчанию) — L2TP/IPsec встроен в SoftEther VPN Server:
+#       * xl2tpd и strongSwan останавливаются и отключаются (UDP 500/4500 общий);
+#       * открываются UDP 500/4500; «сырой» L2TP (UDP 1701 без IPsec) закрывается;
+#       * PSK, хаб по умолчанию, хабы и пользователей настраивает cslvpn-wg-sync.
+#
+#   native — xl2tpd + strongSwan (один LNS на одну сеть):
+#       * ставятся xl2tpd и strongSwan, включаются charon, PPP-модули, sysctl;
+#       * подключаются каталоги, куда приложение пишет файлы сетей:
+#           /etc/ipsec.d/cslvpn/*.conf|*.secrets, /etc/xl2tpd/cslvpn.d/*.conf,
+#           /etc/ppp/chap-secrets.d/*;
+#       * открываются UDP 500/4500/1701 в ufw;
+#       * НЕ включает NAT и не проксирует ARP: сеть нужна только для связанности
+#         устройств внутри подсети по IP (решение заказчика от 03.12.2026).
+#       Файлы конкретных сетей генерирует приложение (NativeL2TPAdapter) в режиме real.
 set -Eeuo pipefail
 
 # Кодировка вывода: скрипт ругается по-русски, а PowerShell на той стороне ждёт
@@ -26,6 +32,55 @@ log() { printf '\033[1;34m[l2tp]\033[0m %s\n' "$*"; }
 [[ $EUID -eq 0 ]] || { echo "нужен root (sudo)"; exit 1; }
 
 export DEBIAN_FRONTEND=noninteractive
+STACK="${CSLVPN_L2TP_STACK:-softether}"
+
+# Общие настройки ядра для обоих стеков: rp_filter=2 — свободная маршрутизация
+# ответов клиентам из пула L2TP (адреса SoftEther-клиентов лежат в верхней
+# половине подсети сети, маршрут в нижнюю половину идёт через другой интерфейс).
+cat > /etc/sysctl.d/91-cslvpn-l2tp.conf <<'EOF'
+net.ipv4.conf.all.accept_redirects=0
+net.ipv4.conf.all.send_redirects=0
+net.ipv4.conf.default.rp_filter=2
+net.ipv4.conf.all.rp_filter=2
+EOF
+sysctl --system >/dev/null
+
+# ============================================================ стек SoftEther
+if [[ "$STACK" != "native" ]]; then
+  log "Стек L2TP/IPsec: SoftEther — xl2tpd и strongSwan не используются"
+  for unit in xl2tpd strongswan-starter strongswan strongswan-swanctl; do
+    systemctl disable --now "$unit" 2>/dev/null || true
+  done
+  systemctl reset-failed xl2tpd 2>/dev/null || true
+  pkill -x xl2tpd 2>/dev/null || true
+  pkill -x charon 2>/dev/null || true
+
+  # Файлы сетей нативного стека (если остались от прежней версии) больше не нужны.
+  rm -rf /etc/ipsec.d/cslvpn /etc/xl2tpd/cslvpn.d /etc/ppp/chap-secrets.d 2>/dev/null || true
+
+  # Если NAT для 10.255.0.0/16 остался от предыдущих версий — убираем.
+  IFACE="$(ip route show default | awk '/default/ {print $5; exit}')"
+  if [[ -n "$IFACE" ]]; then
+    while iptables -t nat -C POSTROUTING -s 10.255.0.0/16 -o "$IFACE" -j MASQUERADE 2>/dev/null; do
+      iptables -t nat -D POSTROUTING -s 10.255.0.0/16 -o "$IFACE" -j MASQUERADE || break
+      log "Удалён NAT 10.255.0.0/16 → $IFACE"
+    done
+  fi
+
+  if command -v ufw >/dev/null; then
+    ufw allow 500/udp >/dev/null 2>&1 || true
+    ufw allow 4500/udp >/dev/null 2>&1 || true
+    # L2TP без IPsec не шифрует трафик — SoftEther его не включает, порт закрываем
+    ufw delete allow 1701/udp >/dev/null 2>&1 || true
+  fi
+
+  log "L2TP/IPsec обслуживает SoftEther: UDP 500/4500 (PSK и хабы — cslvpn-wg-sync)"
+  log "Проверка: systemctl status softether-vpnserver · ss -lunp | grep -E ':(500|4500)'"
+  exit 0
+fi
+
+# ============================================================ нативный стек
+log "Стек L2TP/IPsec: нативный (xl2tpd + strongSwan)"
 apt-get install -y -qq xl2tpd strongswan strongswan-pki libcharon-extra-plugins \
     ppp libstrongswan-standard-plugins 2>/dev/null || true
 
@@ -77,17 +132,6 @@ if ! grep -q "cslvpn managed" /etc/ppp/chap-secrets 2>/dev/null; then
     echo 'include /etc/ppp/chap-secrets.d/*'
   } >> /etc/ppp/chap-secrets
 fi
-
-# ---------------------------------------------------------------- ядро/сеть
-cat > /etc/sysctl.d/91-cslvpn-l2tp.conf <<'EOF'
-# Транзит не нужен: сервер только принимает туннели своей подсети.
-# rp_filter=2 — свободная маршрутизация ответов клиентам из пула L2TP.
-net.ipv4.conf.all.accept_redirects=0
-net.ipv4.conf.all.send_redirects=0
-net.ipv4.conf.default.rp_filter=2
-net.ipv4.conf.all.rp_filter=2
-EOF
-sysctl --system >/dev/null
 
 # Если NAT для 10.255.0.0/16 остался от предыдущих версий — убираем.
 IFACE="$(ip route show default | awk '/default/ {print $5; exit}')"

@@ -1,6 +1,7 @@
 [Unit]
-Description=CSL-VPN · применение серверных конфигураций WireGuard
-After=network-online.target cslvpn-server.service
+Description=CSL-VPN · синхронизация сетей (WireGuard, SoftEther, правила пересылки)
+After=network-online.target cslvpn-server.service softether-vpnserver.service
+Wants=softether-vpnserver.service
 
 [Service]
 Type=oneshot

@@ -1,0 +1,78 @@
+From: CSL-VPN <noreply@csl.by>
+Subject: [PATCH] PPP: do not let delayed packets starve the receive tube
+
+SoftEther VPN 5.02.5192, src/Cedar/Proto_PPP.c, PPPGetNextPacket().
+
+When a client's IPCP/IPv6CP Configure-Request is delayed (the server sends its
+own Configure-Request first and re-queues the client's packet with
+DelayTicks = 1), PPPGetNextPacket() returned the delayed packet before polling
+the receive tube. With two delayed packets (IPCP + IPV6CP) one of them always
+has DelayTicks == 0 at the start of a pass, so the tube is never read again:
+the peer's ACK of the server's Configure-Request stays in the tube, IPv4State
+never leaves CONFIG and IPCP never completes. Whether it happens depends on the
+order in which the two packets were queued, which makes the failure
+intermittent (most L2TP sessions with xl2tpd/pppd and Windows clients).
+
+Fix: poll the tube first (non-blocking, as before) and fall back to the first
+delayed packet whose delay has expired only when no new packet was received.
+The ordering of related packets is still handled by
+PPPRelatedPacketComparator().
+
+---
+ src/Cedar/Proto_PPP.c | 25 +++++++++++++++----------
+ 1 file changed, 16 insertions(+), 9 deletions(-)
+
+diff --git a/src/Cedar/Proto_PPP.c b/src/Cedar/Proto_PPP.c
+--- a/src/Cedar/Proto_PPP.c
++++ b/src/Cedar/Proto_PPP.c
+@@ -2657,6 +2657,7 @@
+ PPP_PACKET *PPPGetNextPacket(PPP_SESSION *p)
+ {
+ 	PPP_PACKET *ret = NULL;
++	PPP_DELAYED_PACKET *ready = NULL;
+ 	UINT i = 0;
+ 	if (p->CurrentPacket != NULL)
+ 	{
+@@ -2670,21 +2671,16 @@
+ 		{
+ 			t->DelayTicks--;
+ 		}
+-		else
++		else if (ready == NULL)
+ 		{
+-			ret = t->Packet;
+-			Delete(p->DelayedPackets, t);
+-			Free(t);
+-			break;
++			ready = t;
+ 		}
+ 	}
+ 
+-	if (ret != NULL)
+-	{
+-		p->CurrentPacket = ret;
+-		return ret;
+-	}
+-
++	// Receive new packets first. A delayed packet must never starve the
++	// reception of new packets (e.g. the peer's ACK of our Configure-Request):
++	// with two delayed packets (IPCP + IPV6CP) one of them always had
++	// DelayTicks == 0, so the tube was never read again.
+ 	ret = PPPRecvPacket(p, true);
+ 
+ 	if (ret != NULL && ret->IsControl && ret->Lcp != NULL)
+@@ -2733,6 +2729,14 @@
+ 			ret = NULL;
+ 		}
+ 	}
++
++	// No new packet: process the delayed packet whose delay has expired
++	if (ret == NULL && ready != NULL)
++	{
++		ret = ready->Packet;
++		Delete(p->DelayedPackets, ready);
++		Free(ready);
++	}
+ 
+ 	p->CurrentPacket = ret;
+ 	return ret;

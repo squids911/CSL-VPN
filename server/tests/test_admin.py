@@ -202,13 +202,24 @@ class TestMasterPasswordAdmin:
         r = admin_client.post("/networks", data={
             "name": "Сеть-с-паролем", "cidr": "10.236.0.0/24", "csrf": csrf,
             "master_password": "OFFICE-PASS-1", "master_password_hint": "в конверте",
-            "protocols": ["wireguard", "l2tp-ipsec"],
+            "protocols": ["wireguard", "softether-sstp"],
         }, follow_redirects=False)
         assert r.status_code == 303
         net = db.scalar(select(Network).where(Network.name == "Сеть-с-паролем"))
         assert net.master_password_hash
         protos = {l.protocol for l in db.scalars(select(Listener).where(Listener.network_id == net.id))}
-        assert protos == {"wireguard", "l2tp-ipsec"}
+        assert protos == {"wireguard", "softether-sstp"}
+
+    def test_create_network_drops_l2tp_of_inactive_stack(self, admin_client, csrf, db):
+        """Стек SoftEther: нативный L2TP из формы молча убирается (UDP 500/4500 общий)."""
+        r = admin_client.post("/networks", data={
+            "name": "Стек-SoftEther", "cidr": "10.237.0.0/24", "csrf": csrf,
+            "protocols": ["wireguard", "softether-l2tp", "l2tp-ipsec"],
+        }, follow_redirects=False)
+        assert r.status_code == 303
+        net = db.scalar(select(Network).where(Network.name == "Стек-SoftEther"))
+        protos = {l.protocol for l in db.scalars(select(Listener).where(Listener.network_id == net.id))}
+        assert protos == {"wireguard", "softether-l2tp"}
 
     def test_csrf_required_for_password_change(self, admin_client, db):
         net = create_network(db, name="CSRF-пароль", cidr="10.244.0.0/24", admin="test")
