@@ -9,6 +9,8 @@
   GET  /api/v1/peers                         участники сети (имя, адрес, онлайн)
   GET  /api/v1/speedtest/down?size=N         поток байт для замера скорости до сервера
   POST /api/v1/speedtest/up                  приём потока байт (замер скорости от клиента)
+  GET  /api/v1/client-version                актуальная версия клиента и постоянные ссылки
+  POST /api/v1/logs                          приём журнала клиента для диагностики
 
 Административные маршруты (требуют Bearer-токен администратора): /api/admin/*
 """
@@ -26,6 +28,7 @@ from sqlalchemy.orm import Session
 
 from .config import settings
 from .db import get_db
+from .downloads import LATEST_PREFIX, latest as latest_artifacts
 from .models import EnrollmentToken, Listener, Member, Network, NetworkRequest, User, utcnow
 from .protocols import ALL_PROTOCOLS, NATIVE_PROTOCOLS, PROTOCOL_LABELS, SOFTETHER_PROTOCOLS
 from .security import client_agent_auth, verify_api_token
@@ -471,6 +474,78 @@ async def speedtest_up(
         if total > SPEEDTEST_MAX_BYTES * 4:
             raise HTTPException(413, "Слишком большой объём")
     return {"bytes": total, "seconds": round(time.perf_counter() - started, 6)}
+
+
+@router.get("/client-version")
+def client_version() -> dict:
+    """Актуальная версия клиента из каталога выгрузки (публично, без токена).
+
+    Клиент сравнивает со своей версией и предлагает обновление; ссылки на
+    установщики — постоянные /download/latest/<тип>.
+    """
+    artifacts = latest_artifacts(settings.downloads_dir)
+    versions = [a.version for a in artifacts.values() if a.version]
+    version = ".".join(str(n) for n in max(versions)) if versions else settings.client_version
+    return {
+        "version": version,
+        "downloads": {
+            kind: {"version": a.version_text or version, "url": f"{LATEST_PREFIX}/{kind}",
+                   "bytes": a.size}
+            for kind, a in artifacts.items()
+        },
+    }
+
+
+# Журналы клиентов: до 1 МБ за раз, храним последние 10 файлов на устройство.
+LOG_UPLOAD_MAX_BYTES = 1024 * 1024
+LOG_KEEP_PER_MEMBER = 10
+
+
+def _member_log_dir(member_id: int) -> str:
+    import os as _os
+
+    return _os.path.join(str(settings.data_dir), "client-logs", str(member_id))
+
+
+@router.post("/logs")
+async def upload_log(
+    request: Request,
+    reason: str = Query(default="manual", max_length=16),
+    subject: str = Depends(client_agent_auth),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Принимает журнал клиента (текст) и сохраняет для диагностики админом."""
+    member = _member_from_subject(db, subject)
+    import re as _re
+
+    reason = _re.sub(r"[^a-z0-9_-]", "", reason.lower()) or "manual"
+    body = await request.body()
+    if not body:
+        raise HTTPException(422, "Пустой журнал")
+    if len(body) > LOG_UPLOAD_MAX_BYTES:
+        raise HTTPException(413, f"Журнал больше {LOG_UPLOAD_MAX_BYTES // 1024} КБ — пришлите хвост")
+    directory = _member_log_dir(member.id)
+    os.makedirs(directory, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    name = f"{stamp}_{reason}.log"
+    path = os.path.join(directory, name)
+    header = (
+        f"# CSL-VPN client log · member={member.id} host={member.hostname} "
+        f"ip={member.vpn_ip} · reason={reason} · received={stamp}\n"
+    ).encode()
+    with open(path, "wb") as fh:
+        fh.write(header + body)
+    # ротация: оставляем последние LOG_KEEP_PER_MEMBER файлов
+    files = sorted(
+        (f for f in os.listdir(directory) if f.endswith(".log")),
+        key=lambda f: os.path.getmtime(os.path.join(directory, f)),
+    )
+    for old_name in files[:-LOG_KEEP_PER_MEMBER]:
+        try:
+            os.remove(os.path.join(directory, old_name))
+        except OSError:
+            pass
+    return {"ok": True, "stored_bytes": len(body), "file": name}
 
 
 @router.get("/android/provisioning")

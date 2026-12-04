@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Журнал устройства{% endblock %}
+{% block heading %}Журнал устройства{% endblock %}
+{% block content %}
+<section class="card">
+  <p class="kv"><span>Устройство</span><a href="/members/{{ member.id }}">{{ member.hostname }}</a></p>
+  <p class="kv"><span>Файл</span><code class="mono">{{ filename }}</code></p>
+  <p class="kv"><span>Размер</span>{{ size|bytes }}</p>
+  <p>
+    <a class="btn small" href="/members/{{ member.id }}/logs/{{ filename }}?download=1">Скачать</a>
+    <a class="btn small" href="/members/{{ member.id }}">← к устройству</a>
+  </p>
+  <pre class="mono" style="max-height:70vh; overflow:auto; white-space:pre-wrap">{{ log_text }}</pre>
+</section>
+{% endblock %}

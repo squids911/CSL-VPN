@@ -172,9 +172,43 @@ def main() -> int:
     settings = dialogs.SettingsDialog(window.core, window)
     settings.debug.setChecked(True)
     settings.interval.setValue(20)
+    settings.level.setCurrentText("TRACE")
     settings.accept()
     check(state.debug_mode is True and state.peers_interval == 20, "настройки сохранены в профиль")
+    check(state.log_level == "TRACE" and window.core.log.min_level == "TRACE",
+          "уровень журнала применён к ядру")
     window._apply_debug(state.debug_mode)
+
+    print("Обновление клиента")
+    from cslvpn_client.updater import UpdateInfo
+
+    info = UpdateInfo(available=True, version="9.9.9", current="0.3.0",
+                      url="http://127.0.0.1/download/latest/windows-setup", size=95_000_000)
+    window._on_update_info(info)
+    app.processEvents()
+    check(window.update_pill.isVisible() and "9.9.9" in window.update_pill.text(),
+          "пилюля обновления появилась в верхней панели")
+    check(state.last_notified_version == "9.9.9", "версия запомнена (трей напомнит один раз)")
+    window._on_update_info(info)
+    app.processEvents()  # повторное событие той же версии — без повторного напоминания
+    dialog = dialogs.UpdateDialog(window.core, info, window)
+    dialog.show()
+    app.processEvents()
+    if SHOTS:
+        dialog.grab().save(str(Path(SHOTS) / "dlg-обновление.png"))
+    dialog.close()
+    info_none = UpdateInfo(available=False, version="0.3.0", current="0.3.0")
+    window._on_update_info(info_none)
+    app.processEvents()
+    check(window.update_pill.isVisible() is False, "пилюля скрывается, если версия актуальна")
+
+    print("Настройки: отправка журнала и уровни")
+    settings2 = dialogs.SettingsDialog(window.core, window)
+    check(settings2.level.count() == 5, "в выборе уровня журнала 5 значений")
+    buttons = [b.text() for b in settings2.findChildren(QPushButton)]
+    check("Отправить журнал на сервер" in buttons, "кнопка отправки журнала на сервер есть")
+    check("Проверить обновление" in buttons, "кнопка проверки обновления есть")
+    settings2.close()
 
     print("Кнопка питания и завершение")
     buttons = [b for b in window.findChildren(QPushButton) if b.text() == "Отключить"]

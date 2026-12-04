@@ -68,6 +68,28 @@
   </div>
 
   <div class="card">
+    <h2>Журналы устройства</h2>
+    <p class="hint">Клиент присылает журнал кнопкой «Отправить журнал на сервер» (настройки → debug mode)
+       или автоматически при ошибке подключения. Хранятся последние 10 файлов.</p>
+    <table class="table">
+      <thead><tr><th>Когда</th><th>Причина</th><th>Размер</th><th></th></tr></thead>
+      <tbody>
+      {% for log in client_logs %}
+        <tr>
+          <td class="mono">{{ log.mtime.strftime('%Y-%m-%d %H:%M:%S') }} UTC</td>
+          <td>{{ 'авто: ошибка подключения' if '_error' in log.name else 'вручную' }}</td>
+          <td>{{ log.size|bytes }}</td>
+          <td><a class="btn small" href="/members/{{ member.id }}/logs/{{ log.name }}">Смотреть</a>
+              <a class="btn small" href="/members/{{ member.id }}/logs/{{ log.name }}?download=1">Скачать</a></td>
+        </tr>
+      {% else %}
+        <tr><td colspan="4" class="empty">Журналов пока нет — клиент ещё не присылал.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <div class="card">
     <h2>Конфигурации клиента</h2>
     <p class="hint">Готовые профили под каждый включённый в сети протокол. Приватный ключ WireGuard показывается только при создании/перевыпуске — здесь доступны профили с уже установленным секретом только для SoftEther.</p>
     {% for proto, item in bundle.configs.items() %}

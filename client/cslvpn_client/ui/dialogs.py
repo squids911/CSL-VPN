@@ -16,10 +16,11 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDia
 
 from ..api import ApiError
 from ..settings import APP_NAME, CLIENT_VERSION, PROTOCOLS, data_dir, is_windows
+from ..logs import LEVEL_NAMES
 from ..tunnel import (SOFTETHER_WINDOWS_URL, WIREGUARD_WINDOWS_URL, dry_run, hidden_subprocess_kwargs,
                       is_admin, platform_banner,
                       protocol_label, softether_vpncmd, wireguard_exe)
-from .theme import ACCENT, GREEN, MUTED, RED, YELLOW
+from .theme import ACCENT, GREEN, RED, YELLOW
 
 
 class Invoker(QObject):
@@ -36,10 +37,10 @@ def run_async(fn, *args, invoker: Invoker, on_done=None, on_error=None) -> None:
             result = fn(*args)
         except Exception as exc:  # noqa: BLE001 — любая ошибка уходит в on_error
             if on_error is not None:
-                invoker.invoke.emit(lambda: on_error(exc))
+                invoker.invoke.emit(lambda exc=exc: on_error(exc))
             return
         if on_done is not None:
-            invoker.invoke.emit(lambda: on_done(result))
+            invoker.invoke.emit(lambda result=result: on_done(result))
 
     threading.Thread(target=worker, daemon=True).start()
 
@@ -381,6 +382,8 @@ class SettingsDialog(QDialog):
     def __init__(self, core, parent: QWidget | None = None):
         super().__init__(parent)
         self.core = core
+        self.invoker = Invoker()
+        self.invoker.invoke.connect(lambda fn: fn())
         state = core.state
         self.setWindowTitle(f"{APP_NAME} — настройки")
         self.setMinimumWidth(520)
@@ -403,16 +406,50 @@ class SettingsDialog(QDialog):
         self.debug = QCheckBox("Debug mode — показывать панель логов и писать журнал в файл")
         self.debug.setChecked(state.debug_mode)
         logs_layout.addWidget(self.debug)
+        level_row = QHBoxLayout()
+        level_row.addWidget(QLabel("Уровень детализации:"))
+        self.level = QComboBox()
+        self.level.addItems(list(LEVEL_NAMES))
+        self.level.setCurrentText(state.log_level)
+        self.level.setToolTip("TRACE — максимум деталей (команды, ответы API),\n"
+                              "ERROR — только ошибки. Влияет на файл и отправку на сервер.")
+        level_row.addWidget(self.level)
+        level_row.addStretch(1)
+        logs_layout.addLayout(level_row)
         row = QHBoxLayout()
         open_dir = QPushButton("Открыть папку журнала")
         open_dir.clicked.connect(self._open_log_dir)
         export = QPushButton("Экспорт журнала…")
         export.clicked.connect(self._export)
+        send = QPushButton("Отправить журнал на сервер")
+        send.setToolTip("Журнал (без паролей и токенов) уйдёт на сервер и появится\n"
+                        "в панели администратора: Устройства → <это устройство> → Журналы.")
+        send.clicked.connect(self._send_log)
         row.addWidget(open_dir)
         row.addWidget(export)
+        row.addWidget(send)
         row.addStretch(1)
         logs_layout.addLayout(row)
         root.addWidget(logs)
+
+        update_box = QGroupBox("Обновление")
+        update_layout = QVBoxLayout(update_box)
+        row = QHBoxLayout()
+        row.addWidget(QLabel(f"Текущая версия: <b>{CLIENT_VERSION}</b>"))
+        self.update_status = QLabel("")
+        self.update_status.setObjectName("muted")
+        row.addWidget(self.update_status, 1)
+        check = QPushButton("Проверить обновление")
+        check.clicked.connect(lambda: self._check_update(check))
+        row.addWidget(check)
+        self.update_btn = QPushButton("Скачать и обновить")
+        self.update_btn.setObjectName("accent")
+        self.update_btn.setVisible(False)
+        self.update_btn.clicked.connect(self._run_update)
+        row.addWidget(self.update_btn)
+        update_layout.addLayout(row)
+        self._update_info = None
+        root.addWidget(update_box)
 
         behavior = QGroupBox("Поведение")
         behavior_layout = QVBoxLayout(behavior)
@@ -454,10 +491,62 @@ class SettingsDialog(QDialog):
             return
         QMessageBox.information(self, APP_NAME, f"Журнал сохранён: {name}")
 
+    def _send_log(self) -> None:
+        btn = self.sender()
+        if btn is not None:
+            btn.setEnabled(False)
+            btn.setText("Отправка…")
+
+        def done(ok, message):
+            if btn is not None:
+                btn.setEnabled(True)
+                btn.setText("Отправить журнал на сервер")
+            (QMessageBox.information if ok else QMessageBox.warning)(
+                self, APP_NAME, message)
+
+        def worker():
+            try:
+                result = self.core.upload_logs(reason="manual")
+                return True, (f"Журнал отправлен ({result.get('stored_bytes', 0)} байт).\n"
+                              "Администратор увидит его на странице устройства в панели.")
+            except ApiError as exc:
+                return False, str(exc)
+
+        run_async(worker, invoker=self.invoker, on_done=lambda r: done(*r),
+                  on_error=lambda e: done(False, str(e)))
+
+    def _check_update(self, btn) -> None:
+        btn.setEnabled(False)
+        self.update_status.setText("Проверяю…")
+        self.update_btn.setVisible(False)
+
+        def done(info):
+            btn.setEnabled(True)
+            self._update_info = info
+            self.update_status.setText(info.summary)
+            if info.available and info.url:
+                self.update_btn.setText(f"Скачать и обновить до {info.version}")
+                self.update_btn.setVisible(True)
+
+        def failed(exc):
+            btn.setEnabled(True)
+            self.update_status.setText(f"Ошибка проверки: {exc}")
+
+        run_async(self.core.check_update, invoker=self.invoker, on_done=done, on_error=failed)
+
+    def _run_update(self) -> None:
+        info = self._update_info
+        if info is None or not info.url:
+            return
+        dialog = UpdateDialog(self.core, info, self)
+        dialog.exec()
+
     def accept(self) -> None:
         state = self.core.state
         self.core.set_server(self.server.text().strip() or state.server)
         state.debug_mode = self.debug.isChecked()
+        state.log_level = self.level.currentText()
+        self.core.log.set_level(state.log_level)
         state.auto_connect = self.auto_connect.isChecked()
         state.auto_reconnect = self.auto_reconnect.isChecked()
         state.minimize_to_tray = self.tray.isChecked()
@@ -815,3 +904,110 @@ class AboutDialog(QDialog):
         box.button(QDialogButtonBox.StandardButton.Ok).setText("Закрыть")
         box.accepted.connect(self.accept)
         root.addWidget(box)
+
+
+class UpdateDialog(QDialog):
+    """Скачивание и установка новой версии клиента.
+
+    Windows: качает Setup.exe по постоянной ссылке и запускает мастер —
+    приложение закрывается, установщик обновляет его. Linux: пакет качается
+    и открывается папка с ним (установка штатным apt/dnf).
+    """
+
+    def __init__(self, core, info, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.core = core
+        self.info = info
+        self.invoker = Invoker()
+        self.invoker.invoke.connect(lambda fn: fn())
+        self._path: Path | None = None
+        self.setWindowTitle(f"{APP_NAME} — обновление")
+        self.setMinimumWidth(460)
+        root = QVBoxLayout(self)
+        root.setSpacing(10)
+        title = QLabel(f"<b>{info.current}</b> → <b style='color:{GREEN}'>{info.version}</b>")
+        root.addWidget(title)
+        if info.size:
+            root.addWidget(_muted(f"Размер загрузки: ~{info.size / 1048576:.0f} МБ"))
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
+        self.progress.setVisible(False)
+        root.addWidget(self.progress)
+        self.status = _muted("Установщик будет скачан с сервера и запущен: "
+                             "приложение закроется, мастер проведёт обновление.")
+        self.status.setWordWrap(True)
+        root.addWidget(self.status)
+        box = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        self.go = QPushButton("Скачать и обновить")
+        self.go.setObjectName("accent")
+        self.go.clicked.connect(self._step)
+        box.addButton(self.go, QDialogButtonBox.ButtonRole.AcceptRole)
+        box.button(QDialogButtonBox.StandardButton.Cancel).setText("Отмена")
+        box.rejected.connect(self.reject)
+        root.addWidget(box)
+
+    def _step(self) -> None:
+        if self._path is None:
+            self._start_download()
+        else:
+            self._install()
+
+    def _start_download(self) -> None:
+        self.go.setEnabled(False)
+        self.progress.setVisible(True)
+        self.progress.setRange(0, 0)  # прогресс неизвестен → «змейка»
+        self.status.setText("Скачиваю установщик…")
+
+        def progress(done: int, total: int) -> None:
+            if total > 0:
+                self.invoker.invoke.emit(lambda: self._progress(done, total))
+
+        def worker() -> Path:
+            from ..updater import download
+
+            return download(self.info.url, progress=progress)
+
+        run_async(worker, invoker=self.invoker, on_done=self._downloaded, on_error=self._failed)
+
+    def _progress(self, done: int, total: int) -> None:
+        if self.progress.maximum() == 0:
+            self.progress.setRange(0, 100)
+        self.progress.setValue(min(100, int(done * 100 / total)))
+        self.status.setText(f"Скачиваю установщик… {done / 1048576:.0f} / {total / 1048576:.0f} МБ")
+
+    def _failed(self, exc: Exception) -> None:
+        self.progress.setVisible(False)
+        self.status.setText(f"Не удалось скачать: {exc}")
+        self.go.setEnabled(True)
+
+    def _downloaded(self, path: Path) -> None:
+        self._path = path
+        self.progress.setRange(0, 100)
+        self.progress.setValue(100)
+        if is_windows():
+            self.status.setText(f"Скачано: {path}\nЗапустится мастер установки — "
+                                "приложение закроется.")
+            self.go.setText("Запустить установщик и выйти")
+        else:
+            self.status.setText(f"Пакет скачан: {path}\n"
+                                f"Установите: sudo apt install {path.name} "
+                                "(для Rocky: sudo dnf install)")
+            self.go.setText("Открыть папку с пакетом")
+        self.go.setEnabled(True)
+
+    def _install(self) -> None:
+        from ..updater import launch_installer
+
+        try:
+            launch_installer(self._path)
+        except OSError as exc:
+            self.status.setText(f"Не удалось запустить установщик: {exc}")
+            return
+        if is_windows():
+            window = self.parent()
+            if hasattr(window, "_really_quit"):
+                window._really_quit = True  # выход без сворачивания в трей
+            QApplication.quit()
+        else:
+            self.accept()

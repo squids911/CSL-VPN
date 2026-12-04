@@ -4,7 +4,7 @@ from __future__ import annotations
 import csv
 import io
 import secrets
-from datetime import timedelta
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
@@ -788,7 +788,56 @@ def member_detail(
         request,
         "member_detail.html",
         _ctx(request, admin, "members", member=member, bundle=bundle, networks=nets,
+             client_logs=_client_logs(member.id),
              sealed_hint="Секреты SoftEther хранятся в зашифрованном виде; перевыпуск — кнопкой ниже."),
+    )
+
+
+def _client_logs_dir(member_id: int) -> Path:
+    return Path(settings.data_dir) / "client-logs" / str(member_id)
+
+
+def _client_logs(member_id: int) -> list[dict]:
+    """Журналы, присланные клиентом (кнопка «Отправить журнал» / авто при ошибке)."""
+    directory = _client_logs_dir(member_id)
+    out: list[dict] = []
+    try:
+        names = sorted(directory.glob("*.log"), key=lambda p: p.stat().st_mtime, reverse=True)
+    except OSError:
+        return out
+    for path in names[:20]:
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        out.append({"name": path.name, "size": stat.st_size,
+                    "mtime": datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc)})
+    return out
+
+
+@web.get("/members/{member_id}/logs/{filename}", response_class=HTMLResponse)
+def member_log_view(
+    member_id: int, filename: str, request: Request,
+    admin: AdminUser = Depends(current_admin), download: int = 0,
+    db: Session = Depends(get_db),
+):
+    """Просмотр присланного журнала (только админ; ?download=1 — файлом)."""
+    member = db.get(Member, member_id)
+    if member is None:
+        raise HTTPException(404, "Устройство не найдено")
+    safe = Path(filename).name
+    path = (_client_logs_dir(member_id) / safe).resolve()
+    if not str(path).startswith(str(_client_logs_dir(member_id).resolve())) or not path.exists():
+        raise HTTPException(404, "Файл не найден")
+    raw = path.read_bytes()
+    if download:
+        return Response(raw, media_type="text/plain; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{safe}"'})
+    text = raw.decode("utf-8", errors="replace")
+    return templates.TemplateResponse(
+        request, "member_log.html",
+        _ctx(request, admin, "members", member=member, filename=safe, log_text=text,
+             size=len(raw)),
     )
 
 

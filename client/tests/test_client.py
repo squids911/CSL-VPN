@@ -6,7 +6,6 @@
 import os
 import socket
 import sys
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -622,3 +621,100 @@ class TestProtocolList:
         if "softether-sstp" in info:
             assert info["softether-sstp"]["port"] != 443  # 443 занят NPM
         assert info["wireguard"]["network_cidr"] == nets[0]["cidr"]
+
+
+class TestLogLevels:
+    def test_five_levels_ordered(self):
+        from cslvpn_client.logs import LEVELS, LEVEL_NAMES
+
+        assert list(LEVEL_NAMES) == ["TRACE", "DEBUG", "INFO", "WARN", "ERROR"]
+        assert [LEVELS[name] for name in LEVEL_NAMES] == sorted(LEVELS.values())
+
+    def test_min_level_filters_file(self, tmp_path):
+        from cslvpn_client.logs import ClientLog
+
+        log = ClientLog()
+        log.set_debug(True, tmp_path)
+        log.set_level("WARN")
+        log.trace("t", "трассировка")
+        log.debug_("t", "отладка")
+        log.warn("t", "внимание")
+        log.error("t", "ошибка")
+        text = log.file_path.read_text(encoding="utf-8")
+        assert "трассировка" not in text and "отладка" not in text
+        assert "внимание" in text and "ошибка" in text
+        log.set_level("TRACE")
+        log.trace("t", "теперь видно")
+        assert "теперь видно" in log.file_path.read_text(encoding="utf-8")
+        log.set_debug(False)
+
+    def test_as_text_respects_level(self):
+        from cslvpn_client.logs import ClientLog
+
+        log = ClientLog()
+        log.trace("t", "мелочь")
+        log.error("t", "важное")
+        log.set_level("ERROR")
+        text = log.as_text()
+        assert "важное" in text and "мелочь" not in text
+        assert "мелочь" in log.as_text(respect_level=False)
+
+
+class TestUpdater:
+    def test_parse_version(self):
+        from cslvpn_client.updater import parse_version
+
+        assert parse_version("0.3.0") == (0, 3, 0)
+        assert parse_version("v1.2.3.4-beta") == (1, 2, 3, 4)
+        assert parse_version("") == ()
+
+    def test_is_newer(self):
+        from cslvpn_client.updater import is_newer
+
+        assert is_newer("0.3.0", "0.2.1")
+        assert not is_newer("0.2.1", "0.3.0")
+        assert not is_newer("0.3.0", "0.3.0")
+        assert is_newer("0.3.1", "0.3")
+        assert not is_newer("", "0.3.0")
+
+    def test_check_against_stand(self, api):
+        """Стенд без выложенных сборок → сервер отвечает версией из настроек."""
+        from cslvpn_client.updater import check
+
+        info = check(api, current="0.3.0")
+        assert info.error == ""
+        assert info.version  # какая-то версия есть всегда
+        assert info.available is False  # 0.1.0 (настройки сервера) не новее 0.3.0
+
+
+class TestDiagnostics:
+    def test_upload_requires_enrollment(self, core):
+        import pytest as _pytest
+
+        from cslvpn_client.api import ApiError
+
+        with _pytest.raises(ApiError):
+            core.upload_logs()
+
+    def test_upload_to_stand(self, core):
+        nets = _open_networks(core)
+        res = _enroll(core, nets[0])
+        core.log.info("test", "диагностическая запись")
+        result = core.upload_logs(reason="manual")
+        assert result["ok"] is True and result["stored_bytes"] > 0
+        assert result["file"].endswith("_manual.log")
+        del res
+
+    def test_auto_upload_only_in_debug(self, core):
+        nets = _open_networks(core)
+        _enroll(core, nets[0])
+        slug = nets[0]["slug"]
+        core.state.debug_mode = False
+        core._auto_upload_log(slug)
+        assert slug not in core._log_sent_at  # не отправляли
+        core.state.debug_mode = True
+        core._auto_upload_log(slug)
+        assert slug in core._log_sent_at      # поставлено в очередь
+        sent = list(core._log_sent_at)
+        core._auto_upload_log(slug)           # повтор — кулдаун
+        assert core._log_sent_at[slug] == core._log_sent_at[sent[0]]

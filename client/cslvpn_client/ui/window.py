@@ -24,10 +24,10 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QHB
 
 from ..core import ClientCore, Status
 from ..settings import APP_NAME, CLIENT_VERSION, data_dir, hostname, is_windows
-from ..tunnel import dry_run, platform_banner, protocol_label
+from ..tunnel import dry_run, protocol_label
 from .dialogs import (AboutDialog, AddNetworkDialog, Invoker, NetworkDialog, SettingsDialog,
                       SpeedTestDialog, run_async)
-from .theme import ACCENT, BG2, FG, GREEN, LEVEL_COLORS, MUTED, RED, STYLESHEET, YELLOW, protocol_color
+from .theme import ACCENT, BG2, FG, GREEN, LEVEL_COLORS, MUTED, RED, STYLESHEET, protocol_color
 from .widgets import FlowLayout, NetworkSection, PcCard, Pill
 
 
@@ -42,6 +42,8 @@ class Bridge(QObject):
     listener = Signal(str, bool, str)
     log = Signal(str, str)
     invoke = Signal(object)
+    update_info = Signal(object)     # UpdateInfo — проверка обновления завершена
+    log_sent = Signal(bool, str)     # (ok, message) — журнал ушёл на сервер
 
 
 def make_icon(state: str = "off") -> QIcon:
@@ -93,6 +95,7 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._build_tray()
         self._restore_geometry()
+        self.log.set_level(self.state.log_level)
         self._apply_debug(self.state.debug_mode)
         self._rebuild_sections()
         self._refresh_top()
@@ -100,6 +103,12 @@ class MainWindow(QMainWindow):
         self.probe_timer.setInterval(max(5, self.state.peers_interval) * 1000)
         self.probe_timer.timeout.connect(self._probe_peers)
         self.probe_timer.start()
+        self._update_info = None
+        self.update_timer = QTimer(self)
+        self.update_timer.setInterval(24 * 3600 * 1000)  # раз в сутки
+        self.update_timer.timeout.connect(self._check_update_bg)
+        self.update_timer.start()
+        QTimer.singleShot(20_000, self._check_update_bg)  # и вскоре после запуска
         if setup_only or not self.state.enrolled:
             QTimer.singleShot(250, self._add_network)
         elif self.state.auto_connect and not tray_only:
@@ -120,6 +129,7 @@ class MainWindow(QMainWindow):
         events.on_error = lambda msg: self.bridge.error.emit(msg)
         events.on_enrolled = lambda res: self.bridge.enrolled.emit(res)
         events.on_listener = lambda slug, ok, msg: self.bridge.listener.emit(slug, ok, msg)
+        events.on_log_sent = lambda ok, msg: self.bridge.log_sent.emit(ok, msg)
         self.log.subscribe(lambda rec: self.bridge.log.emit(rec.level, rec.formatted()))
         b = self.bridge
         b.status.connect(self._on_status)
@@ -130,6 +140,8 @@ class MainWindow(QMainWindow):
         b.listener.connect(self._on_listener)
         b.log.connect(self._on_log)
         b.invoke.connect(lambda fn: fn())
+        b.update_info.connect(self._on_update_info)
+        b.log_sent.connect(self._on_log_sent)
 
     # ------------------------------------------------------------------ #
     # Интерфейс
@@ -154,6 +166,13 @@ class MainWindow(QMainWindow):
         top.addWidget(caption)
         self.proto_box = FlowLayout(spacing=6)
         top.addLayout(self.proto_box, 1)
+        self.update_pill = QPushButton("")
+        self.update_pill.setObjectName("accent")
+        self.update_pill.setStyleSheet("padding: 3px 10px; border-radius: 11px; font-weight: 600;")
+        self.update_pill.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.update_pill.setVisible(False)
+        self.update_pill.clicked.connect(self._open_update_dialog)
+        top.addWidget(self.update_pill, 0, Qt.AlignmentFlag.AlignTop)
         root.addWidget(self.topbar)
 
         content = QWidget()
@@ -202,7 +221,7 @@ class MainWindow(QMainWindow):
         title = QLabel("Журнал")
         title.setObjectName("muted")
         self.level = QComboBox()
-        for name in ("Все", "DEBUG", "INFO", "WARN", "ERROR"):
+        for name in ("Все", "TRACE", "DEBUG", "INFO", "WARN", "ERROR"):
             self.level.addItem(name)
         self.level.setFixedWidth(84)
         self.level.currentTextChanged.connect(lambda _t: self._refill_log())
@@ -245,6 +264,8 @@ class MainWindow(QMainWindow):
         bar = self.menuBar()
         system = bar.addMenu("Система")
         system.addAction(QAction("Настройки…", self, triggered=self._open_settings))
+        system.addAction(QAction("Проверить обновление…", self,
+                                 triggered=self._check_update_manual))
         system.addAction(QAction("Открыть папку профилей", self, triggered=self._open_data_dir))
         system.addSeparator()
         system.addAction(QAction("Выход", self, triggered=self._quit))
@@ -430,7 +451,7 @@ class MainWindow(QMainWindow):
         selected = self.level.currentText()
         if selected == "Все":
             return True
-        order = {"DEBUG": 10, "INFO": 20, "WARN": 30, "ERROR": 40}
+        order = {"TRACE": 5, "DEBUG": 10, "INFO": 20, "WARN": 30, "ERROR": 40}
         return order.get(level, 20) >= order.get(selected, 10)
 
     def _append_log(self, level: str, text: str) -> None:
@@ -660,6 +681,72 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ #
     # Уведомления и завершение
     # ------------------------------------------------------------------ #
+    # ------------------------------------------------------------------ #
+    # Обновление клиента
+    # ------------------------------------------------------------------ #
+    def _check_update_bg(self) -> None:
+        """Фоновая проверка версии (без всплывающих окон — только напоминание)."""
+        import threading
+
+        if dry_run():
+            return
+
+        def worker() -> None:
+            info = self.core.check_update()
+            self.bridge.update_info.emit(info)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _check_update_manual(self) -> None:
+        """Ручная проверка из меню: показывает результат в любом случае."""
+        import threading
+
+        def worker() -> None:
+            info = self.core.check_update()
+            self.bridge.update_info.emit(info)
+            self.bridge.invoke.emit(lambda: self._show_update_result(info))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _show_update_result(self, info) -> None:
+        if info.error:
+            QMessageBox.warning(self, APP_NAME, info.summary)
+        elif info.available:
+            self._open_update_dialog()
+        else:
+            QMessageBox.information(self, APP_NAME, info.summary)
+
+    def _on_update_info(self, info) -> None:
+        self._update_info = info
+        if not info.available:
+            self.update_pill.setVisible(False)
+            return
+        self.update_pill.setText(f"⬆ {info.version}")
+        self.update_pill.setToolTip(f"Доступна новая версия {info.version} "
+                                    f"(установлена {info.current}). Нажмите, чтобы обновить.")
+        self.update_pill.setVisible(True)
+        # напоминаем один раз на версию: в приложении (пилюля) и из трея
+        if info.version != self.state.last_notified_version:
+            self.state.last_notified_version = info.version
+            self.state.save()
+            self._notify("Обновление",
+                         f"Вышла новая версия {info.version} — нажмите «⬆ {info.version}» "
+                         "вверху окна или «Система → Проверить обновление».")
+            self.log.info("gui", f"доступна новая версия клиента: {info.version}")
+
+    def _open_update_dialog(self) -> None:
+        info = self._update_info
+        if info is None or not info.available:
+            self._check_update_manual()
+            return
+        from .dialogs import UpdateDialog
+
+        UpdateDialog(self.core, info, self).exec()
+
+    def _on_log_sent(self, ok: bool, message: str) -> None:
+        self.log.info("gui", message)
+        self._notify("Диагностика", message)
+
     def _notify(self, title: str, text: str) -> None:
         if not self.state.notifications or self.tray is None or dry_run():
             return

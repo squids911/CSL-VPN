@@ -11,6 +11,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .api import ApiError, ServerApi
 from .logs import ClientLog
@@ -19,6 +20,9 @@ from .settings import (ClientState, NetworkProfile, data_dir, device_id, hostnam
 from .speedtest import PeerListener, peer_test, probe, server_test
 from .tunnel import (WIREGUARD_WINDOWS_URL, adapter_ip, dry_run, is_admin, make_tunnel,
                      set_tunnel_logger, wireguard_exe)
+
+if TYPE_CHECKING:
+    from .updater import UpdateInfo
 
 RECONNECT_DELAYS = (5, 10, 20, 40, 60)
 MAX_RECONNECT_ATTEMPTS = len(RECONNECT_DELAYS)
@@ -35,6 +39,7 @@ class ClientEvents:
     on_stats: object = None         # (slug, stats)
     on_peers: object = None         # (slug, peers_data)
     on_listener: object = None      # (slug, running, message)
+    on_log_sent: object = None      # (ok, message) — журнал ушёл на сервер
 
 
 @dataclass
@@ -80,6 +85,7 @@ class ClientCore:
         self.state = state or ClientState.load()
         self.events = events or ClientEvents()
         self.log = log or ClientLog()
+        self._log_sent_at: dict[str, float] = {}
         self.api = ServerApi(self.state.server, log=self.log)
         self.heartbeat_interval = heartbeat_interval
         self.sessions: dict[str, NetworkSession] = {}
@@ -366,6 +372,63 @@ class ClientCore:
         del profile
         return tunnel, None
 
+    # ------------------------------------------------------------------ #
+    # Диагностика: отправка журнала на сервер
+    # ------------------------------------------------------------------ #
+    def upload_logs(self, reason: str = "manual") -> dict:
+        """Отправляет журнал на сервер (панель → устройство → «Журналы устройства»).
+
+        Уходит текст буфера с учётом min_level; секреты уже вырезаны журналом.
+        Токен берём от первой зарегистрированной сети.
+        """
+        profile = next((p for p in self.state.networks.values() if p.enrolled), None)
+        if profile is None:
+            raise ApiError("Устройство не зарегистрировано: журнал привязать некуда")
+        text = self.log.as_text()
+        if not text.strip():
+            raise ApiError("Журнал пуст — сначала включите debug mode и повторите действие")
+        result = self.api.upload_log(profile.agent_token, text, reason=reason)
+        self.log.info("core", f"журнал отправлен на сервер ({len(text)} символов, {reason})")
+        return result
+
+    def _auto_upload_log(self, slug: str) -> None:
+        """Автоотправка журнала при ошибке подключения (если включён debug mode).
+
+        Не чаще раза в 10 минут на сеть и только в фоне: ошибка подключения не
+        должна подвисать из-за сетевого запроса.
+        """
+        if not self.state.debug_mode:
+            return
+        now = time.monotonic()
+        last = self._log_sent_at.get(slug)
+        if last is not None and now - last < 600:
+            return
+        self._log_sent_at[slug] = now
+
+        def worker() -> None:
+            try:
+                self.upload_logs(reason="error")
+                ok, message = True, "Журнал отправлен на сервер (автоматически)"
+            except Exception as exc:  # noqa: BLE001 — диагностика не должна мешать
+                ok, message = False, f"Не удалось отправить журнал: {exc}"
+            callback = self.events.on_log_sent
+            if callback:
+                try:
+                    callback(ok, message)
+                except Exception:  # noqa: BLE001
+                    pass
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    # ------------------------------------------------------------------ #
+    # Обновление клиента
+    # ------------------------------------------------------------------ #
+    def check_update(self) -> "UpdateInfo":
+        """Проверяет на сервере наличие новой версии клиента."""
+        from .updater import check
+
+        return check(self.api)
+
     def connect(self, slug: str | None = None, reconnect: bool = False) -> Status:
         slug = slug or self.default_slug
         session = self._session(slug)
@@ -392,6 +455,7 @@ class ClientCore:
         if problems:
             st = Status("error", problems[0], detail="\n".join(problems))
             self._status(slug, st)
+            self._auto_upload_log(slug)
             return st
         self._status(slug, Status("connecting",
                                   "Переподключение…" if reconnect else "Подключение…"))
@@ -402,6 +466,7 @@ class ClientCore:
             if not (reconnect and profile.configs.get(profile.protocol)):
                 st = Status("error", f"Сервер отклонил подключение: {exc}")
                 self._status(slug, st)
+                self._auto_upload_log(slug)
                 return st
             self.log.warn("core", f"[{slug}] сервер недоступен ({exc}) — "
                                   "использую сохранённый профиль")
@@ -410,12 +475,14 @@ class ClientCore:
         if tunnel is None:
             st = Status("error", error)
             self._status(slug, st)
+            self._auto_upload_log(slug)
             return st
         cfg = configs[profile.protocol]
         res = tunnel.up(cfg["config"]) if profile.protocol == "wireguard" else tunnel.up()
         if not res.ok:
             st = Status("error", f"Не удалось подключиться: {res.message}", detail=res.detail)
             self._status(slug, st)
+            self._auto_upload_log(slug)
             return st
         # Интерфейс появляется не мгновенно: ждём до 6 с, иначе считаем ошибкой.
         deadline = time.monotonic() + 6.0
@@ -425,6 +492,7 @@ class ClientCore:
             tunnel.down()
             st = Status("error", "Туннель не поднялся: интерфейс не появился")
             self._status(slug, st)
+            self._auto_upload_log(slug)
             return st
         session.tunnel = tunnel
         session.connected_at = time.time()

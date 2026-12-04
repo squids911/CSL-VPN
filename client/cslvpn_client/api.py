@@ -173,6 +173,34 @@ class ServerApi:
         return self._request("GET", "/api/v1/peers", token=token)
 
     # ----------------------------------------------------------------- #
+    # Обновление клиента и диагностика
+    # ----------------------------------------------------------------- #
+    def client_version(self) -> dict:
+        """Актуальная версия клиента на сервере + постоянные ссылки на сборки."""
+        return self._request("GET", "/api/v1/client-version")
+
+    def upload_log(self, token: str, text: str, reason: str = "manual",
+                   timeout: float = 60) -> dict:
+        """Отправляет журнал на сервер для диагностики (текст, ≤1 МБ)."""
+        url = f"{self.base_url}/api/v1/logs?" + urllib.parse.urlencode({"reason": reason})
+        data = text.encode("utf-8")
+        req = urllib.request.Request(url, data=data, headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "text/plain; charset=utf-8",
+            "Content-Length": str(len(data)),
+            "User-Agent": f"cslvpn-client/{CLIENT_VERSION}",
+        }, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout, context=self._ctx) as resp:
+                import json as _json
+
+                return _json.loads(resp.read() or b"{}")
+        except urllib.error.HTTPError as exc:
+            raise ApiError(f"Отправка журнала: HTTP {exc.code}", exc.code) from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise ApiError(f"Отправка журнала: нет связи ({exc})") from exc
+
+    # ----------------------------------------------------------------- #
     # Тест скорости до сервера (внутри туннеля)
     # ----------------------------------------------------------------- #
     def latency(self, samples: int = 5) -> list[float]:

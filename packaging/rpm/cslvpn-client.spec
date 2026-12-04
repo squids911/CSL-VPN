@@ -3,7 +3,7 @@
 
 
 Name:           cslvpn-client
-Version:        0.2.1
+Version:        0.3.0
 Release:        1%{?dist}
 Summary:        Клиент CSL-VPN (WireGuard + SoftEther)
 License:        Proprietary
@@ -112,6 +112,10 @@ echo "CSL-VPN установлен. Настройка: sudo cslvpn setup"
 systemctl stop cslvpn-client.service &>/dev/null || :
 
 %changelog
+* Fri Dec 04 2026 CSL <vpn@csl.by> - 0.3.0-1
+- Обновление по кнопке из настроек (постоянные ссылки /download/latest)
+- Пять уровней журнала (TRACE..ERROR), отправка журнала на сервер
+
 * Fri Dec 04 2026 CSL <vpn@csl.by> - 0.2.1-1
 - Дочерние процессы на Windows запускаются без окна консоли (CREATE_NO_WINDOW)
 

@@ -11,7 +11,10 @@ from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 
-LEVELS = {"DEBUG": 10, "INFO": 20, "WARN": 30, "ERROR": 40}
+# Пять уровней детализации (по возрастанию важности). TRACE — самый подробный:
+# команды туннелей, ответы API, ход теста скорости.
+LEVELS = {"TRACE": 5, "DEBUG": 10, "INFO": 20, "WARN": 30, "ERROR": 40}
+LEVEL_NAMES = tuple(LEVELS)
 MAX_FILE_BYTES = 2 * 1024 * 1024
 
 
@@ -36,6 +39,7 @@ class ClientLog:
         self._file = None
         self._file_path: Path | None = None
         self.debug = False
+        self.min_level = "DEBUG"  # в файл и на сервер пишем не ниже этого уровня
 
     # ------------------------------------------------------------------ #
     def add_secret(self, value: str) -> None:
@@ -59,11 +63,20 @@ class ClientLog:
                 self._subscribers.remove(callback)
 
     # ------------------------------------------------------------------ #
+    def set_level(self, level: str) -> None:
+        """Минимальный уровень для записи в файл и отправки на сервер."""
+        level = (level or "").upper()
+        if level in LEVELS:
+            self.min_level = level
+
+    def level_ok(self, level: str) -> bool:
+        return LEVELS.get(level, 20) >= LEVELS.get(self.min_level, 10)
+
     def log(self, level: str, source: str, message: str) -> LogRecord:
         record = LogRecord(time.time(), level.upper(), source, self.redact(str(message)))
         with self._lock:
             self._buffer.append(record)
-            if self.debug and self._file is not None:
+            if self.debug and self._file is not None and self.level_ok(record.level):
                 try:
                     self._file.write(record.formatted() + "\n")
                     self._file.flush()
@@ -76,6 +89,9 @@ class ClientLog:
             except Exception:  # noqa: BLE001 — подписчик не должен ронять журнал
                 pass
         return record
+
+    def trace(self, source: str, message: str) -> LogRecord:
+        return self.log("TRACE", source, message)
 
     def debug_(self, source: str, message: str) -> LogRecord:
         return self.log("DEBUG", source, message)
@@ -127,8 +143,13 @@ class ClientLog:
 
     def export(self, path: Path) -> Path:
         path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with self._lock:
-            lines = [r.formatted() for r in self._buffer]
-        path.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+        path.write_text(self.as_text(), encoding="utf-8")
         return path
+
+    def as_text(self, respect_level: bool = True) -> str:
+        """Весь буфер текстом (для экспорта и отправки на сервер)."""
+        with self._lock:
+            records = list(self._buffer)
+        lines = [r.formatted() for r in records
+                 if not respect_level or self.level_ok(r.level)]
+        return "\n".join(lines) + ("\n" if lines else "")

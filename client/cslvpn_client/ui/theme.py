@@ -24,6 +24,7 @@ PROTOCOL_COLORS = {
 }
 
 LEVEL_COLORS = {
+    "TRACE": MUTED,
     "DEBUG": MUTED,
     "INFO": FG,
     "WARN": YELLOW,

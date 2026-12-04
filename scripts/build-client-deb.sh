@@ -4,7 +4,7 @@
 # Использует dpkg-deb, зависимостей сборки нет (чистый Python).
 set -Eeuo pipefail
 
-VERSION="${1:-0.2.1}"
+VERSION="${1:-0.3.0}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD="$ROOT/packaging/debian/build"
 PKG="cslvpn-client"

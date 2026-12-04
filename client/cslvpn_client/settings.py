@@ -15,7 +15,7 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 APP_NAME = "CSL-VPN"
-CLIENT_VERSION = "0.2.1"
+CLIENT_VERSION = "0.3.0"
 
 # Каталог протоколов (единый для GUI и CLI; порядок = порядок в интерфейсе).
 PROTOCOLS = [
@@ -147,7 +147,8 @@ class ClientState:
     networks: dict = field(default_factory=dict)
 
     # --- настройки интерфейса ---
-    debug_mode: bool = False        # показывать панель логов и писать журнал в файл
+    debug_mode: bool = False  # показывать панель логов и писать журнал в файл
+    log_level: str = "DEBUG"  # минимальный уровень для файла и отправки: TRACE..ERROR
     auto_connect: bool = True       # подключать сети с auto_connect при старте
     auto_reconnect: bool = True     # переподключать упавший туннель
     minimize_to_tray: bool = True   # сворачивать в трей вместо закрытия
@@ -156,6 +157,7 @@ class ClientState:
     speedtest_enabled: bool = True  # принимать тесты скорости от участников сети
     peers_interval: int = 15        # период обновления списка участников, с
     theme: str = "dark"
+    last_notified_version: str = ""  # про какую новую версию уже напоминали
     window_geometry: str = ""
     last_error: str = ""
 
