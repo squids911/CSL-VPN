@@ -30,6 +30,8 @@ try {
     if ($port -lt 1 -or $port -gt 65535) { throw "Invalid loopback fixture port" }
     $fixture = $fixture.Replace('"server":"http://127.0.0.1:1"', ('"server":"http://127.0.0.1:' + $port + '"'))
     Set-Content -LiteralPath $stateFile -Value $fixture -Encoding utf8NoBOM
+    python scripts/smoke_local_owner.py
+    if ($LASTEXITCODE -ne 0) { throw "Local GUI/CLI ownership check failed" }
     python scripts/smoke_profile_store.py
     if ($LASTEXITCODE -ne 0) { throw "Protected profile storage check failed" }
     New-Service -Name $name -DisplayName "CSL-VPN CI service" -BinaryPathName ('"' + $exe + '"') -StartupType Automatic | Out-Null
