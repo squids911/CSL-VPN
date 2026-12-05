@@ -139,6 +139,14 @@ def ci_real_l2tp_profile_worker(stop, ready):
             platform.create(name, config)
         finally:
             l2tp_windows.subprocess.run = original_run
+        # CI-only conservative ACL/reparse inspection; this does not repair
+        # Windows' shared phonebook or change permissions on other VPN profiles.
+        from cslvpn_client.service_setup_windows import _safe_object
+        _safe_object(platform.phonebook, directory=False)
+        directory = platform.phonebook.parent
+        for _ in range(4):
+            _safe_object(directory, directory=True)
+            directory = directory.parent
         # Inspect the persisted public properties and routes independently of
         # the command result; no production credentials exist in this fixture.
         platform._run("$ErrorActionPreference='Stop'\ntry {\n"
