@@ -53,7 +53,7 @@ def test_heartbeat_uses_the_selected_l2tp_protocol(monkeypatch):
     class Api:
         def heartbeat(self, *args, **kwargs): beats.append(kwargs)
     monkeypatch.setattr(service_wireguard_api, '_service_api', lambda *_args, **_kw: Api())
-    for protocol in ('l2tp-ipsec', 'softether-l2tp'):
+    for protocol in ('l2tp-ipsec', 'softether-l2tp', 'softether-sstp'):
         TunnelAccess(lambda _: ('https://example.test', profile), protocol=protocol).heartbeat('office')
         assert beats[-1]['protocol'] == protocol
     with pytest.raises(ValueError): TunnelAccess(lambda _: None, protocol='unsupported')

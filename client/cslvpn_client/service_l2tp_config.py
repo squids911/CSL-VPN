@@ -67,6 +67,13 @@ def parse_l2tp_config(profile):
             raise ValueError('invalid L2TP credential') from None
         if too_long or (key != 'username' and values[key] == '*' * 16):
             raise ValueError('invalid L2TP credential')
+    routes = validated_routes(profile)
+    return L2tpConfig(host, values['username'], values['password'], values['presharedkey'],
+                      routes)
+
+
+def validated_routes(profile):
+    """Validated IPv4 split routes shared by service RAS protocols."""
     try:
         network = ipaddress.ip_network(profile.network_cidr, strict=False)
         vpn_ip = ipaddress.ip_address(profile.vpn_ip)
@@ -82,5 +89,4 @@ def parse_l2tp_config(profile):
         if len(routes) > 64: raise ValueError()
     except (ValueError, TypeError):
         raise ValueError('invalid L2TP routes') from None
-    return L2tpConfig(host, values['username'], values['password'], values['presharedkey'],
-                      tuple(map(str, routes)))
+    return tuple(map(str, routes))

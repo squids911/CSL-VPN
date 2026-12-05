@@ -246,8 +246,24 @@ class WindowsSystemL2tpProfiles(WindowsL2tpProfiles):
 
     @_system_phonebook_locked
     def create(self, name, config):
+        from .service_sstp_config import SstpConfig, validate_sstp_config
         self.prepare_secure_phonebook()
-        super().create(name, config)
+        if type(config) is SstpConfig:
+            _check_name(name)
+            validate_sstp_config(config)
+            if not self.available(name): raise RuntimeError('RAS profile name in use')
+            routes = ''.join(f"Add-VpnConnectionRoute -ConnectionName '{name}' -DestinationPrefix '{r}' -Confirm:$false -ErrorAction Stop | Out-Null\n" for r in config.routes)
+            # No credentials in process arguments and no option to bypass the
+            # system SSTP certificate or hostname validation.
+            script = ("$ErrorActionPreference='Stop'\ntry {\n"
+                f"Add-VpnConnection -Name '{name}' -ServerAddress '{config.server}' "
+                "-TunnelType Sstp -AuthenticationMethod MSChapv2 -EncryptionLevel Required "
+                "-SplitTunneling -Force -ErrorAction Stop | Out-Null\n" + routes +
+                "exit 0\n} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }\n")
+            self._run(script)
+            if self.available(name): raise TemporaryTunnelError('RAS profile not created')
+        else:
+            super().create(name, config)
         self.require_secure_phonebook()
 
     @_system_phonebook_locked

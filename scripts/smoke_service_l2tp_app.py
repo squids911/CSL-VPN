@@ -30,10 +30,11 @@ def statuses():
     return {n['slug']: n['tunnel'] for n in query_application_snapshot()['networks']}
 
 assert 'set_tunnel_desired' in query_status()['capabilities']
-# Both enabled networks must attempt an actual RAS dial, not just a fake driver.
+# All enabled networks must attempt an actual RAS dial, not just a fake driver.
 wait(lambda: attempted('native'))
 wait(lambda: attempted('soft'))
-for slug in ('native', 'soft'):
+wait(lambda: attempted('sstp'))
+for slug in ('native', 'soft', 'sstp'):
     assert set_service_tunnel_desired(slug, False)['desired'] is False
-wait(lambda: all(statuses()[slug] == {'state': 'idle', 'desired': False} for slug in ('native', 'soft')))
-print('Both RAS protocols auto-started and were disconnected through service IPC: OK (no handshake)')
+wait(lambda: all(statuses()[slug] == {'state': 'idle', 'desired': False} for slug in ('native', 'soft', 'sstp')))
+print('L2TP and SSTP protocols auto-started and were disconnected through service IPC: OK (no handshake)')

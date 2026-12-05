@@ -19,9 +19,10 @@ class OwnedL2tp:
 
 
 class OwnedL2tpDriver:
-    def __init__(self, journal, platform, profile, *, check_access=None, heartbeat=None):
+    def __init__(self, journal, platform, profile, *, check_access=None, heartbeat=None,
+                 parser=parse_l2tp_config):
         self._journal, self._platform, self._profile = journal, platform, profile
-        self._check_access, self._heartbeat = check_access, heartbeat
+        self._check_access, self._heartbeat, self._parser = check_access, heartbeat, parser
 
     def recover(self):
         for slug, record in self._journal.entries().items():
@@ -46,7 +47,7 @@ class OwnedL2tpDriver:
 
     def connect(self, slug, cancel):
         try:
-            config = parse_l2tp_config(self._profile(slug))
+            config = self._parser(self._profile(slug))
         except (KeyError, TypeError, ValueError):
             raise PermanentTunnelError('invalid L2TP profile') from None
         if cancel.is_set(): raise TemporaryTunnelError('connection cancelled')

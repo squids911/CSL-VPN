@@ -127,3 +127,20 @@ def test_account_rejection_is_not_converted_to_a_retry():
     platform.reject = True
     with pytest.raises(AuthorizationRejected): driver.connect('office', threading.Event())
     assert not journal.entries() and not platform.entries and not platform.calls
+
+
+def test_sstp_uses_shared_journal_and_never_exposes_credentials():
+    from cslvpn_client.service_sstp_config import parse_sstp_config
+    from test_service_sstp_config import profile as sstp_profile
+    class SstpPlatform(Platform):
+        def create(self, name, config):
+            assert config.server == 'v.csl.by:4443' and config.username == 'ci-user@CSL_TEST'
+            self.entries[name] = GUID
+    backend, platform = Backend(), SstpPlatform()
+    journal = RasOwnershipJournal(backend)
+    driver = OwnedL2tpDriver(journal, platform, lambda _: sstp_profile(), parser=parse_sstp_config)
+    handle = driver.connect('office', threading.Event())
+    assert journal.entries()['office']['phase'] == 'dialing'
+    assert b'fake-password' not in backend.read()
+    driver.disconnect('office', handle)
+    assert journal.entries() == {} and not platform.entries

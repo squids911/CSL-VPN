@@ -6,7 +6,7 @@ from .service_tunnels import AuthorizationRejected, PermanentTunnelError
 
 class TunnelAccess:
     def __init__(self, profile, *, protocol):
-        if protocol not in ('wireguard', 'l2tp-ipsec', 'softether-l2tp'):
+        if protocol not in ('wireguard', 'l2tp-ipsec', 'softether-l2tp', 'softether-sstp'):
             raise ValueError('unsupported heartbeat protocol')
         self._profile = profile
         self._protocol = protocol

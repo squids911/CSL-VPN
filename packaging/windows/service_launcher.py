@@ -122,6 +122,8 @@ def experimental_multiprotocol_worker(stop, ready):
     from cslvpn_client.service_l2tp_windows import WindowsSystemL2tpProfiles
     from cslvpn_client.service_tunnel_router import ProtocolTunnelRouter
     from cslvpn_client.service_wireguard_api import TunnelAccess
+    from cslvpn_client.service_l2tp_config import parse_l2tp_config
+    from cslvpn_client.service_sstp_config import parse_sstp_config
 
     backends = []
     try:
@@ -132,14 +134,19 @@ def experimental_multiprotocol_worker(stop, ready):
             wg_access = TunnelAccess(get_profile, protocol='wireguard')
             native_access = TunnelAccess(get_profile, protocol='l2tp-ipsec')
             soft_access = TunnelAccess(get_profile, protocol='softether-l2tp')
+            sstp_access = TunnelAccess(get_profile, protocol='softether-sstp')
             wg = OwnedWireGuardDriver(TunnelOwnershipJournal(wg_backend), WindowsWireGuardPlatform(), profile,
                                       check_access=wg_access.check, heartbeat=wg_access.heartbeat)
             def access_for(slug):
-                return soft_access if profile(slug).protocol == 'softether-l2tp' else native_access
+                return {'softether-l2tp': soft_access, 'softether-sstp': sstp_access,
+                        'l2tp-ipsec': native_access}[profile(slug).protocol]
+            def parse(profile_):
+                return parse_sstp_config(profile_) if profile_.protocol == 'softether-sstp' else parse_l2tp_config(profile_)
             ras = OwnedL2tpDriver(RasOwnershipJournal(ras_backend), WindowsSystemL2tpProfiles(), profile,
                 check_access=lambda slug: access_for(slug).check(slug),
-                heartbeat=lambda slug: access_for(slug).heartbeat(slug))
-            return ProtocolTunnelRouter(profile, {'wireguard': wg, 'l2tp-ipsec': ras, 'softether-l2tp': ras})
+                heartbeat=lambda slug: access_for(slug).heartbeat(slug), parser=parse)
+            return ProtocolTunnelRouter(profile, {'wireguard': wg, 'l2tp-ipsec': ras,
+                                        'softether-l2tp': ras, 'softether-sstp': ras})
         managed_core_worker(stop, ready, PROFILE_REG_PATH, JOURNAL_PATH,
                             local_readers=True, tunnel_driver_factory=factory)
     finally:
@@ -286,7 +293,7 @@ def ci_real_l2tp_profile_worker(stop, ready):
 
 
 def ci_real_l2tp_application_worker(stop, ready):
-    """CI-only service runtime, IPC and two real RAS attempts; no VPN server."""
+    """CI-only service runtime, IPC and three real RAS attempts; no VPN server."""
     import winreg
     from cslvpn_client.core_lease import WindowsCoreLease
     from cslvpn_client.settings import ClientState, NetworkProfile
@@ -296,6 +303,8 @@ def ci_real_l2tp_application_worker(stop, ready):
     from cslvpn_client.service_l2tp_windows import WindowsSystemL2tpProfiles
     from cslvpn_client.service_owned_l2tp import OwnedL2tpDriver
     from cslvpn_client.service_tunnel_router import ProtocolTunnelRouter
+    from cslvpn_client.service_l2tp_config import parse_l2tp_config
+    from cslvpn_client.service_sstp_config import parse_sstp_config
 
     class MemoryBackend:
         def __init__(self): self.raw = None
@@ -304,8 +313,12 @@ def ci_real_l2tp_application_worker(stop, ready):
         def write_durable(self, raw): self.raw = raw
 
     state = ClientState(server='http://127.0.0.1:1', auto_connect=True)
-    for slug, protocol, octet in (('native', 'l2tp-ipsec', 81), ('soft', 'softether-l2tp', 82)):
-        config = '[L2TP]\nServer=127.0.0.1\nUsername=CI-user@hub\nPassword=CI-password\nPreSharedKey=CI-psk\n'
+    for slug, protocol, octet in (('native', 'l2tp-ipsec', 81), ('soft', 'softether-l2tp', 82),
+                                  ('sstp', 'softether-sstp', 83)):
+        if protocol == 'softether-sstp':
+            config = '[SSTP]\nServer=127.0.0.1:4443\nUsername=CI-user\nPassword=CI-password\nTLSVerify=1\nHub=hub\n'
+        else:
+            config = '[L2TP]\nServer=127.0.0.1\nUsername=CI-user@hub\nPassword=CI-password\nPreSharedKey=CI-psk\n'
         state.networks[slug] = NetworkProfile(slug=slug, name=slug, member_id=1, agent_token='CI-fake-token',
             protocol=protocol, vpn_ip=f'198.18.{octet}.2', network_cidr=f'198.18.{octet}.0/24',
             auto_connect=True, configs={protocol: {'config': config}})
@@ -318,6 +331,18 @@ def ci_real_l2tp_application_worker(stop, ready):
                 journal, platform = RasOwnershipJournal(backend), WindowsSystemL2tpProfiles()
                 original_start = platform.start
                 def start(session, name, config):
+                    if hasattr(config, 'server'):
+                        # Verify Windows actually retained the non-default port,
+                        # split routes, credentials policy and SSTP tunnel type.
+                        platform._run("$ErrorActionPreference='Stop'\ntry {\n"
+                            f"$p=Get-VpnConnection -Name '{name}' -ErrorAction Stop\n"
+                            "if ($p.AllUserConnection -or !$p.SplitTunneling -or $p.TunnelType -ne 'Sstp' "
+                            "-or $p.ServerAddress -ne '127.0.0.1:4443' -or $p.EncryptionLevel -ne 'Required' "
+                            "-or $p.AuthenticationMethod -notcontains 'MSChapv2' -or $p.RememberCredential) "
+                            "{ throw 'invalid SSTP properties' }\n"
+                            "if (@($p.Routes | Where-Object DestinationPrefix -eq '198.18.83.0/24').Count -ne 1) "
+                            "{ throw 'missing SSTP split route' }\nexit 0\n"
+                            "} catch { exit 1 }")
                     original_start(session, name, config)
                     slugs = [slug for slug, record in journal.entries().items() if record['name'] == name]
                     if len(slugs) != 1: raise RuntimeError('CI RAS attempt ownership mismatch')
@@ -325,8 +350,11 @@ def ci_real_l2tp_application_worker(stop, ready):
                 platform.start = start
                 def factory(get_profile):
                     profile = lambda slug: get_profile(slug)[1]
-                    driver = OwnedL2tpDriver(journal, platform, profile)
-                    return ProtocolTunnelRouter(profile, {'l2tp-ipsec': driver, 'softether-l2tp': driver})
+                    def parse(p):
+                        return parse_sstp_config(p) if p.protocol == 'softether-sstp' else parse_l2tp_config(p)
+                    driver = OwnedL2tpDriver(journal, platform, profile, parser=parse)
+                    return ProtocolTunnelRouter(profile, {'l2tp-ipsec': driver, 'softether-l2tp': driver,
+                                                          'softether-sstp': driver})
                 app = ServiceApplication(ServiceProfileStore(MemoryBackend(), lambda: state), tunnel_driver_factory=factory)
                 try:
                     run_pipe(stop, snapshot_provider=app.snapshot, ready=ready, application=app)
