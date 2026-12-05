@@ -62,6 +62,8 @@ try {
     foreach ($iteration in 1..2) {
         Start-Service -Name $name
         (Get-Service -Name $name).WaitForStatus("Running", [TimeSpan]::FromSeconds(30))
+        python scripts/check_service_pipe.py --core-only
+        if ($LASTEXITCODE -ne 0) { throw "Isolated service core access control check failed" }
         if ($iteration -eq 1) { python scripts/smoke_service_core_gui.py }
         else { python scripts/smoke_service_core_gui.py --restarted }
         if ($LASTEXITCODE -ne 0) { throw "Service-owned core GUI test failed" }

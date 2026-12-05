@@ -21,7 +21,9 @@ def test_malformed_and_unrecognised_never_echo_data():
     for bad in (b'', b'\xff', b'{}', b'[]', b'{',
                 b'{"version":1,"method":"run","secret":"test-secret"}',
                 b'{"version":true,"method":"status"}',
-                b'{"version":2,"method":"status"}', b'x' * (MAX_MESSAGE + 1),
+                b'{"version":2,"method":"status"}',
+                b'{"version":1,"method":"status","method":"status"}',
+                b'x' * (MAX_MESSAGE + 1),
                 b'[' * 2000 + b']' * 2000):
         result = response_for(bad)
         assert json.loads(result) == {"ok": False, "error": "invalid request"}

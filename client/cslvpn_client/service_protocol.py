@@ -1,7 +1,8 @@
 """Strict JSON protocol for the experimental local service channel.
 
-Only health, a redacted snapshot and two non-secret GUI preferences are
-supported. No paths, shell, profile configuration or secrets are accepted.
+Health, a redacted snapshot and restricted settings are supported. Optional
+application settings exist only in the isolated service-core test mode. No
+paths, shell, profile configuration or secrets are accepted.
 """
 from __future__ import annotations
 
@@ -11,12 +12,21 @@ MAX_MESSAGE = 4096
 PROTOCOL_VERSION = 1
 
 
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate request field")
+        result[key] = value
+    return result
+
+
 def response_for(data: bytes, snapshot_provider=None, preferences=None, application=None) -> bytes:
     """Process one bounded frame without returning input data or exceptions."""
     try:
         if not data or len(data) > MAX_MESSAGE:
             raise ValueError("bad length")
-        value = json.loads(data.decode("utf-8"))
+        value = json.loads(data.decode("utf-8"), object_pairs_hook=_unique_object)
         if not isinstance(value, dict) or type(value.get("version")) is not int or value["version"] != PROTOCOL_VERSION:
             raise ValueError("bad request")
         method = value.get("method")

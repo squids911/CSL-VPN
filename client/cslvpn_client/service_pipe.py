@@ -1,6 +1,7 @@
 """Experimental Windows named-pipe transport, restricted to SYSTEM and admins.
 
-This exposes health, a redacted app snapshot and limited GUI preferences.
+This exposes health, a redacted snapshot and limited settings. The isolated
+CI core adds strictly typed application and per-network autoconnect settings.
 The pipe is not installed by Setup while the service remains experimental.
 """
 from __future__ import annotations

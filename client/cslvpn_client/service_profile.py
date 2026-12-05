@@ -1,9 +1,9 @@
-"""Experimental service-owned profile storage; not yet used by the GUI/service.
+"""Experimental service-owned profile storage; used only in isolated CI mode.
 
 A whole versioned profile is one registry value beneath a protected machine key.
 The migration reads the old profile but never changes or deletes it. This is a
-building block only: no automatic migration occurs until a single-writer service
-and a service-backed GUI have been implemented and installation is ready.
+building block only: real-profile migration must not be enabled until a
+single-writer service and full service-backed GUI have been implemented.
 """
 from __future__ import annotations
 

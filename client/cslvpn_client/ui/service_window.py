@@ -74,7 +74,8 @@ class ServiceWindow(QWidget):
             count = snapshot.get('total_networks')
             if type(count) is not int or count < 0:
                 count = 0
-            self.status.setText(f'Служба доступна. Сетей: {count}')
+            suffix = ' (показана только часть)' if snapshot.get('truncated') is True else ''
+            self.status.setText(f'Служба доступна. Сетей: {count}{suffix}')
             self._busy = False
             self._enable(True)
         run_async(query, invoker=self.invoker, on_done=done, on_error=self._failed)
