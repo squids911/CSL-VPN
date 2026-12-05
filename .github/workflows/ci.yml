@@ -155,6 +155,10 @@ jobs:
         shell: pwsh
         run: python scripts/check_windows_network.py
 
+      - name: Windows Job Object — завершение процессов и потеря владельца (CI)
+        shell: pwsh
+        run: python scripts/smoke-windows-job.py
+
       - name: Установить Inno Setup
         shell: pwsh
         run: |
