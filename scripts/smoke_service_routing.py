@@ -8,6 +8,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'client'))
 os.environ['QT_QPA_PLATFORM'] = 'offscreen'
 if hasattr(sys.stderr, 'reconfigure'):
     sys.stderr.reconfigure(encoding='utf-8')
+if hasattr(sys.stdout, 'reconfigure'):
+    sys.stdout.reconfigure(encoding='utf-8')
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 from cslvpn_client import cli, core
@@ -23,8 +25,9 @@ def forbidden(*_args, **_kwargs):
     raise AssertionError('local core or legacy profile was opened')
 core.ClientCore.__init__ = forbidden
 ClientState.load = forbidden
-# CLI must fail closed before opening the profile, independently of GUI.
-assert cli.main(['status']) == 2
+# CLI queries the service if available and otherwise fails without a local core.
+assert cli.main(['--json', 'status']) == (0 if expected.startswith('Служба') else 2)
+assert cli.main(['connect']) == 2
 app = QApplication([])
 deadline = time.monotonic() + 15
 result = {'ok': False}

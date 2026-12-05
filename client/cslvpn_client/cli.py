@@ -246,8 +246,7 @@ def main(argv: list[str] | None = None) -> int:
     from .service_presence import service_registered
     try:
         if service_registered():
-            print("Командный режим службы ещё не реализован; локальное ядро не запускается.", file=sys.stderr)
-            return 2
+            return _run_service(args)
         lease = WindowsCoreLease()
     except (CoreInUse, OSError, RuntimeError):
         print("Не удалось проверить единственного владельца ядра CSL-VPN.", file=sys.stderr)
@@ -256,6 +255,46 @@ def main(argv: list[str] | None = None) -> int:
         return _run_local(args)
     finally:
         lease.close()
+
+
+def _run_service(args) -> int:
+    """Read-only CLI subset; never construct ClientCore or touch client.json."""
+    if args.cmd != "status" or args.server or args.debug:
+        print("Эта команда пока не поддерживается службой; локальное ядро не запускается.", file=sys.stderr)
+        return 2
+    from .service_pipe import query_application_snapshot, query_status
+    try:
+        status = query_status()
+        if (status.get("service") != "running"
+                or "get_app_settings" not in status.get("capabilities", [])):
+            raise ValueError("application service unavailable")
+        snapshot = query_application_snapshot()
+        networks = snapshot.get("networks")
+        if not isinstance(networks, list) or len(networks) > 8:
+            raise ValueError("invalid snapshot")
+        rows = []
+        for item in networks:
+            if not isinstance(item, dict):
+                raise ValueError("invalid snapshot")
+            row = {name: item.get(name, "") for name in ("slug", "name", "vpn_ip", "protocol")}
+            if any(type(value) is not str or len(value) > 64 for value in row.values()):
+                raise ValueError("invalid snapshot")
+            rows.append({"network": row["slug"], "name": row["name"], "vpn_ip": row["vpn_ip"],
+                         "protocol": row["protocol"], "state": "unknown",
+                         "text": "Состояние VPN пока недоступно через службу"})
+        if args.json:
+            _print_json(rows)
+        elif rows:
+            for row in rows:
+                print(f"{row['name']} · {row['vpn_ip']} · {row['text']}")
+        else:
+            print("В профиле нет сетей")
+        if snapshot.get("truncated") is True:
+            print("Показана только часть сетей.", file=sys.stderr)
+        return 0 if rows else 1
+    except (OSError, RuntimeError, ValueError, TypeError):
+        print("Служба недоступна или отказала в доступе; локальное ядро не запускается.", file=sys.stderr)
+        return 2
 
 
 def _run_local(args) -> int:
