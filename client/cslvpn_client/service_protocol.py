@@ -35,7 +35,7 @@ def response_for(data: bytes, snapshot_provider=None, preferences=None, applicat
         required = {"version", "method"}
         if method in {"set_preferences", "set_app_settings"}:
             required |= {"changes"}
-        elif method == "set_network_auto_connect":
+        elif method in {"set_network_auto_connect", "set_tunnel_desired"}:
             required |= {"slug", "enabled"}
         elif method == "set_network_office":
             required |= {"slug", "changes"}
@@ -61,6 +61,8 @@ def response_for(data: bytes, snapshot_provider=None, preferences=None, applicat
                 capabilities += ["get_app_settings", "set_app_settings", "set_network_auto_connect",
                                  "start_discovery", "discovery_status", "get_server", "set_server",
                                  "set_network_office", "set_network_protocol", "remove_inactive_network"]
+                if getattr(application, 'supports_tunnels', False):
+                    capabilities += ["set_tunnel_desired"]
                 if getattr(application, 'supports_enrollment', False):
                     capabilities += ["start_enrollment", "enrollment_status", "enrollment_recovery",
                                      "acknowledge_saved_enrollment"]
@@ -149,6 +151,14 @@ def response_for(data: bytes, snapshot_provider=None, preferences=None, applicat
                 raise
             except Exception:
                 result = {"ok": False, "error": "network setting unavailable"}
+        elif method == "set_tunnel_desired" and application and getattr(application, 'supports_tunnels', False):
+            try:
+                tunnel = application.set_tunnel_desired(value['slug'], value['enabled'])
+                result = {"ok": True, "version": PROTOCOL_VERSION, "tunnel": tunnel}
+            except ValueError:
+                raise
+            except Exception:
+                result = {"ok": False, "error": "tunnel unavailable"}
         elif method == "set_network_auto_connect" and application:
             try:
                 network = application.update_network_auto_connect(value["slug"], value["enabled"])

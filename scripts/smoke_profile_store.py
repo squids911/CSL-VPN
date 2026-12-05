@@ -9,11 +9,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'client'))
 from cslvpn_client.core import ClientCore
 from cslvpn_client.service_enrollment import EnrollmentJournal, EnrollmentPending, WindowsEnrollmentBackend
 from cslvpn_client.service_profile import ServiceProfileStore, WindowsProfileBackend
+from cslvpn_client.service_tunnel_journal import TunnelOwnershipJournal, WindowsTunnelJournalBackend
 from cslvpn_client.settings import ClientState, NetworkProfile
 
 PATH = r'SOFTWARE\CSL\VPN-Service\ProfileCIOnly'
 JOURNAL = r'SOFTWARE\CSL\VPN-Service\EnrollmentCIOnly'
-for path in (PATH, JOURNAL):
+TUNNELS = r'SOFTWARE\CSL\VPN-Service\TunnelOwnershipCIOnly'
+for path in (PATH, JOURNAL, TUNNELS):
     try:
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY):
             raise RuntimeError('refusing to overwrite an existing registry key')
@@ -44,6 +46,8 @@ backend = None
 journal_backend = None
 created = False
 journal_created = False
+tunnel_backend = None
+tunnel_created = False
 try:
     backend = WindowsProfileBackend(path=PATH)
     created = True
@@ -78,6 +82,15 @@ try:
         pass
     assert b'password' not in journal_backend.read() and b'token' not in journal_backend.read()
 
+    tunnel_backend = WindowsTunnelJournalBackend(path=TUNNELS)
+    tunnel_created = True
+    owners = TunnelOwnershipJournal(tunnel_backend)
+    tunnel_name = owners.reserve('test', available=lambda _: True)
+    tunnel_backend.close()
+    tunnel_backend = WindowsTunnelJournalBackend(path=TUNNELS)
+    owners = TunnelOwnershipJournal(tunnel_backend)
+    assert owners.entries() == {'test': tunnel_name}
+
     if not advapi.OpenProcessToken(kernel.GetCurrentProcess(), 0x0002 | 0x0008, c.byref(original)):
         raise OSError(c.get_last_error(), 'OpenProcessToken')
     if not advapi.ConvertStringSidToSidW('S-1-5-32-544', c.byref(admins)):
@@ -89,7 +102,7 @@ try:
     if not advapi.ImpersonateLoggedOnUser(restricted):
         raise OSError(c.get_last_error(), 'ImpersonateLoggedOnUser')
     try:
-        for path in (PATH, JOURNAL):
+        for path in (PATH, JOURNAL, TUNNELS):
             for permission in (winreg.KEY_QUERY_VALUE, winreg.KEY_SET_VALUE):
                 try:
                     with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path, 0,
@@ -100,10 +113,14 @@ try:
     finally:
         if not advapi.RevertToSelf():
             raise OSError(c.get_last_error(), 'RevertToSelf')
+    owners.release('test', tunnel_name)
+    assert owners.entries() == {}
     journal.finish(record)
     assert journal.pending() is None
     print('Protected profile and enrollment intent persistence with restricted read/write denial: OK')
 finally:
+    if tunnel_backend is not None:
+        tunnel_backend.close()
     if journal_backend is not None:
         journal_backend.close()
     if backend is not None:
@@ -114,6 +131,8 @@ finally:
         kernel.CloseHandle(original)
     if admins:
         kernel.LocalFree(admins)
+    if tunnel_created:
+        winreg.DeleteKeyEx(winreg.HKEY_LOCAL_MACHINE, TUNNELS, winreg.KEY_WOW64_64KEY, 0)
     if journal_created:
         winreg.DeleteKeyEx(winreg.HKEY_LOCAL_MACHINE, JOURNAL, winreg.KEY_WOW64_64KEY, 0)
     if created:

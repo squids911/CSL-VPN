@@ -14,8 +14,9 @@ def worker(stop, ready):
     finally:
         backend.close()
 
-def managed_core_worker(stop, ready, registry_path, enrollment_path=None, *, local_readers=False):
-    # No tunnel or automatic network operation is enabled yet.
+def managed_core_worker(stop, ready, registry_path, enrollment_path=None, *, local_readers=False,
+                        tunnel_driver=None):
+    # A simulated tunnel driver is supplied only by the disposable CI mode.
     from cslvpn_client.core_lease import WindowsCoreLease
     from cslvpn_client.service_profile import ServiceProfileStore, WindowsProfileBackend
     from cslvpn_client.service_runtime import ServiceApplication
@@ -32,7 +33,12 @@ def managed_core_worker(stop, ready, registry_path, enrollment_path=None, *, loc
                     journal = EnrollmentJournal(journal_backend)
                 else:
                     journal = None
-                application = ServiceApplication(store, enrollment_journal=journal) if journal is not None else ServiceApplication(store)
+                options = {}
+                if journal is not None:
+                    options['enrollment_journal'] = journal
+                if tunnel_driver is not None:
+                    options['tunnel_driver'] = tunnel_driver
+                application = ServiceApplication(store, **options)
                 try:
                     # Reader policy is independent of enrollment support.
                     # Only isolated CI explicitly opts into broader access.
@@ -53,6 +59,14 @@ def isolated_ci_worker(stop, ready):
                         r"SOFTWARE\CSL\VPN-Service\EnrollmentCoreCIOnly", local_readers=True)
 
 
+def ci_simulated_tunnel_worker(stop, ready):
+    # This explicitly named test mode does not perform real tunnel operations.
+    from cslvpn_client.service_tunnel_simulation import SimulatedTunnelDriver
+    managed_core_worker(stop, ready, r"SOFTWARE\CSL\VPN-Service\TunnelCoreCIOnly",
+                        r"SOFTWARE\CSL\VPN-Service\TunnelEnrollmentCIOnly",
+                        local_readers=True, tunnel_driver=SimulatedTunnelDriver())
+
+
 def experimental_managed_worker(stop, ready):
     # Explicit developer-only opt-in; not registered by Setup and not ready for
     # deployment. Older client versions must be stopped before migration.
@@ -62,7 +76,9 @@ def experimental_managed_worker(stop, ready):
 
 
 if __name__ == "__main__":
-    if "--ci-isolated-core" in sys.argv[1:]:
+    if "--ci-simulated-tunnels" in sys.argv[1:]:
+        selected = ci_simulated_tunnel_worker
+    elif "--ci-isolated-core" in sys.argv[1:]:
         selected = isolated_ci_worker
     elif "--experimental-managed-core" in sys.argv[1:]:
         selected = experimental_managed_worker

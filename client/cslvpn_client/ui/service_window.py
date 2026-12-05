@@ -16,6 +16,7 @@ from ..service_pipe import (get_service_app_settings, query_application_snapshot
                             start_service_discovery, service_discovery_status,
                             get_service_server, set_service_server, set_service_network_office,
                             set_service_network_protocol, remove_service_inactive_network, query_status,
+                            set_service_tunnel_desired,
                             start_service_enrollment, service_enrollment_status,
                             service_enrollment_recovery, acknowledge_service_saved_enrollment)
 from ..settings import PROTOCOLS
@@ -35,6 +36,9 @@ class ServiceWindow(QWidget):
         self._office_baselines = {}
         self._remove_controls = {}
         self._remove_supported = False
+        self._tunnel_supported = False
+        self._tunnel_controls = {}
+        self._polling_tunnels = False
         self._busy = False
         self._server_change_allowed = False
         self._enrollment_supported = False
@@ -51,9 +55,9 @@ class ServiceWindow(QWidget):
         layout = QVBoxLayout(body)
         scroll.setWidget(body)
         outer.addWidget(scroll)
-        notice = QLabel('Тестовый интерфейс службы: настройки и регистрация. VPN пока не управляется службой.')
-        notice.setWordWrap(True)
-        layout.addWidget(notice)
+        self.notice = QLabel('Тестовый интерфейс службы: управление VPN доступно только при поддержке службы.')
+        self.notice.setWordWrap(True)
+        layout.addWidget(self.notice)
         self.status = QLabel('Проверка службы…')
         layout.addWidget(self.status)
         server_row = QHBoxLayout()
@@ -108,6 +112,10 @@ class ServiceWindow(QWidget):
         self.save_button.clicked.connect(self.save)
         self.refresh_button.clicked.connect(self.refresh)
         self._enable(False)
+        self._tunnel_timer = QTimer(self)
+        self._tunnel_timer.setInterval(2000)
+        self._tunnel_timer.timeout.connect(self._poll_tunnel_status)
+        self._tunnel_timer.start()
         QTimer.singleShot(0, self.refresh)
 
     def _enable(self, enabled):
@@ -132,6 +140,8 @@ class ServiceWindow(QWidget):
         for combo, button in self._protocol_controls.values():
             combo.setEnabled(enabled)
             button.setEnabled(enabled)
+        for _label, button in self._tunnel_controls.values():
+            button.setEnabled(enabled and self._tunnel_supported)
         for button in self._remove_controls.values():
             button.setEnabled(enabled)
         for mode, host, button in self._office_controls.values():
@@ -151,13 +161,14 @@ class ServiceWindow(QWidget):
                 'start_enrollment', 'enrollment_status', 'enrollment_recovery', 'acknowledge_saved_enrollment'))
             snapshot = query_application_snapshot()
             if not all(name in capabilities for name in ('get_app_settings', 'get_server')):
-                return snapshot, None, None, False, None, False
+                return snapshot, None, None, False, None, False, False
             recovery = service_enrollment_recovery() if supported else None
-            return snapshot, get_service_app_settings(), get_service_server(), supported, recovery, 'remove_inactive_network' in capabilities
+            return (snapshot, get_service_app_settings(), get_service_server(), supported, recovery,
+                    'remove_inactive_network' in capabilities, 'set_tunnel_desired' in capabilities)
         def done(result):
             if self._closed:
                 return
-            snapshot, settings, server, supported, recovery, self._remove_supported = result
+            snapshot, settings, server, supported, recovery, self._remove_supported, self._tunnel_supported = result
             self._enrollment_supported = supported
             self._enrollment_clear = bool(supported and recovery.get('state') == 'clear')
             self._enrollment_saved = bool(supported and recovery.get('state') == 'saved')
@@ -385,6 +396,7 @@ class ServiceWindow(QWidget):
         self._office_controls.clear()
         self._office_baselines.clear()
         self._remove_controls.clear()
+        self._tunnel_controls.clear()
         networks = snapshot.get('networks', [])
         if not isinstance(networks, list):
             return
@@ -412,6 +424,18 @@ class ServiceWindow(QWidget):
                 info = QLabel(f"Адрес: {network.get('vpn_ip') or '—'} · Подсеть: {network.get('network_cidr') or '—'}")
                 info.setTextFormat(Qt.TextFormat.PlainText)
                 row_layout.addWidget(info)
+            tunnel = network.get('tunnel')
+            if self._valid_tunnel(tunnel):
+                tunnel_row = QHBoxLayout()
+                tunnel_label = QLabel()
+                tunnel_label.setTextFormat(Qt.TextFormat.PlainText)
+                tunnel_button = QPushButton()
+                tunnel_button.clicked.connect(lambda _checked=False, key=slug: self.toggle_tunnel(key))
+                tunnel_row.addWidget(tunnel_label, 1)
+                tunnel_row.addWidget(tunnel_button)
+                row_layout.addLayout(tunnel_row)
+                self._tunnel_controls[slug] = (tunnel_label, tunnel_button)
+                self._set_tunnel_status(slug, tunnel)
             mask = network.get('protocol_mask')
             supported = [key for key, _label in PROTOCOLS
                          if type(mask) is int and mask >= 0 and mask & PROTOCOL_BITS.get(key, 0)]
@@ -453,6 +477,67 @@ class ServiceWindow(QWidget):
                 remove.clicked.connect(lambda _checked=False, key=slug: self.remove_network(key))
                 row_layout.addWidget(remove)
                 self._remove_controls[slug] = remove
+
+    @staticmethod
+    def _valid_tunnel(tunnel):
+        return (type(tunnel) is dict and set(tunnel) == {'state', 'desired'}
+                and type(tunnel['state']) is str and tunnel['state'] in {'idle', 'connecting', 'connected', 'disconnecting',
+                                        'cleanup', 'retrying', 'blocked', 'error'}
+                and type(tunnel['desired']) is bool)
+
+    def _set_tunnel_status(self, slug, tunnel):
+        if slug not in self._tunnel_controls or not self._valid_tunnel(tunnel):
+            return
+        names = {'idle': 'Не подключено', 'connecting': 'Подключение…',
+                 'connected': 'Туннель запущен (handshake не проверен)',
+                 'disconnecting': 'Отключение…', 'cleanup': 'Очистка туннеля…',
+                 'retrying': 'Ожидание повтора', 'blocked': 'Доступ запрещён сервером',
+                 'error': 'Ошибка туннеля'}
+        label, button = self._tunnel_controls[slug]
+        label.setText(names[tunnel['state']])
+        button.setProperty('desired', tunnel['desired'])
+        button.setText('Отключить' if tunnel['desired'] else 'Подключить')
+        button.setEnabled(self._tunnel_supported and not self._busy and self._baseline is not None)
+
+    def toggle_tunnel(self, slug):
+        if self._closed or self._busy or not self._tunnel_supported or slug not in self._tunnel_controls:
+            return
+        _label, button = self._tunnel_controls[slug]
+        desired = not bool(button.property('desired'))
+        self._busy = True
+        self._enable(False)
+        self.status.setText('Отправка команды службе…')
+        def done(tunnel):
+            if self._closed:
+                return
+            self._busy = False
+            self._set_tunnel_status(slug, tunnel)
+            self.status.setText('Команда принята службой; handshake не проверен.')
+            self._enable(True)
+        run_async(set_service_tunnel_desired, slug, desired, invoker=self.invoker,
+                  on_done=done, on_error=self._failed)
+
+    def _poll_tunnel_status(self):
+        if self._closed or self._busy or self._polling_tunnels or not self._tunnel_controls:
+            return
+        self._polling_tunnels = True
+        def done(snapshot):
+            self._polling_tunnels = False
+            if self._closed:
+                return
+            networks = snapshot.get('networks', []) if type(snapshot) is dict else []
+            if type(networks) is not list:
+                return
+            for network in networks:
+                if type(network) is dict and type(network.get('slug')) is str:
+                    self._set_tunnel_status(network['slug'], network.get('tunnel'))
+        def failed(_error):
+            self._polling_tunnels = False
+            if not self._closed:
+                for label, button in self._tunnel_controls.values():
+                    label.setText('Состояние службы недоступно')
+                    button.setEnabled(False)
+        run_async(query_application_snapshot, invoker=self.invoker, on_done=done, on_error=failed)
 
     def remove_network(self, slug):
         if self._closed or self._busy or slug not in self._remove_controls:

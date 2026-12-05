@@ -324,7 +324,7 @@ def _query(method: str, timeout: float = 3.0, changes=None, *, slug=None, enable
             request_data["changes"] = changes
         if slug is not None:
             request_data["slug"] = slug
-            if method == "set_network_auto_connect":
+            if method in {"set_network_auto_connect", "set_tunnel_desired"}:
                 request_data["enabled"] = enabled
         if job_id is not None:
             request_data["job_id"] = job_id
@@ -399,6 +399,18 @@ def set_service_app_settings(changes: dict, timeout: float = 3.0) -> dict:
     if set(settings) != APP_SETTINGS:
         raise ValueError("incomplete service settings")
     return settings
+
+
+def set_service_tunnel_desired(slug: str, enabled: bool, timeout: float = 3.0) -> dict:
+    from .service_runtime import valid_network_id
+    if not valid_network_id(slug) or type(enabled) is not bool:
+        raise ValueError('invalid tunnel request')
+    tunnel = _query('set_tunnel_desired', timeout, slug=slug, enabled=enabled).get('tunnel')
+    if (type(tunnel) is not dict or set(tunnel) != {'state', 'desired'}
+            or tunnel['state'] not in {'idle', 'connecting', 'connected', 'disconnecting', 'cleanup', 'retrying', 'blocked', 'error'}
+            or type(tunnel['desired']) is not bool):
+        raise ValueError('invalid tunnel response')
+    return tunnel
 
 
 def set_service_network_auto_connect(slug: str, enabled: bool, timeout: float = 3.0) -> bool:

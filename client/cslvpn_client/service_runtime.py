@@ -137,7 +137,7 @@ def _service_api(server: str, **kwargs) -> ServerApi:
 class ServiceApplication:
     """Own a single core and serialize all currently exposed operations."""
 
-    def __init__(self, store, enrollment_journal=None):
+    def __init__(self, store, enrollment_journal=None, *, tunnel_driver=None):
         self._lock = threading.RLock()
         self._store = store
         self._closed = False
@@ -145,10 +145,36 @@ class ServiceApplication:
         self._core = ClientCore(state_store=store, api_factory=_service_api)
         self._jobs = DiscoveryJobs(self._discover_networks)
         self._enrollment_jobs = DiscoveryJobs(self._enroll) if enrollment_journal else None
+        self._tunnels = None
+        if tunnel_driver is not None:
+            from .service_tunnels import TunnelController
+            state = self._core.state
+            networks = {slug: bool(profile.enrolled and profile.auto_connect)
+                        for slug, profile in state.networks.items()}
+            self._tunnels = TunnelController(networks, tunnel_driver, global_auto=state.auto_connect,
+                                             auto_reconnect=state.auto_reconnect)
 
     def _require_healthy(self):
         if self._closed or not self._store.healthy:
             raise RuntimeError('service profile unavailable')
+
+    @property
+    def supports_tunnels(self):
+        return self._tunnels is not None
+
+    def set_tunnel_desired(self, slug, enabled):
+        if not valid_network_id(slug) or type(enabled) is not bool:
+            raise ValueError('invalid tunnel request')
+        with self._lock:
+            self._require_healthy()
+            profile = self._core.state.networks.get(slug)
+            if self._tunnels is None or profile is None or (enabled and not profile.enrolled):
+                raise RuntimeError('network unavailable')
+            return self._tunnels.set_desired(slug, enabled)
+
+    def _require_tunnel_inactive(self, slug):
+        if self._tunnels is not None and not self._tunnels.inactive(slug):
+            raise RuntimeError('network is active')
 
     @property
     def supports_enrollment(self):
@@ -235,6 +261,10 @@ class ServiceApplication:
                     raise
                 self._core.sessions[slug] = NetworkSession(slug, profile)
                 self._core._register_secrets()
+                if self._tunnels is not None:
+                    # If this fails, keep the durable enrollment intent so the
+                    # already-saved profile is reconciled rather than retried.
+                    self._tunnels.add_network(slug)
                 self._journal.finish(intent)
             return {'outcome': 'complete'}
         except BaseException:
@@ -264,6 +294,11 @@ class ServiceApplication:
             self._jobs.close()
             if self._enrollment_jobs:
                 self._enrollment_jobs.close()
+            tunnels = self._tunnels
+        # Never wait for workers while holding the app lock: a real driver
+        # needs that lock to read its profile. Keep the owner lease until done.
+        if tunnels is not None:
+            tunnels.close()
 
     def get_server(self):
         with self._lock:
@@ -304,6 +339,8 @@ class ServiceApplication:
                 item['network_cidr'] = _display_network_cidr(profile.network_cidr)
                 item['office_mode'] = profile.office_mode is True
                 item['office_host'] = _display_office_host(profile.office_host)
+                if self._tunnels is not None:
+                    item['tunnel'] = self._tunnels.status(slug)
             return snapshot
 
     def get_settings(self) -> dict[str, bool]:
@@ -324,6 +361,8 @@ class ServiceApplication:
                 for name, value in old.items():
                     setattr(self._core.state, name, value)
                 raise RuntimeError('application settings unavailable') from None
+            if self._tunnels is not None and 'auto_reconnect' in checked:
+                self._tunnels.set_auto_reconnect(checked['auto_reconnect'])
             return self.get_settings()
 
     def update_network_auto_connect(self, slug: object, enabled: object) -> dict:
@@ -359,6 +398,7 @@ class ServiceApplication:
                 raise RuntimeError('protocol unavailable')
             if session and (session.busy or session.status.state not in {'idle', 'error'}):
                 raise RuntimeError('network is active')
+            self._require_tunnel_inactive(slug)
             old = profile.protocol
             if old == protocol:
                 return protocol
@@ -386,6 +426,7 @@ class ServiceApplication:
                 raise RuntimeError('network unavailable')
             if session and (session.busy or session.status.state not in {'idle', 'error'}):
                 raise RuntimeError('network is active')
+            self._require_tunnel_inactive(slug)
             if self._journal is not None:
                 pending = self._journal.pending()
                 if pending is not None and pending['network'] == slug:
@@ -397,6 +438,8 @@ class ServiceApplication:
                 self._core.state.networks[slug] = profile
                 raise
             self._core.sessions.pop(slug, None)
+            if self._tunnels is not None:
+                self._tunnels.remove_inactive(slug)
 
     def update_network_office(self, slug: object, changes: object) -> dict:
         if not valid_network_id(slug):
@@ -407,6 +450,7 @@ class ServiceApplication:
             profile = self._core.state.networks.get(slug)
             if profile is None:
                 raise RuntimeError('network unavailable')
+            self._require_tunnel_inactive(slug)
             enabled = checked.get('office_mode', profile.office_mode)
             host = checked.get('office_host', profile.office_host)
             if enabled:

@@ -108,6 +108,11 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: python3 scripts/smoke_service_readonly_gui.py
 
+      - name: Smoke служебного управления (имитация туннеля)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python3 scripts/smoke_service_tunnel_gui.py
+
       - name: Логи стенда при падении
         if: failure()
         run: tail -60 /tmp/cslvpn-ci/uvicorn.log || true

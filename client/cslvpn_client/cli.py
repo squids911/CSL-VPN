@@ -259,13 +259,15 @@ def main(argv: list[str] | None = None) -> int:
 
 def _run_service(args) -> int:
     """Supported service commands never construct ClientCore or touch client.json."""
-    if args.cmd not in {"status", "networks", "enroll"} or args.server or args.debug:
+    if args.cmd not in {"status", "networks", "enroll", "connect", "disconnect"} or args.server or args.debug:
         print("Эта команда пока не поддерживается службой; локальное ядро не запускается.", file=sys.stderr)
         return 2
     if args.cmd == 'networks':
         return _service_networks(args)
     if args.cmd == 'enroll':
         return _service_enroll(args)
+    if args.cmd in {'connect', 'disconnect'}:
+        return _service_tunnel_command(args)
     from .service_pipe import query_application_snapshot, query_status
     try:
         status = query_status()
@@ -283,9 +285,16 @@ def _run_service(args) -> int:
             row = {name: item.get(name, "") for name in ("slug", "name", "vpn_ip", "protocol")}
             if any(type(value) is not str or len(value) > 64 for value in row.values()):
                 raise ValueError("invalid snapshot")
+            tunnel = item.get('tunnel')
+            states = {'idle': 'Не подключено', 'connecting': 'Подключение', 'connected': 'Туннель запущен',
+                      'disconnecting': 'Отключение', 'cleanup': 'Ожидание очистки', 'retrying': 'Повтор подключения',
+                      'blocked': 'Доступ запрещён сервером', 'error': 'Ошибка туннеля'}
+            state = tunnel.get('state') if type(tunnel) is dict else None
+            if type(state) is not str or state not in states:
+                state = 'unknown'
             rows.append({"network": row["slug"], "name": row["name"], "vpn_ip": row["vpn_ip"],
-                         "protocol": row["protocol"], "state": "unknown",
-                         "text": "Состояние VPN пока недоступно через службу"})
+                         "protocol": row["protocol"], "state": state,
+                         "text": states.get(state, "Состояние VPN пока недоступно через службу")})
         if args.json:
             _print_json(rows)
         elif rows:
@@ -298,6 +307,47 @@ def _run_service(args) -> int:
         return 0 if rows else 1
     except (OSError, RuntimeError, ValueError, TypeError):
         print("Служба недоступна или отказала в доступе; локальное ядро не запускается.", file=sys.stderr)
+        return 2
+
+
+def _service_tunnel_command(args) -> int:
+    """Submit a typed service request; this does not imply a VPN handshake."""
+    from .service_pipe import query_application_snapshot, query_status, set_service_tunnel_desired
+    from .service_runtime import valid_network_id
+    if args.cmd == 'connect' and (args.protocol is not None or args.foreground):
+        print('Смените протокол отдельно; служба работает в фоне.', file=sys.stderr)
+        return 2
+    try:
+        if 'set_tunnel_desired' not in query_status().get('capabilities', []):
+            raise ValueError('tunnel control unavailable')
+        snapshot = query_application_snapshot()
+        networks = snapshot.get('networks')
+        if type(networks) is not list or len(networks) > 8:
+            raise ValueError('invalid snapshot')
+        if args.all:
+            if args.network is not None or snapshot.get('truncated') is not False:
+                raise ValueError('incomplete network list')
+            slugs = [item['slug'] for item in networks if type(item) is dict and item.get('enrolled') is True]
+        elif args.network is not None:
+            slugs = [args.network]
+        else:
+            slugs = [item['slug'] for item in networks if type(item) is dict and item.get('enrolled') is True][:1]
+        if not slugs or any(not valid_network_id(slug) for slug in slugs) or len(slugs) != len(set(slugs)):
+            raise ValueError('network unavailable')
+        result = []
+        for slug in slugs:
+            tunnel = set_service_tunnel_desired(slug, args.cmd == 'connect')
+            result.append({'network': slug, **tunnel})
+        if args.json:
+            _print_json(result)
+        else:
+            for item in result:
+                print(f"{item['network']}: команда принята ({item['state']}); handshake не проверен")
+        return 0
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError):
+        # A previous command in --all may already have succeeded. Never claim
+        # this batch is atomic; status must be queried to learn actual state.
+        print('Не все команды выполнены. Проверьте состояние службы и сетей; локальное ядро не запускается.', file=sys.stderr)
         return 2
 
 

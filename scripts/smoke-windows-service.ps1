@@ -8,6 +8,8 @@ if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\CoreCIOnly') { throw 
 if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\EnrollmentCoreCIOnly') { throw "Refusing to overwrite existing test journal" }
 if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\Profile') { throw "Refusing to overwrite managed service profile" }
 if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\Enrollment') { throw "Refusing to overwrite managed enrollment journal" }
+if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\TunnelCoreCIOnly') { throw "Refusing to overwrite simulated tunnel profile" }
+if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\TunnelEnrollmentCIOnly') { throw "Refusing to overwrite simulated tunnel enrollment" }
 $stateDir = Join-Path $env:ProgramData "CSL-VPN"
 $stateFile = Join-Path $stateDir "client.json"
 if (Test-Path -LiteralPath $stateFile) { throw "Refusing to overwrite an existing client profile" }
@@ -176,6 +178,23 @@ try {
         Stop-Service -Name $name
         (Get-Service -Name $name).WaitForStatus("Stopped", [TimeSpan]::FromSeconds(30))
     }
+    # Test only: a simulated tunnel driver exercises actual SCM, IPC and UI
+    # without touching any VPN service, adapter, route, or network endpoint.
+    $simulatedBinaryPath = '"' + $exe + '" --ci-simulated-tunnels'
+    & sc.exe config $name binPath= $simulatedBinaryPath | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "Could not configure tunnel simulation" }
+    Start-Service -Name $name
+    (Get-Service -Name $name).WaitForStatus("Running", [TimeSpan]::FromSeconds(30))
+    python scripts/smoke_service_tunnel_ipc.py
+    if ($LASTEXITCODE -ne 0) { throw "Simulated service tunnel control failed" }
+    Stop-Service -Name $name
+    (Get-Service -Name $name).WaitForStatus("Stopped", [TimeSpan]::FromSeconds(30))
+    Start-Service -Name $name
+    (Get-Service -Name $name).WaitForStatus("Running", [TimeSpan]::FromSeconds(30))
+    python scripts/smoke_service_tunnel_ipc.py --restart
+    if ($LASTEXITCODE -ne 0) { throw "Simulated auto-connect preference did not persist" }
+    Stop-Service -Name $name
+    (Get-Service -Name $name).WaitForStatus("Stopped", [TimeSpan]::FromSeconds(30))
     if ((Get-FileHash -LiteralPath $stateFile -Algorithm SHA256).Hash -ne $profileHash) { throw "Legacy profile changed" }
     Write-Host "Isolated service-owned core and GUI persistence across service restart: OK"
 } finally {
@@ -195,6 +214,8 @@ try {
     Remove-Item -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\EnrollmentCoreCIOnly' -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\Profile' -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\Enrollment' -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\TunnelCoreCIOnly' -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\TunnelEnrollmentCIOnly' -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $stateFile -Force -ErrorAction SilentlyContinue
     if ($madeDir) { Remove-Item -LiteralPath $stateDir -ErrorAction SilentlyContinue }
 }
