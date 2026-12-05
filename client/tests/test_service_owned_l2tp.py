@@ -80,3 +80,16 @@ def test_softether_l2tp_uses_same_validation_and_driver():
     h = driver.connect('office', threading.Event())
     driver.disconnect('office', h)
     assert journal.entries() == {}
+
+
+def test_account_rejection_is_not_converted_to_a_retry():
+    from cslvpn_client.service_tunnels import AuthorizationRejected
+    _, platform, journal, driver = setup()
+    def new_session():
+        session = Session(platform)
+        def reject(_cancel): raise AuthorizationRejected('rejected')
+        session.wait_connected = reject
+        return session
+    platform.new_session = new_session
+    with pytest.raises(AuthorizationRejected): driver.connect('office', threading.Event())
+    assert not journal.entries() and not platform.entries and not platform.calls

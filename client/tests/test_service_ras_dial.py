@@ -4,7 +4,7 @@ import threading
 import pytest
 
 from cslvpn_client import service_ras_dial as ras
-from cslvpn_client.service_tunnels import TemporaryTunnelError
+from cslvpn_client.service_tunnels import AuthorizationRejected, TemporaryTunnelError
 
 
 class FakeRas:
@@ -79,7 +79,7 @@ def test_dial_uses_explicit_credentials_and_clears_buffer(monkeypatch):
 def test_nonzero_dial_with_handle_is_still_hung_up():
     api = FakeRas(dial_error=691)
     session = start(api)
-    with pytest.raises(TemporaryTunnelError): session.wait_connected(threading.Event(), 1)
+    with pytest.raises(AuthorizationRejected): session.wait_connected(threading.Event(), 1)
     session.close()
     assert api.hangs == 1
 
@@ -118,7 +118,7 @@ def test_unknown_status_after_hangup_does_not_repeat_hangup():
 def test_auth_error_and_invalid_credential_do_not_leak_secrets():
     api = FakeRas(state=ras._DISCONNECTED, error=691)
     session = start(api)
-    with pytest.raises(TemporaryTunnelError) as e: session.wait_connected(threading.Event(), 1)
+    with pytest.raises(AuthorizationRejected) as e: session.wait_connected(threading.Event(), 1)
     assert 'secret' not in str(e.value)
     session.close()
     with pytest.raises(ValueError): ras._credential('😀' * 129)

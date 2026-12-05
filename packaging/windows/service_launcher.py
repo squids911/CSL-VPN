@@ -139,6 +139,16 @@ def ci_real_l2tp_profile_worker(stop, ready):
             platform.create(name, config)
         finally:
             l2tp_windows.subprocess.run = original_run
+        # Inspect the persisted public properties and routes independently of
+        # the command result; no production credentials exist in this fixture.
+        platform._run("$ErrorActionPreference='Stop'\ntry {\n"
+            f"$p=Get-VpnConnection -Name '{name}' -AllUserConnection -ErrorAction Stop\n"
+            "if (!$p.AllUserConnection -or !$p.SplitTunneling -or $p.TunnelType -ne 'L2tp' "
+            "-or $p.EncryptionLevel -ne 'Required' -or $p.AuthenticationMethod -notcontains 'MSChapv2' "
+            "-or $p.L2tpIPsecAuth -ne 'Psk' -or $p.RememberCredential) { throw 'invalid VPN properties' }\n"
+            "if (@($p.Routes | Where-Object DestinationPrefix -eq '198.18.81.0/24').Count -ne 1) "
+            "{ throw 'missing split route' }\nexit 0\n"
+            "} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }")
         credentials = _Credentials(); credentials.size = c.sizeof(credentials); credentials.mask = 0x10
         result = _ras().RasGetCredentialsW(str(platform.phonebook), name, c.byref(credentials))
         if result or not credentials.mask & 0x10 or not credentials.password:

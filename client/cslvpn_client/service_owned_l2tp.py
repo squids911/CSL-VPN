@@ -7,7 +7,7 @@ cleanup. Nothing here assumes that a name prefix alone proves ownership.
 from dataclasses import dataclass
 
 from .service_l2tp_config import parse_l2tp_config
-from .service_tunnels import PermanentTunnelError, TemporaryTunnelError, TunnelCleanupRequired
+from .service_tunnels import AuthorizationRejected, PermanentTunnelError, TemporaryTunnelError, TunnelCleanupRequired
 
 
 @dataclass(frozen=True)
@@ -59,7 +59,7 @@ class OwnedL2tpDriver:
                 self._cleanup(slug, handle)
             except Exception:
                 raise TunnelCleanupRequired(handle, retry=isinstance(exc, TemporaryTunnelError)) from None
-            if isinstance(exc, TemporaryTunnelError): raise
+            if isinstance(exc, (TemporaryTunnelError, AuthorizationRejected)): raise
             raise PermanentTunnelError('L2TP connection failed') from None
 
     def disconnect(self, slug, handle):

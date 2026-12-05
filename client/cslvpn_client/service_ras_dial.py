@@ -11,7 +11,7 @@ import threading
 import time
 from ctypes import wintypes as w
 
-from .service_tunnels import TemporaryTunnelError
+from .service_tunnels import AuthorizationRejected, TemporaryTunnelError
 from .service_wireguard_windows import _check_name
 
 # Windows ras.h uses four-byte packing, including pointer-sized callback ID.
@@ -38,6 +38,13 @@ class _Status(c.Structure):
 
 
 _CONNECTED, _DISCONNECTED, _INVALID_HANDLE = 0x2000, 0x2001, 6
+# Explicit account refusal must not trigger automatic retry using cached data.
+_AUTH_REJECTED = frozenset((647, 648, 649, 691))
+
+
+def _dial_failure(code):
+    if code in _AUTH_REJECTED: raise AuthorizationRejected('RAS authentication rejected')
+    raise TemporaryTunnelError('RAS dial failed')
 
 
 def _api():
@@ -118,14 +125,14 @@ class RasDialSession:
         while True:
             if cancel.is_set(): raise TemporaryTunnelError('RAS dial cancelled')
             if self._dial_error or not self._handle.value:
-                raise TemporaryTunnelError('RAS dial failed')
+                _dial_failure(self._dial_error)
             with self._state_lock:
                 terminal = self._terminal
             if terminal and (terminal[1] or terminal[0] == _DISCONNECTED):
-                raise TemporaryTunnelError('RAS dial failed')
+                _dial_failure(terminal[1])
             state = self._status()
             if state is None or state[1] or state[0] == _DISCONNECTED:
-                raise TemporaryTunnelError('RAS dial failed')
+                _dial_failure(state[1] if state else 0)
             if state[0] == _CONNECTED: return
             remaining = end - time.monotonic()
             if remaining <= 0: raise TemporaryTunnelError('RAS dial timed out')
