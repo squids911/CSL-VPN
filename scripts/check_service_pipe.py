@@ -22,12 +22,13 @@ assert snapshot["total_networks"] == 1 and snapshot["networks"][0]["slug"] == "t
 assert "fake-service-secret" not in str(snapshot)
 print("Read-only application state is available and excludes secrets: OK")
 prefs = get_service_preferences()
+assert prefs["minimize_to_tray"] is False, "Legacy preference was not migrated or preserved"
 if len(sys.argv) > 1 and sys.argv[1] == "2":
     assert prefs["notifications"] is False, "Preference did not survive service restart"
 else:
     assert prefs["notifications"] is True
     assert set_service_preferences({"notifications": False})["notifications"] is False
-print("Service preferences persist and are writable via authenticated IPC: OK")
+print("Legacy preferences migrated and persisted; authenticated updates: OK")
 
 # Disable the Administrators SID in an impersonation token and verify that the
 # actual pipe rejects it. This tests the applied DACL, not just the SDDL string.

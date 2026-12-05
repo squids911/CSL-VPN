@@ -3,12 +3,13 @@ $ErrorActionPreference = "Stop"
 $name = "CslVpnClient"
 $exe = (Resolve-Path "packaging/windows/CSL-VPN-Service.exe").Path
 if (Get-Service -Name $name -ErrorAction SilentlyContinue) { throw "Test service already exists" }
+if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN\ServicePreferences') { throw "Refusing to overwrite existing service preferences" }
 $stateDir = Join-Path $env:ProgramData "CSL-VPN"
 $stateFile = Join-Path $stateDir "client.json"
 if (Test-Path -LiteralPath $stateFile) { throw "Refusing to overwrite an existing client profile" }
 $madeDir = -not (Test-Path -LiteralPath $stateDir)
 New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
-$fixture = '{"auto_connect":true,"networks":{"test":{"slug":"test","name":"Test","member_id":1,"agent_token":"fake-service-secret","vpn_ip":"10.93.0.4","protocol":"wireguard","auto_connect":true}}}'
+$fixture = '{"auto_connect":true,"notifications":true,"minimize_to_tray":false,"networks":{"test":{"slug":"test","name":"Test","member_id":1,"agent_token":"fake-service-secret","vpn_ip":"10.93.0.4","protocol":"wireguard","auto_connect":true}}}'
 Set-Content -LiteralPath $stateFile -Value $fixture -Encoding utf8NoBOM
 try {
     New-Service -Name $name -DisplayName "CSL-VPN CI service" -BinaryPathName ('"' + $exe + '"') -StartupType Automatic | Out-Null

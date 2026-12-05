@@ -149,3 +149,23 @@ def test_preferences_migrate_old_flags_once_and_remain_durable():
     assert Preferences(backend, initial=initial_preferences(old)).get()['notifications'] is False
     old.notifications = True
     assert Preferences(backend, initial=initial_preferences(old)).get()['notifications'] is False
+
+
+def test_preference_initialization_is_lazy_and_fail_closed():
+    import pytest
+    from cslvpn_client.service_preferences import Preferences
+
+    class Backend:
+        def __init__(self, value): self.value = value
+        def read(self): return self.value
+        def write(self, value): self.value = dict(value)
+
+    def broken_profile():
+        raise ValueError("broken profile")
+
+    saved = {'notifications': False, 'minimize_to_tray': True}
+    assert Preferences(Backend(saved), initial=broken_profile).get() == saved
+    fresh = Backend(None)
+    with pytest.raises(ValueError, match='broken profile'):
+        Preferences(fresh, initial=broken_profile)
+    assert fresh.value is None
