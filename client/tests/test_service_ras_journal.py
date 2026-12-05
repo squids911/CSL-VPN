@@ -40,7 +40,8 @@ def test_crash_recovery_fails_closed_for_ambiguous_creation_or_pending_dial():
     assert recovery_action(r, present=True, guid=GUID) == 'block'
     j.begin_create('office', name); r = j.entries()['office']
     assert recovery_action(r, present=True, guid=GUID) == 'block'
-    assert recovery_action(r, present=False) == 'release'
+    assert recovery_action(r, present=False) == 'block'
+    with pytest.raises(RuntimeError): j.release_if_absent('office', name, absent=lambda _: True)
     j.created('office', name, GUID); r = j.entries()['office']
     assert recovery_action(r, present=True, guid=GUID) == 'remove'
     assert recovery_action(r, present=True, guid=OTHER) == 'block'

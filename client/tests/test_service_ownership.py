@@ -176,7 +176,7 @@ def test_managed_modes_keep_enrollment_separate_from_reader_policy(monkeypatch):
 def test_experimental_wireguard_opens_ownership_journal_only_after_core_lease(monkeypatch):
     import importlib.util
     from pathlib import Path
-    from cslvpn_client import service_tunnel_journal, service_wireguard_windows
+    from cslvpn_client import service_tunnel_journal, service_wireguard_windows, service_ras_journal
     path = Path(__file__).resolve().parents[2] / 'packaging' / 'windows' / 'service_launcher.py'
     spec = importlib.util.spec_from_file_location('wireguard_launcher_test', path)
     launcher = importlib.util.module_from_spec(spec)
@@ -187,6 +187,7 @@ def test_experimental_wireguard_opens_ownership_journal_only_after_core_lease(mo
         def read(self): return None
         def close(self): events.append('journal-close')
     monkeypatch.setattr(service_tunnel_journal, 'WindowsTunnelJournalBackend', Backend)
+    monkeypatch.setattr(service_ras_journal, 'require_no_ras_ownership', lambda: events.append('ras-check'))
     monkeypatch.setattr(service_wireguard_windows, 'WindowsWireGuardPlatform', lambda: object())
     def managed(*args, **kwargs):
         events.append('lease-acquired')
@@ -194,4 +195,4 @@ def test_experimental_wireguard_opens_ownership_journal_only_after_core_lease(mo
         events.append('lease-released')
     monkeypatch.setattr(launcher, 'managed_core_worker', managed)
     launcher.experimental_wireguard_worker(None, None)
-    assert events == ['lease-acquired', 'journal-open', 'lease-released', 'journal-close']
+    assert events == ['lease-acquired', 'ras-check', 'journal-open', 'lease-released', 'journal-close']

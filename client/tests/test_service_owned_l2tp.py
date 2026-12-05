@@ -144,3 +144,22 @@ def test_sstp_uses_shared_journal_and_never_exposes_credentials():
     assert b'fake-password' not in backend.read()
     driver.disconnect('office', handle)
     assert journal.entries() == {} and not platform.entries
+
+
+def test_ambiguous_create_timeout_blocks_even_if_profile_not_visible_yet():
+    backend, platform, journal, driver = setup()
+    def late_creation(name, config):
+        raise TemporaryTunnelError('provider may still complete after timeout')
+    platform.create = late_creation
+    with pytest.raises(TunnelCleanupRequired) as exc:
+        driver.connect('office', threading.Event())
+    assert journal.entries()['office']['phase'] == 'creating'
+    assert platform.identity(exc.value.handle.name) is None
+    with pytest.raises(RuntimeError): driver.disconnect('office', exc.value.handle)
+    with pytest.raises(RuntimeError):
+        OwnedL2tpDriver(RasOwnershipJournal(backend), platform, lambda _: profile()).recover()
+    # Model provider finishing late: ownership is still retained and the
+    # unverified entry is never deleted based only on its name.
+    platform.entries[exc.value.handle.name] = GUID
+    with pytest.raises(RuntimeError): driver.disconnect('office', exc.value.handle)
+    assert journal.entries() and platform.entries

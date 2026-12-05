@@ -74,12 +74,14 @@ def recovery_action(record, *, present, guid=None):
     `present` must come from a successful OS query; inaccessible is never False.
     `guid` must come from the protected phonebook, not a name or display text.
     Even if absent, an in-flight dial cannot be proven gone by enumeration.
+    Creating is also uncertain: a PowerShell/CIM timeout or service crash can
+    leave a provider operation that creates the entry after this observation.
     """
     _encode({'check': record})
     if type(present) is not bool: raise ValueError('invalid RAS observation')
     if guid is not None: _guid(guid)
     if not present and guid is not None: raise ValueError('invalid RAS observation')
-    if record['phase'] == 'dialing': return 'block'
+    if record['phase'] in ('creating', 'dialing'): return 'block'
     if not present: return 'release'
     if record['phase'] == 'prepared' and guid == record['guid']: return 'remove'
     return 'block'
@@ -159,7 +161,7 @@ class RasOwnershipJournal:
         with self._lock:
             self._healthy()
             old = self._entries.get(slug)
-            if old is None or old['name'] != name or old['phase'] == 'dialing':
+            if old is None or old['name'] != name or old['phase'] not in ('reserved', 'prepared'):
                 raise RuntimeError('RAS ownership cannot be released')
             if absent(name) is not True: raise RuntimeError('RAS profile not proven absent')
             entries = dict(self._entries); del entries[slug]
