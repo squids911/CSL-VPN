@@ -243,12 +243,22 @@ class ServiceWindow(QWidget):
             row_layout.addLayout(auto_row)
             self.network_layout.addWidget(row)
             self._network_controls[slug] = (checkbox, button)
-            if network.get('enrolled') is True and network.get('protocol') in {p[0] for p in PROTOCOLS}:
+            if network.get('enrolled') is True:
+                info = QLabel(f"Адрес: {network.get('vpn_ip') or '—'} · Подсеть: {network.get('network_cidr') or '—'}")
+                info.setTextFormat(Qt.TextFormat.PlainText)
+                row_layout.addWidget(info)
+            mask = network.get('protocol_mask')
+            supported = [key for i, (key, _label) in enumerate(PROTOCOLS)
+                         if type(mask) is int and 0 <= mask < (1 << len(PROTOCOLS)) and mask & (1 << i)]
+            current = network.get('protocol')
+            if (network.get('enrolled') is True
+                    and type(current) is str and current in supported):
                 protocol_row = QHBoxLayout()
                 combo = QComboBox()
                 for key, label in PROTOCOLS:
-                    combo.addItem(label, key)
-                combo.setCurrentIndex(combo.findData(network['protocol']))
+                    if key in supported:
+                        combo.addItem(label, key)
+                combo.setCurrentIndex(combo.findData(current))
                 apply_protocol = QPushButton('Применить протокол')
                 apply_protocol.clicked.connect(lambda _checked=False, key=slug: self.save_protocol(key))
                 protocol_row.addWidget(combo, 1)

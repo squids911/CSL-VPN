@@ -268,7 +268,8 @@ def test_full_service_snapshot_with_office_fields_fits_ipc_frame():
         slug = str(i) + 'a' * 31
         state.networks[slug] = NetworkProfile(slug=slug, name='🛡' * 100,
                                               member_id=i + 1, agent_token='test-token',
-                                              vpn_ip='2001:db8:ffff:ffff:ffff:ffff:ffff:ffff')
+                                              vpn_ip='2001:db8:ffff:ffff:ffff:ffff:ffff:ffff',
+                                              network_cidr='2001:db8:ffff:ffff:ffff:ffff:ffff:ffff/128')
     app = ServiceApplication(ServiceProfileStore(Backend(), lambda: state))
     data = response_for(b'{"version":1,"method":"app_snapshot"}', app.snapshot, application=app)
     assert len(data) <= MAX_MESSAGE
@@ -282,7 +283,9 @@ def test_network_protocol_rpc_is_restricted_persistent_and_rollback_safe():
     from cslvpn_client.service_runtime import ServiceApplication
     from cslvpn_client.settings import PROTOCOLS
     backend = Backend()
-    store = ServiceProfileStore(backend, fixture)
+    state = fixture()
+    state.networks['office'].configs = {}
+    store = ServiceProfileStore(backend, lambda: state)
     app = ServiceApplication(store)
     def request(slug, protocol, **extra):
         raw = json.dumps({'version': 1, 'method': 'set_network_protocol',
@@ -316,5 +319,25 @@ def test_network_protocol_rpc_is_restricted_persistent_and_rollback_safe():
         assert request('office', 'wireguard')['ok'] is False
         assert store.read().networks['office'].protocol == old
         assert app._core.state.networks['office'].protocol == old
+    finally:
+        app.close()
+
+
+def test_available_protocols_match_stored_configs_and_never_disclose_fields():
+    from cslvpn_client.service_runtime import ServiceApplication
+    state = fixture()
+    state.networks['office'].network_cidr = '10.93.0.4/24'
+    state.networks['office'].configs['bad-secret-name'] = {'config': 'fake-secret'}
+    app = ServiceApplication(ServiceProfileStore(Backend(), lambda: state))
+    try:
+        network = app.snapshot()['networks'][0]
+        assert network['protocol_mask'] == 1
+        assert network['network_cidr'] == '10.93.0.0/24'
+        assert 'fake-secret' not in str(network) and 'bad-secret-name' not in str(network)
+        with pytest.raises(RuntimeError):
+            app.update_network_protocol('office', 'l2tp-ipsec')
+        assert app.update_network_protocol('office', 'wireguard') == 'wireguard'
+        app._core.state.networks['office'].network_cidr = 'not a network secret'
+        assert app.snapshot()['networks'][0]['network_cidr'] == ''
     finally:
         app.close()

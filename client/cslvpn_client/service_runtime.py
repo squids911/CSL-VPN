@@ -48,6 +48,20 @@ def validate_office_changes(changes: object) -> dict:
     return checked
 
 
+def available_protocols(profile) -> list[str]:
+    """Match the local GUI: available stored profiles, or all if none exist."""
+    configs = profile.configs if type(profile.configs) is dict else {}
+    allowed = [key for key, _label in PROTOCOLS if key in configs]
+    return allowed or [key for key, _label in PROTOCOLS]
+
+
+def _display_network_cidr(value: object) -> str:
+    try:
+        return str(ipaddress.ip_network(value, strict=False)) if type(value) is str else ''
+    except ValueError:
+        return ''
+
+
 def _display_office_host(value: object) -> str:
     try:
         return str(office_address(value)) if type(value) is str else ''
@@ -173,6 +187,9 @@ class ServiceApplication:
             snapshot = snapshot_for_state(state)
             for item, (slug, profile) in zip(snapshot['networks'], state.networks.items()):
                 item['auto_connect_editable'] = valid_network_id(slug)
+                available = set(available_protocols(profile))
+                item['protocol_mask'] = sum(1 << i for i, (key, _label) in enumerate(PROTOCOLS) if key in available)
+                item['network_cidr'] = _display_network_cidr(profile.network_cidr)
                 item['office_mode'] = profile.office_mode is True
                 item['office_host'] = _display_office_host(profile.office_host)
             return snapshot
@@ -222,6 +239,8 @@ class ServiceApplication:
             session = self._core.sessions.get(slug)
             if profile is None or not profile.enrolled:
                 raise RuntimeError('network unavailable')
+            if protocol not in available_protocols(profile):
+                raise RuntimeError('protocol unavailable')
             if session and (session.busy or session.status.state not in {'idle', 'error'}):
                 raise RuntimeError('network is active')
             old = profile.protocol

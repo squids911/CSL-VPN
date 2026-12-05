@@ -42,6 +42,10 @@ else:
     checkbox, _button = window._network_controls['test']
     mode, host, _office_button = window._office_controls['test']
     protocol, _protocol_button = window._protocol_controls['test']
+    assert protocol.count() == 2 and protocol.findData('softether-sstp') == -1
+    network = query_application_snapshot()['networks'][0]
+    assert network['network_cidr'] == '10.93.0.0/24' and network['protocol_mask'] == 9
+    assert 'private-fake' not in str(network)
     if '--restarted' in sys.argv:
         assert protocol.currentData() == 'l2tp-ipsec'
         assert query_application_snapshot()['networks'][0]['protocol'] == 'l2tp-ipsec'

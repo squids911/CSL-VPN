@@ -10,7 +10,7 @@ $stateFile = Join-Path $stateDir "client.json"
 if (Test-Path -LiteralPath $stateFile) { throw "Refusing to overwrite an existing client profile" }
 $madeDir = -not (Test-Path -LiteralPath $stateDir)
 New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
-$fixture = '{"server":"http://127.0.0.1:1","auto_connect":true,"notifications":true,"minimize_to_tray":false,"networks":{"test":{"slug":"test","name":"Test","member_id":1,"agent_token":"fake-service-secret","vpn_ip":"10.93.0.4","protocol":"wireguard","auto_connect":true}}}'
+$fixture = '{"server":"http://127.0.0.1:1","auto_connect":true,"notifications":true,"minimize_to_tray":false,"networks":{"test":{"slug":"test","name":"Test","member_id":1,"agent_token":"fake-service-secret","vpn_ip":"10.93.0.4","protocol":"wireguard","network_cidr":"10.93.0.0/24","configs":{"wireguard":{"config":"private-fake"},"l2tp-ipsec":{"config":"fake-l2tp"}},"auto_connect":true}}}'
 Set-Content -LiteralPath $stateFile -Value $fixture -Encoding utf8NoBOM
 $serverProc = $null
 $leaseHolder = $null
