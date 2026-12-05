@@ -113,6 +113,7 @@ class WindowsJobProcess:
         self.pid = pid
         self._lock = threading.Lock()
         self._closed = False
+        self._member = False
 
     @classmethod
     def start(cls, exe, args, *, cwd):
@@ -150,9 +151,11 @@ class WindowsJobProcess:
                 raise OSError(c.get_last_error(), 'cannot create contained process')
             owned = cls(k, job, pi.hProcess, pi.dwProcessId)
             member = w.BOOL()
-            if (not k.IsProcessInJob(pi.hProcess, job, c.byref(member)) or not member.value
-                    or k.ResumeThread(pi.hThread) == 0xFFFFFFFF):
+            if not k.IsProcessInJob(pi.hProcess, job, c.byref(member)) or not member.value:
                 # May be suspended outside the job: retain process and job handles.
+                raise ProcessLaunchError(owned)
+            owned._member = True
+            if k.ResumeThread(pi.hThread) == 0xFFFFFFFF:
                 raise ProcessLaunchError(owned)
             return owned
         finally:
@@ -184,12 +187,12 @@ class WindowsJobProcess:
             if self._process:
                 result = self._k.WaitForSingleObject(self._process, 0)
                 if result == 258:
-                    # Also terminate the initial process if membership failed
-                    # during startup. A signaled handle needs no TerminateProcess.
-                    if not self._k.TerminateProcess(self._process, 1):
-                        # Recheck to handle the process exiting during the call.
-                        if self._k.WaitForSingleObject(self._process, 0) != 0:
-                            raise OSError(c.get_last_error(), 'cannot terminate process')
+                    # TerminateJobObject is asynchronous; a second TerminateProcess
+                    # on an already-dying member can return ACCESS_DENIED. Wait on
+                    # the handle instead. If membership was not verified, attempt
+                    # direct termination; an error is not proof of completion.
+                    if not self._member:
+                        self._k.TerminateProcess(self._process, 1)
                     remaining = max(0, min(120000, int((deadline - time.monotonic()) * 1000)))
                     result = self._k.WaitForSingleObject(self._process, remaining)
                 if result == 258: return False
