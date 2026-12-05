@@ -101,6 +101,15 @@ try:
                     print('Restricted token group', label, bool(present.value))
                 finally:
                     kernel.LocalFree(sid)
+            from cslvpn_client.service_pipe import _win, PIPE_NAME
+            k, _ = _win()
+            for access in (1, 2, 0x100, 0x100000, 0x100103):
+                h = k.CreateFileW(PIPE_NAME, access, 0, None, 3, 0, None)
+                if h == c.c_void_p(-1).value:
+                    print('Restricted pipe open', hex(access), 'error', c.get_last_error())
+                else:
+                    print('Restricted pipe open', hex(access), 'success')
+                    k.CloseHandle(h)
             limited = query_status()
             assert limited['capabilities'] == ['status', 'app_snapshot']
             limited_snapshot = query_application_snapshot()
