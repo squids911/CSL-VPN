@@ -3,30 +3,38 @@ from types import SimpleNamespace
 
 import pytest
 from cslvpn_client.service_owned_l2tp import OwnedL2tpDriver
-from cslvpn_client.service_tunnel_journal import TunnelOwnershipJournal
-from cslvpn_client.service_tunnels import TemporaryTunnelError, TunnelCleanupRequired
-from test_service_owned_wireguard import Backend
+from cslvpn_client.service_ras_journal import RasOwnershipJournal
+from cslvpn_client.service_tunnels import AuthorizationRejected, TemporaryTunnelError, TunnelCleanupRequired
+from test_service_ras_journal import Backend, GUID, OTHER
 
 
 class Session:
-    def __init__(self, owner): self.owner = owner
+    def __init__(self, owner): self.owner = owner; self.is_closed = False
     def wait_connected(self, cancel):
+        if self.owner.reject: raise AuthorizationRejected('rejected')
         if cancel.is_set() or self.owner.fail_dial: raise TemporaryTunnelError('dial failed')
     def alive(self): return True
+    def closed(self): return self.is_closed
 
 
 class Platform:
-    def __init__(self): self.entries = set(); self.calls = set(); self.fail_stop = False; self.fail_dial = False
+    def __init__(self):
+        self.entries = {}; self.calls = set(); self.fail_stop = False; self.fail_dial = False
+        self.reject = False; self.fail_create = False
     def available(self, name): return name not in self.entries and name not in self.calls
     def create(self, name, config):
         assert config.psk == 'psk-secret'
-        self.entries.add(name)
+        self.entries[name] = GUID
+        if self.fail_create: raise TemporaryTunnelError('creation outcome unknown')
+    def identity(self, name): return self.entries.get(name)
     def new_session(self): return Session(self)
     def start(self, session, name, config): self.calls.add(name)
     def stop(self, name, session):
         if self.fail_stop: raise OSError('uncertain call')
-        self.calls.discard(name)
-    def remove(self, name): self.entries.discard(name)
+        self.calls.discard(name); session.is_closed = True
+    def remove_owned(self, name, guid):
+        if self.entries.get(name) != guid: raise PermissionError('identity changed')
+        del self.entries[name]
 
 
 def profile(protocol='l2tp-ipsec'):
@@ -38,19 +46,29 @@ def profile(protocol='l2tp-ipsec'):
 
 def setup():
     backend, platform = Backend(), Platform()
-    journal = TunnelOwnershipJournal(backend)
+    journal = RasOwnershipJournal(backend)
     return backend, platform, journal, OwnedL2tpDriver(journal, platform, lambda _: profile())
 
 
-def test_recovery_precedes_release_and_does_not_touch_foreign():
-    backend, platform, journal, driver = setup()
+def test_normal_lifecycle_never_touches_foreign_profile():
+    _, platform, journal, driver = setup()
     handle = driver.connect('office', threading.Event())
     assert driver.alive('office', handle)
-    platform.entries.add('foreign'); platform.calls.add('foreign')
-    recovered = TunnelOwnershipJournal(backend)
-    OwnedL2tpDriver(recovered, platform, lambda _: profile()).recover()
-    assert platform.entries == {'foreign'} and platform.calls == {'foreign'}
-    assert recovered.entries() == {}
+    platform.entries['foreign'] = OTHER; platform.calls.add('foreign')
+    driver.disconnect('office', handle)
+    assert platform.entries == {'foreign': OTHER} and platform.calls == {'foreign'}
+    assert journal.entries() == {}
+
+
+def test_recovery_of_inflight_dial_is_blocked_even_if_no_connection_is_enumerated():
+    backend, platform, journal, driver = setup()
+    handle = driver.connect('office', threading.Event())
+    platform.calls.clear()  # absence from RAS enumeration proves nothing
+    recovered = RasOwnershipJournal(backend)
+    with pytest.raises(RuntimeError): OwnedL2tpDriver(recovered, platform, lambda _: profile()).recover()
+    assert recovered.entries()['office']['phase'] == 'dialing'
+    assert handle.name in platform.entries
+    driver.disconnect('office', handle)
 
 
 def test_failed_dial_preserves_intent_and_session_until_cleanup_succeeds():
@@ -64,7 +82,16 @@ def test_failed_dial_preserves_intent_and_session_until_cleanup_succeeds():
     assert not journal.entries() and not platform.entries and not platform.calls
 
 
-def test_cancel_after_profile_creation_cleans_profile_without_dial():
+def test_ambiguous_create_is_never_deleted_even_with_matching_name():
+    _, platform, journal, driver = setup()
+    platform.fail_create = True
+    with pytest.raises(TunnelCleanupRequired) as exc: driver.connect('office', threading.Event())
+    assert journal.entries()['office']['phase'] == 'creating'
+    with pytest.raises(RuntimeError): driver.disconnect('office', exc.value.handle)
+    assert platform.entries
+
+
+def test_cancel_after_confirmed_profile_cleans_up_without_dial():
     _, platform, journal, driver = setup()
     cancel = threading.Event()
     original = platform.create
@@ -72,6 +99,19 @@ def test_cancel_after_profile_creation_cleans_profile_without_dial():
     platform.create = create
     with pytest.raises(TemporaryTunnelError): driver.connect('office', cancel)
     assert not journal.entries() and not platform.entries and not platform.calls
+
+
+def test_recovery_checks_guid_and_refuses_replacement():
+    backend, platform, journal, driver = setup()
+    name = journal.reserve('office', available=platform.available)
+    journal.begin_create('office', name); platform.entries[name] = GUID
+    journal.created('office', name, GUID)
+    platform.entries[name] = OTHER
+    with pytest.raises(RuntimeError): driver.recover()
+    assert platform.entries[name] == OTHER and journal.entries()
+    platform.entries[name] = GUID
+    driver.recover()
+    assert not platform.entries and not journal.entries()
 
 
 def test_softether_l2tp_uses_same_validation_and_driver():
@@ -83,13 +123,7 @@ def test_softether_l2tp_uses_same_validation_and_driver():
 
 
 def test_account_rejection_is_not_converted_to_a_retry():
-    from cslvpn_client.service_tunnels import AuthorizationRejected
     _, platform, journal, driver = setup()
-    def new_session():
-        session = Session(platform)
-        def reject(_cancel): raise AuthorizationRejected('rejected')
-        session.wait_connected = reject
-        return session
-    platform.new_session = new_session
+    platform.reject = True
     with pytest.raises(AuthorizationRejected): driver.connect('office', threading.Event())
     assert not journal.entries() and not platform.entries and not platform.calls

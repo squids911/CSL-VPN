@@ -133,6 +133,8 @@ def test_system_phonebook_script_has_no_all_user_switch(monkeypatch, tmp_path):
     platform = win.WindowsSystemL2tpProfiles.__new__(win.WindowsSystemL2tpProfiles)
     platform.powershell = tmp_path / 'powershell.exe'
     platform.phonebook = tmp_path / 'rasphone.pbk'
+    monkeypatch.setattr(platform, 'prepare_secure_phonebook', lambda: None)
+    monkeypatch.setattr(platform, 'require_secure_phonebook', lambda: None)
     states = iter([True, False])
     monkeypatch.setattr(platform, 'available', lambda _: next(states))
     seen = []
@@ -142,3 +144,26 @@ def test_system_phonebook_script_has_no_all_user_switch(monkeypatch, tmp_path):
     script = base64.b64decode(seen[0][-1]).decode('utf-16-le')
     assert '-AllUserConnection' not in script
     assert 'Add-VpnConnectionRoute' in script and '10.93.0.0/24' in script
+
+
+def test_unsafe_system_phonebook_never_receives_the_real_psk(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from cslvpn_client.service_l2tp_config import L2tpConfig
+    from cslvpn_client import service_l2tp_windows as win
+    p = win.WindowsSystemL2tpProfiles.__new__(win.WindowsSystemL2tpProfiles)
+    p.phonebook = tmp_path / 'rasphone.pbk'
+    monkeypatch.setattr(p, 'prepare_secure_phonebook', lambda: None)
+    monkeypatch.setattr(p, '_run', lambda _: None)
+    states = iter([True, False]); monkeypatch.setattr(p, 'available', lambda _: next(states))
+    monkeypatch.setattr(p, 'require_secure_phonebook', lambda: (_ for _ in ()).throw(PermissionError('unsafe')))
+    monkeypatch.setattr(win, '_ras', lambda: pytest.fail('PSK was passed before ACL check'))
+    with pytest.raises(PermissionError):
+        p.create('cslv-' + 'f' * 20, L2tpConfig('vpn.example', 'user', 'password', 'psk', ('10.93.0.0/24',)))
+
+
+def test_system_profile_removal_refuses_changed_identity(monkeypatch):
+    from cslvpn_client.service_l2tp_windows import WindowsSystemL2tpProfiles
+    p = WindowsSystemL2tpProfiles.__new__(WindowsSystemL2tpProfiles)
+    monkeypatch.setattr(p, 'identity', lambda _: '51c703d4-cc74-4f75-93d6-9a48678bf338')
+    with pytest.raises(PermissionError):
+        p.remove_owned('cslv-' + 'f' * 20, 'a57c3e29-c48a-4cdc-b371-86749d2f1b10')

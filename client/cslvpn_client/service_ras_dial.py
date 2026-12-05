@@ -139,6 +139,11 @@ class RasDialSession:
             if remaining <= 0: raise TemporaryTunnelError('RAS dial timed out')
             cancel.wait(min(0.2, remaining))
 
+    def closed(self):
+        # Before start no native call has occurred; after start an empty handle
+        # is set only after confirmed cleanup or a NULL return from RasDial.
+        return not bool(self._handle.value)
+
     def alive(self):
         state = self._status()
         return bool(state and state[0] == _CONNECTED and not state[1])

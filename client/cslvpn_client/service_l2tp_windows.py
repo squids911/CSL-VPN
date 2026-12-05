@@ -125,6 +125,7 @@ class WindowsL2tpProfiles:
                   "-ErrorAction Stop | Out-Null\n" + routes + "exit 0\n} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }\n")
         self._run(script)
         if self.available(name): raise TemporaryTunnelError('RAS profile not created')
+        self._after_profile_create()
         cred = _Credentials(); cred.size = c.sizeof(cred); cred.mask = 0x10
         try:
             cred.password = config.psk
@@ -132,6 +133,11 @@ class WindowsL2tpProfiles:
             if error: raise OSError(error, 'cannot set RAS pre-shared key')
         finally:
             c.memset(c.byref(cred), 0, c.sizeof(cred))
+
+    def _after_profile_create(self):
+        # The all-user prototype is CI only and intentionally has no security
+        # claim. The LocalSystem implementation overrides this mandatory hook.
+        pass
 
     def remove(self, name):
         _check_name(name)
@@ -176,3 +182,93 @@ class WindowsSystemL2tpProfiles(WindowsL2tpProfiles):
             if ntpath.normcase(ntpath.normpath(str(path))) == stop:
                 return
         raise PermissionError('SYSTEM phonebook path unavailable')
+
+    def prepare_secure_phonebook(self):
+        """Create only missing SYSTEM-profile components with protected ACLs.
+
+        Never repair a pre-existing path, follow a reparse point, or alter the
+        permissions on any existing shared phonebook or VPN entry.
+        """
+        from .service_setup_windows import _safe_object
+        from .service_wireguard_windows import (_DIRECTORY_SDDL, _FILE_SDDL,
+            _INVALID_HANDLE, _SecurityAttributes, _descriptor)
+        _safe_object(self.system_profile, directory=True)
+        k, a = _api()
+        paths = list(self.phonebook.parent.relative_to(self.system_profile).parts)
+        current = self.system_profile
+        for part in paths:
+            current = current / part
+            if not os.path.lexists(current):
+                sd = _descriptor(k, a, _DIRECTORY_SDDL)
+                try:
+                    sa = _SecurityAttributes(c.sizeof(_SecurityAttributes), sd, False)
+                    if not k.CreateDirectoryW(str(current), c.byref(sa)) and c.get_last_error() != 183:
+                        raise OSError(c.get_last_error(), 'cannot create SYSTEM phonebook directory')
+                finally:
+                    k.LocalFree(sd)
+            _safe_object(current, directory=True)
+        if not os.path.lexists(self.phonebook):
+            sd = _descriptor(k, a, _FILE_SDDL)
+            try:
+                sa = _SecurityAttributes(c.sizeof(_SecurityAttributes), sd, False)
+                handle = k.CreateFileW(str(self.phonebook), 0x40000000, 0, c.byref(sa), 1, 0x00200080, None)
+            finally:
+                k.LocalFree(sd)
+            if handle == _INVALID_HANDLE:
+                if c.get_last_error() != 80: raise OSError(c.get_last_error(), 'cannot create SYSTEM phonebook')
+            else:
+                k.CloseHandle(handle)
+        self.require_secure_phonebook()
+
+    def available(self, name):
+        self.prepare_secure_phonebook()
+        return super().available(name)
+
+    def _after_profile_create(self):
+        # Verify before placing any real PSK in the OS credential store.
+        self.require_secure_phonebook()
+
+    def create(self, name, config):
+        self.prepare_secure_phonebook()
+        super().create(name, config)
+        self.require_secure_phonebook()
+
+    def identity(self, name):
+        import uuid
+        _check_name(name)
+        if self.available(name): return None
+        command = ("$ErrorActionPreference='Stop'; try { "
+                   f"$p=Get-VpnConnection -Name '{name}' -ErrorAction Stop; "
+                   "if ($null -eq $p -or $p.AllUserConnection) { exit 1 }; "
+                   "[Console]::Out.Write($p.Guid.ToString()); exit 0 } catch { exit 1 }")
+        try:
+            proc = subprocess.run([str(self.powershell), '-NoLogo', '-NoProfile', '-NonInteractive',
+                  '-ExecutionPolicy', 'Bypass', '-EncodedCommand',
+                  base64.b64encode(command.encode('utf-16-le')).decode('ascii')],
+                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=0x08000000,
+                  timeout=30, check=False)
+            if proc.returncode: raise OSError('cannot inspect SYSTEM VPN identity')
+            text = proc.stdout.decode('ascii', errors='strict').strip().strip('{}')
+            identity = str(uuid.UUID(text))
+            if uuid.UUID(identity).int == 0: raise ValueError()
+        except (ValueError, UnicodeError, OSError, subprocess.TimeoutExpired):
+            raise OSError('cannot inspect SYSTEM VPN identity') from None
+        self.require_secure_phonebook()
+        return identity
+
+    def remove_owned(self, name, guid):
+        if self.identity(name) != guid: raise PermissionError('SYSTEM VPN identity mismatch')
+        super().remove(name)
+        if self.identity(name) is not None: raise OSError('SYSTEM VPN profile still exists')
+
+    def new_session(self):
+        from .service_ras_dial import RasDialSession
+        return RasDialSession()
+
+    def start(self, session, name, config):
+        self.require_secure_phonebook()
+        session.start(str(self.phonebook), name, config.username, config.password)
+
+    def stop(self, name, session):
+        _check_name(name)
+        session.close()

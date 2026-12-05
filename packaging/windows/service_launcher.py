@@ -196,6 +196,8 @@ def ci_real_l2tp_profile_worker(stop, ready):
             private_owned = True
             private.create(private_name, config)
             private.require_secure_phonebook()
+            private_guid = private.identity(private_name)
+            if not private_guid: raise AssertionError('SYSTEM RAS identity unavailable')
             private._run("$ErrorActionPreference='Stop'\ntry {\n"
                 f"$p=Get-VpnConnection -Name '{private_name}' -ErrorAction Stop\n"
                 "if ($p.AllUserConnection -or !$p.SplitTunneling -or $p.TunnelType -ne 'L2tp' "
@@ -221,7 +223,8 @@ def ci_real_l2tp_profile_worker(stop, ready):
                     pass
             finally:
                 private_session.close(timeout=15)
-            private.remove(private_name)
+            private.remove_owned(private_name, private_guid)
+            if private.identity(private_name) is not None: raise AssertionError('SYSTEM RAS profile still exists')
             private_owned = False
             winreg.SetValueEx(key, 'SystemPhonebook', 0, winreg.REG_SZ, 'ok')
         finally:
