@@ -124,15 +124,15 @@ class ServiceApplication:
         self._core = ClientCore(state_store=store, api_factory=_service_api)
         self._jobs = DiscoveryJobs(self._discover_networks)
 
-    def _discover_networks(self):
-        # This read-only operation does not hold the core lock during network IO.
-        with self._lock:
-            server = validate_server_url(self._core.state.server)
+    def _discover_networks(self, server):
+        # Capture the server when starting the job, not when the thread happens
+        # to run. Network IO never holds the core lock.
+        server = validate_server_url(server)
         return _public_networks(_service_api(server, timeout=5).networks())
 
     def start_discovery(self):
         with self._lock:
-            return self._jobs.start()
+            return self._jobs.start(self._core.state.server)
 
     def discovery_status(self, job_id):
         with self._lock:
@@ -164,8 +164,7 @@ class ServiceApplication:
                 raise RuntimeError('server setting unavailable') from None
             self._core.api = api
             # Old discovery results may refer to another server; invalidate them.
-            self._jobs.close()
-            self._jobs = DiscoveryJobs(self._discover_networks)
+            self._jobs.invalidate()
             return url
 
     def snapshot(self) -> dict:

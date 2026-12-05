@@ -168,7 +168,7 @@ def test_registered_network_prevents_server_change_and_stale_jobs_invalidated(mo
     backend = Backend()
     state = ClientState(server='https://old.example')
     app = ServiceApplication(ServiceProfileStore(backend, lambda: state))
-    monkeypatch.setattr(app._jobs, '_discover', lambda: (gate.wait(2), {'networks': []})[1])
+    monkeypatch.setattr(app._jobs, '_discover', lambda _server: (gate.wait(2), {'networks': []})[1])
     job_id = app.start_discovery()
     assert app.set_server('https://new.example') == 'https://new.example'
     with pytest.raises(JobUnavailable): app.discovery_status(job_id)
@@ -246,3 +246,96 @@ def test_service_http_does_not_forward_redirect_or_server_error_details():
         target.server_close()
         redirect_thread.join(timeout=2)
         target_thread.join(timeout=2)
+
+
+def test_server_changes_cannot_bypass_discovery_worker_limit(monkeypatch):
+    gate = threading.Event()
+    started = threading.Condition()
+    seen = []
+    app = ServiceApplication(ServiceProfileStore(Backend(), lambda: ClientState(server='https://old.example')))
+    def blocked(server):
+        with started:
+            seen.append(server)
+            started.notify_all()
+        assert gate.wait(5)
+        return {'networks': []}
+    monkeypatch.setattr(app._jobs, '_discover', blocked)
+    try:
+        first = app.start_discovery()
+        with started:
+            assert started.wait_for(lambda: len(seen) == 1, timeout=2)
+        app.set_server('https://new.example')
+        with pytest.raises(JobUnavailable): app.discovery_status(first)
+        second = app.start_discovery()
+        with started:
+            assert started.wait_for(lambda: len(seen) == 2, timeout=2)
+        app.set_server('https://third.example')
+        with pytest.raises(JobUnavailable): app.discovery_status(second)
+        # Invalidating IDs does not make hung workers disappear. Repeated URL
+        # changes cannot create arbitrarily many blocked threads.
+        for index in range(10):
+            app.set_server(f'https://server{index}.example')
+            with pytest.raises(JobUnavailable): app.start_discovery()
+        assert seen == ['https://old.example', 'https://new.example']
+        gate.set()
+        deadline = time.monotonic() + 3
+        while True:
+            try:
+                third = app.start_discovery()
+                break
+            except JobUnavailable:
+                assert time.monotonic() < deadline
+                time.sleep(.01)
+        assert wait_job(app._jobs, third)['state'] == 'complete'
+        assert seen[-1] == 'https://server9.example'
+        with pytest.raises(JobUnavailable): app.discovery_status(first)
+    finally:
+        gate.set()
+        app.close()
+
+
+def test_invalidated_worker_cannot_overwrite_reused_id(monkeypatch):
+    first_gate, second_gate = threading.Event(), threading.Event()
+    first_started, second_started = threading.Event(), threading.Event()
+    def discover(label):
+        if label == 'old':
+            first_started.set()
+            assert first_gate.wait(3)
+        else:
+            second_started.set()
+            assert second_gate.wait(3)
+        return {'networks': [label]}
+    monkeypatch.setattr('cslvpn_client.service_jobs.secrets.token_hex', lambda _: 'a' * 32)
+    jobs = DiscoveryJobs(discover)
+    try:
+        old = jobs.start('old')
+        assert first_started.wait(2)
+        jobs.invalidate()
+        new = jobs.start('new')
+        assert new == old and second_started.wait(2)
+        first_gate.set()
+        deadline = time.monotonic() + 2
+        while True:
+            with jobs._lock:
+                if jobs._active == 1:
+                    break
+            assert time.monotonic() < deadline
+            time.sleep(.01)
+        assert jobs.get(new) == {'state': 'running'}
+        second_gate.set()
+        assert wait_job(jobs, new)['result'] == {'networks': ['new']}
+    finally:
+        first_gate.set()
+        second_gate.set()
+        jobs.close()
+
+
+def test_abnormal_worker_exit_releases_slot():
+    def fail():
+        raise SystemExit('not for clients')
+    jobs = DiscoveryJobs(fail)
+    try:
+        assert wait_job(jobs, jobs.start()) == {'state': 'error'}
+        assert wait_job(jobs, jobs.start()) == {'state': 'error'}
+    finally:
+        jobs.close()

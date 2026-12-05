@@ -26,9 +26,12 @@ class DiscoveryJobs:
         self._clock = clock
         self._lock = threading.Lock()
         self._jobs = {}
+        # Includes invalidated workers until they actually exit. A DNS call may
+        # outlive its public job, so clearing the result cache is not cancellation.
+        self._active = 0
         self._closed = False
 
-    def start(self) -> str:
+    def start(self, *args) -> str:
         with self._lock:
             if self._closed:
                 raise JobUnavailable('closed')
@@ -42,32 +45,41 @@ class DiscoveryJobs:
                     break
                 del self._jobs[min(finished)[1]]
             if (len(self._jobs) >= MAX_JOBS
-                    or sum(j['state'] == 'running' for j in self._jobs.values()) >= MAX_ACTIVE):
+                    or self._active >= MAX_ACTIVE):
                 raise JobUnavailable('busy')
             while True:
                 job_id = secrets.token_hex(16)
                 if job_id not in self._jobs:
                     break
-            self._jobs[job_id] = {'state': 'running', 'finished': None}
-            worker = threading.Thread(target=self._run, args=(job_id,),
+            job = self._jobs[job_id] = {'state': 'running', 'finished': None}
+            worker = threading.Thread(target=self._run, args=(job_id, job, args),
                                       name='cslvpn-discovery', daemon=True)
+            self._active += 1
             try:
                 worker.start()
             except Exception:
+                self._active -= 1
                 del self._jobs[job_id]
                 raise JobUnavailable('worker unavailable') from None
             return job_id
 
-    def _run(self, job_id):
+    def _run(self, job_id, job, args):
         try:
-            result = self._discover()
+            result = self._discover(*args)
             outcome = {'state': 'complete', 'result': result, 'finished': self._clock()}
-        except Exception:
-            # Do not echo server responses, URLs, exception text or credentials.
+        except BaseException:
+            # Even abnormal worker termination must release the active slot.
+            # Never echo server responses, URLs, exceptions or credentials.
             outcome = {'state': 'error', 'finished': self._clock()}
         with self._lock:
-            if not self._closed and job_id in self._jobs:
+            self._active -= 1
+            if not self._closed and self._jobs.get(job_id) is job:
                 self._jobs[job_id] = outcome
+
+    def invalidate(self) -> None:
+        """Forget old results without freeing slots held by running workers."""
+        with self._lock:
+            self._jobs.clear()
 
     def get(self, job_id: object) -> dict:
         if (type(job_id) is not str or len(job_id) != 32
