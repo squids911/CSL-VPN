@@ -203,6 +203,10 @@ jobs:
           }
           if (-not $setup) { throw "Setup.exe не собран" }
 
+      - name: Проверка сохранения профиля при удалении Setup.exe
+        shell: pwsh
+        run: ./scripts/smoke-setup-preserve.ps1
+
       - name: Проверка SCM-службы Windows
         shell: pwsh
         run: ./scripts/smoke-windows-service.ps1

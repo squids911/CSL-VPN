@@ -51,7 +51,7 @@ Name: "{group}\Удалить CSL-VPN"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\CSL-VPN"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Registry]
-Root: HKLM; Subkey: "SOFTWARE\CSL\VPN"; ValueType: string; ValueName: "ServerUrl"; ValueData: "{#MyAppURL}"; Flags: uninsdeletekey
+Root: HKLM; Subkey: "SOFTWARE\CSL\VPN"; ValueType: string; ValueName: "ServerUrl"; ValueData: "{#MyAppURL}"; Flags: uninsdeletevalue
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "CSL-VPN"; ValueData: """{app}\{#MyAppExeName}"" --tray"; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
