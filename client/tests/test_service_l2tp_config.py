@@ -53,3 +53,35 @@ def test_platform_revalidates_command_arguments_before_running_anything():
                          ('host.example', ('0.0.0.0/0',))]:
         with pytest.raises(ValueError):
             _validate_config(L2tpConfig(host, 'u', 'p', 'key', routes))
+
+
+def test_l2tp_profile_script_excludes_all_real_credentials(monkeypatch, tmp_path):
+    import base64
+    from types import SimpleNamespace
+    from cslvpn_client.service_l2tp_config import L2tpConfig
+    from cslvpn_client import service_l2tp_windows as win
+    profile = win.WindowsL2tpProfiles.__new__(win.WindowsL2tpProfiles)
+    profile.powershell = tmp_path / 'powershell.exe'
+    profile.phonebook = tmp_path / 'rasphone.pbk'
+    # The first lookup reserves a free name; the second confirms creation.
+    states = iter([True, False])
+    monkeypatch.setattr(profile, 'available', lambda _: next(states))
+    observed = {}
+    def run(args, **kwargs):
+        observed['args'] = args
+        observed['kwargs'] = kwargs
+        return SimpleNamespace(returncode=0)
+    monkeypatch.setattr(win.subprocess, 'run', run)
+    ras = SimpleNamespace(RasSetCredentialsW=lambda *args: 0)
+    monkeypatch.setattr(win, '_ras', lambda: ras)
+    config = L2tpConfig('vpn.example', 'super-secret-user', 'super-secret-password',
+                        'super-secret-psk', ('10.93.0.0/24',))
+    profile.create('cslv-' + 'f' * 20, config)
+    cmd = observed['args']
+    assert cmd[-2] == '-EncodedCommand'
+    script = base64.b64decode(cmd[-1]).decode('utf-16-le')
+    assert "Add-VpnConnectionRoute" in script and "10.93.0.0/24" in script
+    for secret in (config.username, config.password, config.psk):
+        assert secret not in script
+        assert all(secret not in str(arg) for arg in cmd)
+    assert observed['kwargs']['creationflags'] == 0x08000000

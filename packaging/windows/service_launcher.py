@@ -122,7 +122,23 @@ def ci_real_l2tp_profile_worker(stop, ready):
         reserved = True
         config = L2tpConfig('127.0.0.1', 'CI-fake-user', 'CI-fake-password',
                             'CI-fake-psk', ('198.18.81.0/24',))
-        platform.create(name, config)
+        # The test uses fake credentials only. Capture Windows' diagnostic in
+        # the isolated CI registry key, never in the production service.
+        import cslvpn_client.service_l2tp_windows as l2tp_windows
+        original_run = l2tp_windows.subprocess.run
+        def diagnostic_run(*args, **kwargs):
+            kwargs['stdout'] = l2tp_windows.subprocess.PIPE
+            kwargs['stderr'] = l2tp_windows.subprocess.PIPE
+            result = original_run(*args, **kwargs)
+            if result.returncode:
+                diagnostic = (result.stderr or b'').decode('utf-8', errors='replace')[:1000]
+                raise RuntimeError('CI PowerShell failure: ' + diagnostic)
+            return result
+        l2tp_windows.subprocess.run = diagnostic_run
+        try:
+            platform.create(name, config)
+        finally:
+            l2tp_windows.subprocess.run = original_run
         credentials = _Credentials(); credentials.size = c.sizeof(credentials); credentials.mask = 0x10
         result = _ras().RasGetCredentialsW(str(platform.phonebook), name, c.byref(credentials))
         if result or not credentials.mask & 0x10 or not credentials.password:
@@ -136,7 +152,7 @@ def ci_real_l2tp_profile_worker(stop, ready):
         ready()
         stop.wait()
     except Exception as exc:
-        winreg.SetValueEx(key, 'Result', 0, winreg.REG_SZ, type(exc).__name__ + ': ' + str(exc)[:200])
+        winreg.SetValueEx(key, 'Result', 0, winreg.REG_SZ, type(exc).__name__ + ': ' + str(exc)[:1000])
         raise
     finally:
         if reserved and platform is not None:
@@ -237,7 +253,7 @@ def ci_real_wireguard_worker(stop, ready):
             finally:
                 backend.close()
     except Exception as exc:
-        winreg.SetValueEx(key, 'Result', 0, winreg.REG_SZ, type(exc).__name__ + ': ' + str(exc)[:200])
+        winreg.SetValueEx(key, 'Result', 0, winreg.REG_SZ, type(exc).__name__ + ': ' + str(exc)[:1000])
         raise
     finally:
         key.Close()
@@ -292,7 +308,7 @@ def ci_wireguard_storage_worker(stop, ready):
         platform.uninstall(name)
         platform.remove_config(name)
     except Exception as exc:
-        winreg.SetValueEx(key, 'Result', 0, winreg.REG_SZ, type(exc).__name__ + ': ' + str(exc)[:200])
+        winreg.SetValueEx(key, 'Result', 0, winreg.REG_SZ, type(exc).__name__ + ': ' + str(exc)[:1000])
         raise
     finally:
         key.Close()

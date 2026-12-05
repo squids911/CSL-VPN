@@ -99,7 +99,7 @@ class WindowsL2tpProfiles:
                   f"Add-VpnConnection -Name '{name}' -ServerAddress '{config.host}' -AllUserConnection "
                   "-TunnelType L2tp -L2tpPsk 'CSL-PLACEHOLDER-NOT-A-SECRET' "
                   "-AuthenticationMethod MSChapv2 -EncryptionLevel Required -SplitTunneling "
-                  "-ErrorAction Stop | Out-Null\n" + routes + "exit 0\n} catch { exit 1 }\n")
+                  "-ErrorAction Stop | Out-Null\n" + routes + "exit 0\n} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }\n")
         self._run(script)
         if self.available(name): raise TemporaryTunnelError('RAS profile not created')
         cred = _Credentials(); cred.size = c.sizeof(cred); cred.mask = 0x10
