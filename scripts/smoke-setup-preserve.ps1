@@ -36,7 +36,13 @@ try {
     $args = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-',
               '/TASKS=!wireguard,!softether,!autostart,!desktopicon', ('/DIR="' + $installDir + '"'), ('/LOG="' + $log + '"'))
     $p = Start-Process -FilePath $setup[0].FullName -ArgumentList $args -Wait -PassThru
-    if ($p.ExitCode -ne 0) { throw "Setup failed ($($p.ExitCode))" }
+    if ($p.ExitCode -ne 0) {
+        if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 80 | Out-Host }
+        $env:PYTHONPATH = 'client'
+        python -c "from cslvpn_client.service_setup import ServiceSetup; from cslvpn_client.service_setup_windows import WindowsServiceSetup; ServiceSetup(WindowsServiceSetup()).prepare()"
+        Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
+        throw "Setup failed ($($p.ExitCode))"
+    }
     if (-not (Test-Path -LiteralPath (Join-Path $installDir 'CSL-VPN.exe'))) { throw 'Client not installed' }
     $svc = Get-CimInstance Win32_Service -Filter "Name='$name'"
     if (-not $svc -or $svc.State -ne 'Running' -or $svc.StartMode -ne 'Auto' -or $svc.StartName -notin @('LocalSystem', '.\LocalSystem')) { throw 'Setup did not install an automatic LocalSystem service' }
