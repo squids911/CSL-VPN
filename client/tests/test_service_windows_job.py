@@ -50,3 +50,29 @@ def test_timeout_retains_handles_when_process_completion_is_unknown():
     process = WindowsJobProcess(FakeKernel(), 100, 200, 42)
     assert process.shutdown(0) is False
     assert process._process == 200 and process._job == 100
+
+
+def test_exception_after_create_keeps_ownership_handle(monkeypatch):
+    import ctypes
+    from cslvpn_client import service_windows_job as job
+    class Kernel:
+        def CreateJobObjectW(self, *args): return 100
+        def SetInformationJobObject(self, *args): return 1
+        def InitializeProcThreadAttributeList(self, ptr, count, flags, length):
+            ctypes.cast(length, ctypes.POINTER(ctypes.c_size_t)).contents.value = 64
+            return bool(ptr)
+        def UpdateProcThreadAttribute(self, *args): return 1
+        def CreateProcessW(self, exe, cmd, sa, ta, inherit, flags, env, cwd, startup, out):
+            info = ctypes.cast(out, ctypes.POINTER(job._ProcessInfo)).contents
+            info.hProcess, info.hThread, info.dwProcessId = 200, 300, 42
+            return 1
+        def IsProcessInJob(self, *args): raise RuntimeError('injected error')
+        def CloseHandle(self, handle): self.closed.append(handle); return 1
+        def DeleteProcThreadAttributeList(self, attrs): pass
+        def __init__(self): self.closed = []
+    kernel = Kernel()
+    monkeypatch.setattr(job, '_api', lambda: kernel)
+    with pytest.raises(job.ProcessLaunchError) as exc:
+        job.WindowsJobProcess.start(r'C:\safe\app.exe', [], cwd=r'C:\safe')
+    assert exc.value.process._process == 200 and exc.value.process._job == 100
+    assert kernel.closed == [300]  # thread only; cleanup handles remain retained

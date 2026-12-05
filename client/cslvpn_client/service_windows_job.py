@@ -158,6 +158,14 @@ class WindowsJobProcess:
             if k.ResumeThread(pi.hThread) == 0xFFFFFFFF:
                 raise ProcessLaunchError(owned)
             return owned
+        except ProcessLaunchError:
+            raise
+        except BaseException:
+            # Once a process handle was returned, never lose the only cleanup
+            # handle even if Python/ctypes fails between create and return.
+            if owned is not None:
+                raise ProcessLaunchError(owned) from None
+            raise
         finally:
             if pi.hThread: k.CloseHandle(pi.hThread)
             if initialized: k.DeleteProcThreadAttributeList(attributes)
