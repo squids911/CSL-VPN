@@ -231,6 +231,7 @@ def test_local_reader_pipe_acl_grants_minimum_open_rights():
     from cslvpn_client.service_pipe import PIPE_CLIENT_ACCESS, PIPE_SDDL_LOCAL_READERS
     # CreateFile requires FILE_READ_ATTRIBUTES as well as the explicit data
     # and mode rights. Never grant the FILE_CREATE_PIPE_INSTANCE bit.
-    assert PIPE_CLIENT_ACCESS == 0x00100183
+    assert PIPE_CLIENT_ACCESS == 0x00120183
     assert not PIPE_CLIENT_ACCESS & 0x4
-    assert '(A;;0x00100183;;;AU)' in PIPE_SDDL_LOCAL_READERS
+    assert PIPE_SDDL_LOCAL_READERS.startswith('O:SY')
+    assert '(A;;0x00120183;;;AU)' in PIPE_SDDL_LOCAL_READERS

@@ -18,18 +18,18 @@ PIPE_NAME = r"\\.\pipe\CSL-VPN-Service-v1"
 # Protected DACL; no inherited permissions. Ordinary/non-elevated users cannot
 # talk to the LocalSystem process. FILE_FLAG_FIRST_PIPE_INSTANCE prevents a
 # different process from squatting on the name before the service starts.
-PIPE_SDDL = "D:P(A;;GA;;;SY)(A;;GA;;;BA)"
+PIPE_SDDL = "O:SYD:P(A;;GA;;;SY)(A;;GA;;;BA)"
 # CI-only opt-in: authenticated local users may connect, but an impersonated
 # token check enforces a strict, read-only method allowlist in the server.
 # PIPE_REJECT_REMOTE_CLIENTS is mandatory even with this DACL.
 # A SYSTEM-created pipe otherwise inherits a SYSTEM integrity label and the
 # mandatory integrity policy denies writes from a medium-integrity desktop.
 # Medium is intentional: low-integrity/sandboxed processes cannot write.
-PIPE_SDDL_LOCAL_READERS = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x00100183;;;AU)S:(ML;;NW;;;ME)"
+PIPE_SDDL_LOCAL_READERS = "O:SYD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x00120183;;;AU)S:(ML;;NW;;;ME)"
 # Read/write data, read attributes (also required by CreateFile), write pipe
-# mode and SYNCHRONIZE; deliberately exclude
+# mode, READ_CONTROL for owner verification, and SYNCHRONIZE; deliberately exclude
 # FILE_CREATE_PIPE_INSTANCE (0x4), included in the generic-write mapping.
-PIPE_CLIENT_ACCESS = 0x00100183
+PIPE_CLIENT_ACCESS = 0x00120183
 
 
 class SecurityAttributes(c.Structure):
@@ -90,12 +90,16 @@ def _win():
 
 
 def run_pipe(stop: threading.Event, snapshot_provider=None, preferences=None, ready=None,
-             application=None, local_readers=False) -> None:
+             application=None, local_readers=False, _test_default_owner=False) -> None:
     """Serve serial queries until stopped; no unbounded blocking calls."""
     kernel, advapi = _win()
     descriptor = c.c_void_p()
+    sddl = PIPE_SDDL_LOCAL_READERS if local_readers else PIPE_SDDL
+    # Used exclusively by the spoof regression test, never by the service.
+    if _test_default_owner:
+        sddl = sddl.removeprefix('O:SY')
     if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(
-        PIPE_SDDL_LOCAL_READERS if local_readers else PIPE_SDDL, 1, c.byref(descriptor), None
+        sddl, 1, c.byref(descriptor), None
     ):
         raise OSError(c.get_last_error(), "cannot create pipe security descriptor")
     try:
@@ -260,32 +264,37 @@ def _verify_server(handle, kernel, advapi) -> None:
     finally:
         advapi.CloseServiceHandle(manager)
 
-    process = kernel.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
-    if not process:
-        raise OSError(c.get_last_error(), "cannot query service process token")
-    token = w.HANDLE()
-    system_sid = c.c_void_p()
+    _verify_pipe_owner(handle, kernel, advapi)
+
+
+def _verify_pipe_owner(handle, kernel, advapi) -> None:
+    """Verify the immutable SYSTEM ownership of this connected pipe object.
+
+    An ordinary user cannot query a SYSTEM process token. Reading this pipe's
+    owner works with READ_CONTROL and also prevents PID-reuse handle spoofing.
+    Non-admin users cannot create a pipe with SYSTEM as its owner. An elevated
+    administrator is outside this boundary and can reconfigure the service.
+    """
+    advapi.GetSecurityInfo.argtypes = [w.HANDLE, w.DWORD, w.DWORD, c.POINTER(c.c_void_p),
+                                      c.c_void_p, c.c_void_p, c.c_void_p, c.POINTER(c.c_void_p)]
+    advapi.GetSecurityInfo.restype = w.DWORD
+    owner, descriptor, system_sid = c.c_void_p(), c.c_void_p(), c.c_void_p()
     try:
-        if not advapi.OpenProcessToken(process, 0x8, c.byref(token)):  # TOKEN_QUERY
-            raise OSError(c.get_last_error(), "cannot query service token")
-        size = w.DWORD()
-        advapi.GetTokenInformation(token, 1, None, 0, c.byref(size))  # TokenUser
-        if not size.value or size.value > 65536:
-            raise OSError(c.get_last_error(), "invalid service token")
-        buf = c.create_string_buffer(size.value)
-        if not advapi.GetTokenInformation(token, 1, buf, size.value, c.byref(size)):
-            raise OSError(c.get_last_error(), "cannot read service token")
-        if not advapi.ConvertStringSidToSidW("S-1-5-18", c.byref(system_sid)):
-            raise OSError(c.get_last_error(), "cannot resolve SYSTEM SID")
-        user = c.cast(buf, c.POINTER(TokenUser)).contents
-        if not advapi.EqualSid(user.user.sid, system_sid):
-            raise PermissionError("service pipe process is not LocalSystem")
+        error = advapi.GetSecurityInfo(handle, 6, 1, c.byref(owner), None, None, None,
+                                       c.byref(descriptor))  # SE_KERNEL_OBJECT, OWNER_SECURITY_INFORMATION
+        if error:
+            raise OSError(error, 'cannot query service pipe owner')
+        if not owner:
+            raise PermissionError('service pipe has no owner')
+        if not advapi.ConvertStringSidToSidW('S-1-5-18', c.byref(system_sid)):
+            raise OSError(c.get_last_error(), 'cannot resolve SYSTEM SID')
+        if not advapi.EqualSid(owner, system_sid):
+            raise PermissionError('service pipe is not owned by LocalSystem')
     finally:
         if system_sid:
             kernel.LocalFree(system_sid)
-        if token:
-            kernel.CloseHandle(token)
-        kernel.CloseHandle(process)
+        if descriptor:
+            kernel.LocalFree(descriptor)
 
 
 def _query(method: str, timeout: float = 3.0, changes=None, *, slug=None, enabled=None,
@@ -295,7 +304,10 @@ def _query(method: str, timeout: float = 3.0, changes=None, *, slug=None, enable
     deadline = time.monotonic() + max(0.1, min(timeout, 10.0))
     invalid = c.c_void_p(-1).value
     while True:
-        handle = kernel.CreateFileW(PIPE_NAME, PIPE_CLIENT_ACCESS, 0, None, 3, 0, None)
+        # Only identity-level impersonation is needed by the service. A fake
+        # pipe cannot borrow the client's privileges before verification.
+        handle = kernel.CreateFileW(PIPE_NAME, PIPE_CLIENT_ACCESS, 0, None, 3,
+                                    0x00100000 | 0x00010000, None)  # SQOS | IDENTIFICATION
         if handle != invalid:
             break
         error = c.get_last_error()
