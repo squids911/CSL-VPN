@@ -6,12 +6,19 @@ against the same profile: production single-owner migration is not done yet.
 """
 from __future__ import annotations
 
+import re
 import threading
 
 from .core import ClientCore
 from .service_app import snapshot_for_state
 
 APP_SETTINGS = frozenset({'auto_connect', 'auto_reconnect'})
+_NETWORK_ID = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?\Z')
+
+
+def valid_network_id(value: object) -> bool:
+    # Never accept truncated display identifiers or paths as network IDs.
+    return type(value) is str and _NETWORK_ID.fullmatch(value) is not None
 
 
 def validate_app_settings(changes: object) -> dict[str, bool]:
@@ -30,7 +37,11 @@ class ServiceApplication:
 
     def snapshot(self) -> dict:
         with self._lock:
-            return snapshot_for_state(self._core.state)
+            state = self._core.state
+            snapshot = snapshot_for_state(state)
+            for item, slug in zip(snapshot['networks'], state.networks):
+                item['auto_connect_editable'] = valid_network_id(slug)
+            return snapshot
 
     def get_settings(self) -> dict[str, bool]:
         with self._lock:
@@ -49,3 +60,19 @@ class ServiceApplication:
                     setattr(self._core.state, name, value)
                 raise RuntimeError('application settings unavailable') from None
             return self.get_settings()
+
+    def update_network_auto_connect(self, slug: object, enabled: object) -> dict:
+        if not valid_network_id(slug) or type(enabled) is not bool:
+            raise ValueError('invalid network setting')
+        with self._lock:
+            profile = self._core.state.networks.get(slug)
+            if profile is None:
+                raise RuntimeError('network unavailable')
+            old = profile.auto_connect
+            profile.auto_connect = enabled
+            try:
+                self._core.save()
+            except Exception:
+                profile.auto_connect = old
+                raise RuntimeError('network setting unavailable') from None
+            return {'auto_connect': profile.auto_connect}

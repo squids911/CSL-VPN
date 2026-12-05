@@ -8,7 +8,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'client'))
 os.environ['QT_QPA_PLATFORM'] = 'offscreen'
 from PySide6.QtWidgets import QApplication
 from cslvpn_client import core
-from cslvpn_client.service_pipe import get_service_app_settings, set_service_app_settings, query_status
+from cslvpn_client.service_pipe import (get_service_app_settings, set_service_app_settings,
+                                        query_application_snapshot, query_status)
 
 # Any accidental fallback to an in-process core must fail this smoke test.
 def forbidden(*_args, **_kwargs):
@@ -35,11 +36,20 @@ else:
     wait_for(lambda: 'Служба доступна' in window.status.text(), 'no service view')
     assert 'Сетей: 1' in window.status.text()
     settings = get_service_app_settings()
+    assert 'test' in window._network_controls
+    checkbox, _button = window._network_controls['test']
     if '--restarted' in sys.argv:
+        assert not checkbox.isChecked()
+        assert query_application_snapshot()['networks'][0]['auto_connect'] is False
         assert settings == {'auto_connect': False, 'auto_reconnect': False}
         assert not window.auto_connect.isChecked() and not window.auto_reconnect.isChecked()
     else:
         assert settings == {'auto_connect': True, 'auto_reconnect': True}
+        assert checkbox.isChecked()
+        checkbox.setChecked(False)
+        window.save_network('test')
+        wait_for(lambda: 'сохранена' in window.status.text(), 'network setting not saved')
+        assert query_application_snapshot()['networks'][0]['auto_connect'] is False
         # Another client changes one setting while the window is open. Saving
         # our different setting must preserve that change.
         set_service_app_settings({'auto_reconnect': False})

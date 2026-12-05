@@ -22,8 +22,11 @@ def response_for(data: bytes, snapshot_provider=None, preferences=None, applicat
         method = value.get("method")
         if type(method) is not str:
             raise ValueError("bad method")
-        required = ({"version", "method", "changes"}
-                    if method in {"set_preferences", "set_app_settings"} else {"version", "method"})
+        required = {"version", "method"}
+        if method in {"set_preferences", "set_app_settings"}:
+            required |= {"changes"}
+        elif method == "set_network_auto_connect":
+            required |= {"slug", "enabled"}
         if set(value) != required:
             raise ValueError("bad arguments")
         if method == "status":
@@ -31,7 +34,7 @@ def response_for(data: bytes, snapshot_provider=None, preferences=None, applicat
             if preferences:
                 capabilities += ["get_preferences", "set_preferences"]
             if application:
-                capabilities += ["get_app_settings", "set_app_settings"]
+                capabilities += ["get_app_settings", "set_app_settings", "set_network_auto_connect"]
             result = {"ok": True, "version": PROTOCOL_VERSION,
                       "service": "running", "capabilities": capabilities}
         elif method == "app_snapshot" and snapshot_provider:
@@ -42,6 +45,14 @@ def response_for(data: bytes, snapshot_provider=None, preferences=None, applicat
                 result = {"ok": True, "version": PROTOCOL_VERSION, "app": app}
             except Exception:
                 result = {"ok": False, "error": "application state unavailable"}
+        elif method == "set_network_auto_connect" and application:
+            try:
+                network = application.update_network_auto_connect(value["slug"], value["enabled"])
+                result = {"ok": True, "version": PROTOCOL_VERSION, "network": network}
+            except ValueError:
+                raise
+            except Exception:
+                result = {"ok": False, "error": "network setting unavailable"}
         elif method == "get_app_settings" and application:
             try:
                 result = {"ok": True, "version": PROTOCOL_VERSION, "settings": application.get_settings()}

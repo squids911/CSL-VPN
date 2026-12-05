@@ -183,3 +183,31 @@ def test_service_runtime_serializes_independent_setting_updates():
     assert not first.is_alive() and not second.is_alive()
     assert app.get_settings() == {'auto_connect': False, 'auto_reconnect': False}
     assert store.read().auto_connect is False and store.read().auto_reconnect is False
+
+
+def test_service_network_autoconnect_is_exact_restricted_and_rollback_safe():
+    from cslvpn_client.service_protocol import response_for
+    from cslvpn_client.service_runtime import ServiceApplication
+    state = fixture()
+    state.networks['a' * 33] = NetworkProfile(slug='a' * 33)
+    backend = Backend()
+    store = ServiceProfileStore(backend, lambda: state)
+    app = ServiceApplication(store)
+    def request(slug, enabled, **extra):
+        payload = json.dumps({'version': 1, 'method': 'set_network_auto_connect',
+                              'slug': slug, 'enabled': enabled, **extra}).encode()
+        return json.loads(response_for(payload, app.snapshot, application=app))
+    snapshot = app.snapshot()['networks']
+    assert snapshot[0]['auto_connect_editable'] is True
+    assert snapshot[1]['auto_connect_editable'] is False
+    assert request('office', False)['network'] == {'auto_connect': False}
+    assert store.read().networks['office'].auto_connect is False
+    for slug, enabled in (('', True), ('../office', True), ('a' * 33, True),
+                          ('office', 1), ('office', 'false'), ('office', None)):
+        assert request(slug, enabled) == {'ok': False, 'error': 'invalid request'}
+    assert request('missing', False) == {'ok': False, 'error': 'network setting unavailable'}
+    assert request('office', True, path='ignored')['ok'] is False
+    backend.fail_write = True
+    assert request('office', True) == {'ok': False, 'error': 'network setting unavailable'}
+    assert app.snapshot()['networks'][0]['auto_connect'] is False
+    assert store.read().networks['office'].auto_connect is False

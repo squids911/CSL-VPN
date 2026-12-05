@@ -218,7 +218,7 @@ def _verify_server(handle, kernel, advapi) -> None:
         kernel.CloseHandle(process)
 
 
-def _query(method: str, timeout: float = 3.0, changes=None) -> dict:
+def _query(method: str, timeout: float = 3.0, changes=None, *, slug=None, enabled=None) -> dict:
     """Query an authenticated local service. Call outside the GUI thread."""
     kernel, advapi = _win()
     deadline = time.monotonic() + max(0.1, min(timeout, 10.0))
@@ -239,6 +239,9 @@ def _query(method: str, timeout: float = 3.0, changes=None) -> dict:
         request_data = {"version": PROTOCOL_VERSION, "method": method}
         if changes is not None:
             request_data["changes"] = changes
+        if slug is not None:
+            request_data["slug"] = slug
+            request_data["enabled"] = enabled
         request = json.dumps(request_data, separators=(",", ":")).encode("utf-8")
         if len(request) > MAX_MESSAGE:
             raise ValueError("service request too large")
@@ -304,3 +307,15 @@ def set_service_app_settings(changes: dict, timeout: float = 3.0) -> dict:
     if set(settings) != APP_SETTINGS:
         raise ValueError("incomplete service settings")
     return settings
+
+
+def set_service_network_auto_connect(slug: str, enabled: bool, timeout: float = 3.0) -> bool:
+    from .service_runtime import valid_network_id
+    if not valid_network_id(slug) or type(enabled) is not bool:
+        raise ValueError("invalid network setting")
+    result = _query("set_network_auto_connect", timeout, slug=slug, enabled=enabled)
+    network = result.get("network")
+    if (not isinstance(network, dict) or set(network) != {"auto_connect"}
+            or type(network["auto_connect"]) is not bool):
+        raise ValueError("invalid service network setting")
+    return network["auto_connect"]
