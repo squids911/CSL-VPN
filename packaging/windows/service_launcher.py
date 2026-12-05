@@ -142,11 +142,17 @@ def ci_real_l2tp_profile_worker(stop, ready):
         # CI-only conservative ACL/reparse inspection; this does not repair
         # Windows' shared phonebook or change permissions on other VPN profiles.
         from cslvpn_client.service_setup_windows import _safe_object
-        _safe_object(platform.phonebook, directory=False)
-        directory = platform.phonebook.parent
-        for _ in range(4):
-            _safe_object(directory, directory=True)
-            directory = directory.parent
+        for path in (platform.phonebook, *list(platform.phonebook.parents)[:4]):
+            try:
+                _safe_object(path, directory=path != platform.phonebook)
+            except Exception as exc:
+                # Paths and ACL belong to the throwaway CI VM, not user data.
+                import subprocess
+                info = subprocess.run([str(platform.powershell), '-NoProfile', '-NonInteractive',
+                    '-Command', f"(Get-Acl -LiteralPath '{path}').Sddl"], capture_output=True,
+                    creationflags=0x08000000, timeout=15, check=False)
+                acl = (info.stdout or b'').decode('utf-8', errors='replace').strip()[:1000]
+                raise PermissionError(f'CI path {path.name}: {type(exc).__name__}: {exc}; {acl}') from None
         # Inspect the persisted public properties and routes independently of
         # the command result; no production credentials exist in this fixture.
         platform._run("$ErrorActionPreference='Stop'\ntry {\n"
