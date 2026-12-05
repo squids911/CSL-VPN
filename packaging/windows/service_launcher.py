@@ -377,12 +377,22 @@ def ci_real_l2tp_application_worker(stop, ready):
                         def traced_wait(cancel, timeout=60.0):
                             try:
                                 return original_wait(cancel, timeout=timeout)
-                            except Exception:
+                            except Exception as exc:
                                 try:
                                     with session._state_lock:
                                         terminal = session._terminal
                                     state = session._status()
-                                    fields = {'SstpRasDialError': int(session._dial_error),
+                                    from cslvpn_client.service_ras_dial import _Status
+                                    import ctypes as c
+                                    raw_status = _Status(); raw_status.size = c.sizeof(raw_status)
+                                    handle_exists = bool(session._handle.value)
+                                    raw_result = int(session._api.RasGetConnectStatusW(session._handle, c.byref(raw_status))) if handle_exists else 0xffffffff
+                                    reasons = {'RAS dial failed': 1, 'RAS dial cancelled': 2,
+                                               'RAS dial timed out': 3, 'RAS authentication rejected': 4}
+                                    fields = {'SstpRasReason': reasons.get(str(exc), 0),
+                                              'SstpRasHandle': int(handle_exists),
+                                              'SstpRasRawStatus': raw_result,
+                                              'SstpRasDialError': int(session._dial_error),
                                               'SstpRasCallbackState': int(terminal[0]) if terminal else 0xffffffff,
                                               'SstpRasCallbackError': int(terminal[1]) if terminal else 0xffffffff,
                                               'SstpRasStatusState': int(state[0]) if state else 0xffffffff,
