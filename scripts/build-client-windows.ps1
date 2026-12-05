@@ -142,5 +142,5 @@ if ($iscc) {
 Write-Host "[cslvpn] Готово: $dist" -ForegroundColor Green
 Write-Host "  Протоколы без зависимостей: L2TP/IPsec (нативный) — штатный стек Windows"
 Write-Host "  WireGuard: нужен wireguard-amd64.msi (кнопка «Установить» в клиенте или redist)"
-Write-Host "  SSTP/OpenVPN/SE-UDP: нужен SoftEther VPN Client (redist\softether-vpnclient.exe)"
+Write-Host "  SSTP/L2TP: системный RAS; OpenVPN и SoftEther UDP для службы пока не реализованы"
 Get-ChildItem $dist | Format-Table Name, Length

@@ -1,7 +1,7 @@
 ; Inno Setup 6 — «однофайловый» установщик CSL-VPN Client.
 ; Сборка: ISCC.exe /DMyAppVersion=0.1.0 setup.iss
 ; Помимо копирования файлов, ставит WireGuard и SoftEther Client «тихо»,
-; регистрирует клиента в планировщике (автозапуск для всех пользователей).
+; регистрирует системную службу и опциональный автозапуск интерфейса.
 
 #define MyAppName "CSL-VPN"
 #define MyAppPublisher "CSL"
@@ -37,7 +37,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "Ярлык на рабочем столе"; GroupDescription: "Ярлыки:"
 Name: "autostart"; Description: "Запускать CSL-VPN при входе в систему"; GroupDescription: "Автозапуск:"
 Name: "wireguard"; Description: "Установить WireGuard for Windows (рекомендуется)"; GroupDescription: "Компоненты:"
-Name: "softether"; Description: "Установить SoftEther VPN Client (SSTP/L2TP)"; GroupDescription: "Компоненты:"
+Name: "softether"; Description: "Установить SoftEther VPN Client (служба CSL-VPN пока его не использует)"; GroupDescription: "Компоненты:"; Flags: unchecked
 
 [Files]
 Source: "CSL-VPN.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -60,7 +60,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "msiexec.exe"; Parameters: "/i ""{tmp}\wireguard-amd64.msi"" /qn /norestart"; StatusMsg: "Установка WireGuard…"; Tasks: wireguard; Flags: waituntilterminated
-Filename: "{tmp}\softether-vpnclient.exe"; StatusMsg: "Установка SoftEther VPN Client…"; Description: "Мастер установки SoftEther (нужен для SSTP/SE-UDP/OpenVPN)"; Tasks: softether; Flags: waituntilterminated skipifsilent
+Filename: "{tmp}\softether-vpnclient.exe"; StatusMsg: "Установка SoftEther VPN Client…"; Description: "Мастер установки SoftEther (только интерактивно)"; Tasks: softether; Flags: waituntilterminated skipifsilent
 Filename: "{app}\{#MyAppExeName}"; Description: "Открыть мастер настройки"; Flags: nowait postinstall skipifsilent; Parameters: "--setup"
 
 [UninstallRun]
