@@ -106,6 +106,46 @@ def experimental_wireguard_worker(stop, ready):
             backend.close()
 
 
+def experimental_multiprotocol_worker(stop, ready):
+    """Developer opt-in only; NOT registered by Setup or ready for release.
+
+    A crash during RAS dial intentionally blocks recovery, including potentially
+    after reboot, until boot identity and pending calls are safely handled.
+    """
+    from cslvpn_client.service_profile import PROFILE_REG_PATH
+    from cslvpn_client.service_enrollment import JOURNAL_PATH
+    from cslvpn_client.service_tunnel_journal import TunnelOwnershipJournal, WindowsTunnelJournalBackend
+    from cslvpn_client.service_ras_journal import RasOwnershipJournal, WindowsRasJournalBackend
+    from cslvpn_client.service_owned_wireguard import OwnedWireGuardDriver
+    from cslvpn_client.service_owned_l2tp import OwnedL2tpDriver
+    from cslvpn_client.service_wireguard_windows import WindowsWireGuardPlatform
+    from cslvpn_client.service_l2tp_windows import WindowsSystemL2tpProfiles
+    from cslvpn_client.service_tunnel_router import ProtocolTunnelRouter
+    from cslvpn_client.service_wireguard_api import TunnelAccess
+
+    backends = []
+    try:
+        def factory(get_profile):
+            wg_backend = WindowsTunnelJournalBackend(); backends.append(wg_backend)
+            ras_backend = WindowsRasJournalBackend(); backends.append(ras_backend)
+            profile = lambda slug: get_profile(slug)[1]
+            wg_access = TunnelAccess(get_profile, protocol='wireguard')
+            native_access = TunnelAccess(get_profile, protocol='l2tp-ipsec')
+            soft_access = TunnelAccess(get_profile, protocol='softether-l2tp')
+            wg = OwnedWireGuardDriver(TunnelOwnershipJournal(wg_backend), WindowsWireGuardPlatform(), profile,
+                                      check_access=wg_access.check, heartbeat=wg_access.heartbeat)
+            def access_for(slug):
+                return soft_access if profile(slug).protocol == 'softether-l2tp' else native_access
+            ras = OwnedL2tpDriver(RasOwnershipJournal(ras_backend), WindowsSystemL2tpProfiles(), profile,
+                check_access=lambda slug: access_for(slug).check(slug),
+                heartbeat=lambda slug: access_for(slug).heartbeat(slug))
+            return ProtocolTunnelRouter(profile, {'wireguard': wg, 'l2tp-ipsec': ras, 'softether-l2tp': ras})
+        managed_core_worker(stop, ready, PROFILE_REG_PATH, JOURNAL_PATH,
+                            local_readers=True, tunnel_driver_factory=factory)
+    finally:
+        for backend in reversed(backends): backend.close()
+
+
 def ci_real_l2tp_profile_worker(stop, ready):
     """CI-only: verify an all-user RAS profile and PSK under LocalSystem."""
     import ctypes as c
@@ -242,6 +282,61 @@ def ci_real_l2tp_profile_worker(stop, ready):
         if reserved and platform is not None:
             try: platform.remove(name)
             except Exception: pass
+        key.Close()
+
+
+def ci_real_l2tp_application_worker(stop, ready):
+    """CI-only service runtime, IPC and two real RAS attempts; no VPN server."""
+    import winreg
+    from cslvpn_client.core_lease import WindowsCoreLease
+    from cslvpn_client.settings import ClientState, NetworkProfile
+    from cslvpn_client.service_profile import ServiceProfileStore
+    from cslvpn_client.service_runtime import ServiceApplication
+    from cslvpn_client.service_ras_journal import RasOwnershipJournal, WindowsRasJournalBackend
+    from cslvpn_client.service_l2tp_windows import WindowsSystemL2tpProfiles
+    from cslvpn_client.service_owned_l2tp import OwnedL2tpDriver
+    from cslvpn_client.service_tunnel_router import ProtocolTunnelRouter
+
+    class MemoryBackend:
+        def __init__(self): self.raw = None
+        def read(self): return self.raw
+        def write(self, raw): self.raw = raw
+        def write_durable(self, raw): self.raw = raw
+
+    state = ClientState(server='http://127.0.0.1:1', auto_connect=True)
+    for slug, protocol, octet in (('native', 'l2tp-ipsec', 81), ('soft', 'softether-l2tp', 82)):
+        config = '[L2TP]\nServer=127.0.0.1\nUsername=CI-user@hub\nPassword=CI-password\nPreSharedKey=CI-psk\n'
+        state.networks[slug] = NetworkProfile(slug=slug, name=slug, member_id=1, agent_token='CI-fake-token',
+            protocol=protocol, vpn_ip=f'198.18.{octet}.2', network_cidr=f'198.18.{octet}.0/24',
+            auto_connect=True, configs={protocol: {'config': config}})
+    path = r'SOFTWARE\CSL\VPN-Service\L2tpApplicationCIOnly'
+    key = winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, path, 0, winreg.KEY_WRITE | winreg.KEY_WOW64_64KEY)
+    try:
+        with WindowsCoreLease():
+            backend = WindowsRasJournalBackend(path=path + r'\Journal')
+            try:
+                journal, platform = RasOwnershipJournal(backend), WindowsSystemL2tpProfiles()
+                original_start = platform.start
+                def start(session, name, config):
+                    original_start(session, name, config)
+                    slugs = [slug for slug, record in journal.entries().items() if record['name'] == name]
+                    if len(slugs) != 1: raise RuntimeError('CI RAS attempt ownership mismatch')
+                    winreg.SetValueEx(key, 'Attempt-' + slugs[0], 0, winreg.REG_DWORD, 1)
+                platform.start = start
+                def factory(get_profile):
+                    profile = lambda slug: get_profile(slug)[1]
+                    driver = OwnedL2tpDriver(journal, platform, profile)
+                    return ProtocolTunnelRouter(profile, {'l2tp-ipsec': driver, 'softether-l2tp': driver})
+                app = ServiceApplication(ServiceProfileStore(MemoryBackend(), lambda: state), tunnel_driver_factory=factory)
+                try:
+                    run_pipe(stop, snapshot_provider=app.snapshot, ready=ready, application=app)
+                finally:
+                    app.close()
+                if journal.entries(): raise RuntimeError('CI RAS journal not empty after shutdown')
+                winreg.SetValueEx(key, 'StoppedCleanly', 0, winreg.REG_DWORD, 1)
+            finally:
+                backend.close()
+    finally:
         key.Close()
 
 
@@ -489,7 +584,9 @@ if __name__ == "__main__":
             # Setup reports a generic failure. Never print secrets or paths.
             raise SystemExit(1)
         raise SystemExit(0)
-    if "--ci-l2tp-driver" in sys.argv[1:]:
+    if "--ci-l2tp-app" in sys.argv[1:]:
+        selected = ci_real_l2tp_application_worker
+    elif "--ci-l2tp-driver" in sys.argv[1:]:
         selected = ci_real_l2tp_driver_worker
     elif "--ci-l2tp-profile" in sys.argv[1:]:
         selected = ci_real_l2tp_profile_worker
@@ -503,6 +600,8 @@ if __name__ == "__main__":
         selected = ci_simulated_tunnel_worker
     elif "--ci-isolated-core" in sys.argv[1:]:
         selected = isolated_ci_worker
+    elif "--experimental-multiprotocol" in sys.argv[1:]:
+        selected = experimental_multiprotocol_worker
     elif "--experimental-wireguard" in sys.argv[1:]:
         selected = experimental_wireguard_worker
     elif "--experimental-managed-core" in sys.argv[1:]:

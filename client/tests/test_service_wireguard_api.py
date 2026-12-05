@@ -44,3 +44,16 @@ def test_check_fails_closed_on_identity_mismatch_and_heartbeat(access):
     assert api.beats[0][0][1:] == (42, 0, 0)
     api.response = {'member_id': 99, 'vpn_ip': '10.93.0.4'}
     with pytest.raises(PermanentTunnelError): checker.check('office')
+
+
+def test_heartbeat_uses_the_selected_l2tp_protocol(monkeypatch):
+    from cslvpn_client.service_wireguard_api import TunnelAccess
+    profile = SimpleNamespace(agent_token='token', member_id=42, vpn_ip='10.93.0.4')
+    beats = []
+    class Api:
+        def heartbeat(self, *args, **kwargs): beats.append(kwargs)
+    monkeypatch.setattr(service_wireguard_api, '_service_api', lambda *_args, **_kw: Api())
+    for protocol in ('l2tp-ipsec', 'softether-l2tp'):
+        TunnelAccess(lambda _: ('https://example.test', profile), protocol=protocol).heartbeat('office')
+        assert beats[-1]['protocol'] == protocol
+    with pytest.raises(ValueError): TunnelAccess(lambda _: None, protocol='unsupported')

@@ -229,6 +229,10 @@ jobs:
         shell: pwsh
         run: ./scripts/smoke-real-l2tp-driver.ps1
 
+      - name: Управление L2TP через службу и IPC (CI)
+        shell: pwsh
+        run: ./scripts/smoke-real-l2tp-app.ps1
+
       - name: Реальная служба WireGuard (изолированная CI VM)
         shell: pwsh
         run: ./scripts/smoke-real-wireguard.ps1

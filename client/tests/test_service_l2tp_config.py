@@ -167,3 +167,24 @@ def test_system_profile_removal_refuses_changed_identity(monkeypatch):
     monkeypatch.setattr(p, 'identity', lambda _: '51c703d4-cc74-4f75-93d6-9a48678bf338')
     with pytest.raises(PermissionError):
         p.remove_owned('cslv-' + 'f' * 20, 'a57c3e29-c48a-4cdc-b371-86749d2f1b10')
+
+
+def test_system_phonebook_mutations_are_serialized_across_instances():
+    import threading
+    import time
+    from cslvpn_client.service_l2tp_windows import _system_phonebook_locked
+    inside = 0
+    peak = 0
+    guard = threading.Lock()
+    @_system_phonebook_locked
+    def mutation():
+        nonlocal inside, peak
+        with guard:
+            inside += 1
+            peak = max(peak, inside)
+        time.sleep(.01)
+        with guard: inside -= 1
+    threads = [threading.Thread(target=mutation) for _ in range(10)]
+    for thread in threads: thread.start()
+    for thread in threads: thread.join()
+    assert peak == 1

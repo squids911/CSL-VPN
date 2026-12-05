@@ -4,9 +4,12 @@ from .service_runtime import _service_api
 from .service_tunnels import AuthorizationRejected, PermanentTunnelError
 
 
-class WireGuardAccess:
-    def __init__(self, profile):
+class TunnelAccess:
+    def __init__(self, profile, *, protocol):
+        if protocol not in ('wireguard', 'l2tp-ipsec', 'softether-l2tp'):
+            raise ValueError('unsupported heartbeat protocol')
         self._profile = profile
+        self._protocol = protocol
 
     def check(self, slug):
         server, profile = self._profile(slug)
@@ -24,8 +27,13 @@ class WireGuardAccess:
         server, profile = self._profile(slug)
         try:
             _service_api(server, timeout=5).heartbeat(profile.agent_token, profile.member_id, 0, 0,
-                                                      protocol='wireguard')
+                                                      protocol=self._protocol)
         except ApiError as exc:
             if exc.status in (401, 403, 404):
                 raise AuthorizationRejected() from None
             # A temporary API outage does not prove an active tunnel is down.
+
+
+class WireGuardAccess(TunnelAccess):
+    def __init__(self, profile):
+        super().__init__(profile, protocol='wireguard')

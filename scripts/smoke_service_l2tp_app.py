@@ -1,0 +1,39 @@
+"""CI only: actual SCM-hosted RAS attempts, no server or successful handshake."""
+import sys
+import time
+import winreg
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'client'))
+from cslvpn_client.service_pipe import query_status, query_application_snapshot, set_service_tunnel_desired
+
+KEY = r'SOFTWARE\CSL\VPN-Service\L2tpApplicationCIOnly'
+
+def wait(predicate, seconds=160):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        try:
+            value = predicate()
+            if value: return value
+        except (OSError, FileNotFoundError):
+            pass
+        time.sleep(.2)
+    raise AssertionError('L2TP service operation timed out')
+
+
+def attempted(slug):
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, KEY, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+        return winreg.QueryValueEx(key, 'Attempt-' + slug)[0] == 1
+
+
+def statuses():
+    return {n['slug']: n['tunnel'] for n in query_application_snapshot()['networks']}
+
+assert 'set_tunnel_desired' in query_status()['capabilities']
+# Both enabled networks must attempt an actual RAS dial, not just a fake driver.
+wait(lambda: attempted('native'))
+wait(lambda: attempted('soft'))
+for slug in ('native', 'soft'):
+    assert set_service_tunnel_desired(slug, False)['desired'] is False
+wait(lambda: all(statuses()[slug] == {'state': 'idle', 'desired': False} for slug in ('native', 'soft')))
+print('Both RAS protocols auto-started and were disconnected through service IPC: OK (no handshake)')

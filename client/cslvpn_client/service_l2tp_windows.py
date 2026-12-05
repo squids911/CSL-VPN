@@ -11,6 +11,8 @@ import base64
 import ipaddress
 import os
 import subprocess
+import threading
+from functools import wraps
 from ctypes import wintypes as w
 
 from .service_setup_windows import _known_folder
@@ -147,6 +149,17 @@ class WindowsL2tpProfiles:
         if not self.available(name): raise OSError('RAS profile still exists')
 
 
+_SYSTEM_PHONEBOOK_LOCK = threading.RLock()
+
+
+def _system_phonebook_locked(method):
+    @wraps(method)
+    def locked(*args, **kwargs):
+        with _SYSTEM_PHONEBOOK_LOCK:
+            return method(*args, **kwargs)
+    return locked
+
+
 class WindowsSystemL2tpProfiles(WindowsL2tpProfiles):
     """Prototype a SYSTEM-only RAS phonebook, not an all-users VPN entry.
 
@@ -172,6 +185,7 @@ class WindowsSystemL2tpProfiles(WindowsL2tpProfiles):
         if not child.startswith(base + '\\'):
             raise PermissionError('SYSTEM phonebook path unavailable')
 
+    @_system_phonebook_locked
     def require_secure_phonebook(self):
         from .service_setup_windows import _safe_object
         import ntpath
@@ -183,6 +197,7 @@ class WindowsSystemL2tpProfiles(WindowsL2tpProfiles):
                 return
         raise PermissionError('SYSTEM phonebook path unavailable')
 
+    @_system_phonebook_locked
     def prepare_secure_phonebook(self):
         """Create only missing SYSTEM-profile components with protected ACLs.
 
@@ -220,6 +235,7 @@ class WindowsSystemL2tpProfiles(WindowsL2tpProfiles):
                 k.CloseHandle(handle)
         self.require_secure_phonebook()
 
+    @_system_phonebook_locked
     def available(self, name):
         self.prepare_secure_phonebook()
         return super().available(name)
@@ -228,11 +244,13 @@ class WindowsSystemL2tpProfiles(WindowsL2tpProfiles):
         # Verify before placing any real PSK in the OS credential store.
         self.require_secure_phonebook()
 
+    @_system_phonebook_locked
     def create(self, name, config):
         self.prepare_secure_phonebook()
         super().create(name, config)
         self.require_secure_phonebook()
 
+    @_system_phonebook_locked
     def identity(self, name):
         import uuid
         _check_name(name)
@@ -256,6 +274,7 @@ class WindowsSystemL2tpProfiles(WindowsL2tpProfiles):
         self.require_secure_phonebook()
         return identity
 
+    @_system_phonebook_locked
     def remove_owned(self, name, guid):
         if self.identity(name) != guid: raise PermissionError('SYSTEM VPN identity mismatch')
         super().remove(name)
@@ -265,6 +284,7 @@ class WindowsSystemL2tpProfiles(WindowsL2tpProfiles):
         from .service_ras_dial import RasDialSession
         return RasDialSession()
 
+    @_system_phonebook_locked
     def start(self, session, name, config):
         self.require_secure_phonebook()
         session.start(str(self.phonebook), name, config.username, config.password)
