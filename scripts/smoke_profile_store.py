@@ -7,15 +7,18 @@ import winreg
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'client'))
 from cslvpn_client.core import ClientCore
+from cslvpn_client.service_enrollment import EnrollmentJournal, EnrollmentPending, WindowsEnrollmentBackend
 from cslvpn_client.service_profile import ServiceProfileStore, WindowsProfileBackend
 from cslvpn_client.settings import ClientState, NetworkProfile
 
 PATH = r'SOFTWARE\CSL\VPN-Service\ProfileCIOnly'
-try:
-    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, PATH, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY):
-        raise RuntimeError('refusing to overwrite an existing registry key')
-except FileNotFoundError:
-    pass
+JOURNAL = r'SOFTWARE\CSL\VPN-Service\EnrollmentCIOnly'
+for path in (PATH, JOURNAL):
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY):
+            raise RuntimeError('refusing to overwrite an existing registry key')
+    except FileNotFoundError:
+        pass
 
 kernel = c.WinDLL('kernel32', use_last_error=True)
 advapi = c.WinDLL('advapi32', use_last_error=True)
@@ -38,7 +41,9 @@ advapi.RevertToSelf.restype = w.BOOL
 
 original, restricted, admins = H(), H(), c.c_void_p()
 backend = None
+journal_backend = None
 created = False
+journal_created = False
 try:
     backend = WindowsProfileBackend(path=PATH)
     created = True
@@ -58,6 +63,20 @@ try:
     assert reopened.networks['test'].agent_token == 'fake-token'
     backend.close()
     backend = None
+    journal_backend = WindowsEnrollmentBackend(path=JOURNAL)
+    journal_created = True
+    journal = EnrollmentJournal(journal_backend)
+    record = journal.begin('https://example.test', 'test')
+    journal_backend.close()
+    journal_backend = WindowsEnrollmentBackend(path=JOURNAL)
+    journal = EnrollmentJournal(journal_backend)
+    assert journal.pending() == record
+    try:
+        journal.begin('https://example.test', 'test')
+        raise AssertionError('pending registration did not block retry')
+    except EnrollmentPending:
+        pass
+    assert b'password' not in journal_backend.read() and b'token' not in journal_backend.read()
 
     if not advapi.OpenProcessToken(kernel.GetCurrentProcess(), 0x0002 | 0x0008, c.byref(original)):
         raise OSError(c.get_last_error(), 'OpenProcessToken')
@@ -70,18 +89,23 @@ try:
     if not advapi.ImpersonateLoggedOnUser(restricted):
         raise OSError(c.get_last_error(), 'ImpersonateLoggedOnUser')
     try:
-        for permission in (winreg.KEY_QUERY_VALUE, winreg.KEY_SET_VALUE):
-            try:
-                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, PATH, 0,
-                                    permission | winreg.KEY_WOW64_64KEY):
-                    raise AssertionError('restricted token accessed protected profile')
-            except PermissionError:
-                pass
+        for path in (PATH, JOURNAL):
+            for permission in (winreg.KEY_QUERY_VALUE, winreg.KEY_SET_VALUE):
+                try:
+                    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path, 0,
+                                        permission | winreg.KEY_WOW64_64KEY):
+                        raise AssertionError('restricted token accessed protected data')
+                except PermissionError:
+                    pass
     finally:
         if not advapi.RevertToSelf():
             raise OSError(c.get_last_error(), 'RevertToSelf')
-    print('Protected profile storage persistence and restricted read/write denial: OK')
+    journal.finish(record)
+    assert journal.pending() is None
+    print('Protected profile and enrollment intent persistence with restricted read/write denial: OK')
 finally:
+    if journal_backend is not None:
+        journal_backend.close()
     if backend is not None:
         backend.close()
     if restricted:
@@ -90,5 +114,7 @@ finally:
         kernel.CloseHandle(original)
     if admins:
         kernel.LocalFree(admins)
+    if journal_created:
+        winreg.DeleteKeyEx(winreg.HKEY_LOCAL_MACHINE, JOURNAL, winreg.KEY_WOW64_64KEY, 0)
     if created:
         winreg.DeleteKeyEx(winreg.HKEY_LOCAL_MACHINE, PATH, winreg.KEY_WOW64_64KEY, 0)
