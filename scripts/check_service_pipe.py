@@ -79,7 +79,11 @@ advapi.CheckTokenMembership.restype = w.BOOL
 if isolated_core:
     from cslvpn_client.service_pipe import _win, PIPE_NAME
     k, a = _win()
-    handle = k.CreateFileW(PIPE_NAME, 0x20000, 0, None, 3, 0, None)  # READ_CONTROL
+    for _ in range(50):
+        handle = k.CreateFileW(PIPE_NAME, 0x20000, 0, None, 3, 0, None)  # READ_CONTROL
+        if handle != c.c_void_p(-1).value or c.get_last_error() != 231:
+            break
+        k.WaitNamedPipeW(PIPE_NAME, 100)
     if handle == c.c_void_p(-1).value:
         print('Pipe ACL diagnostic open error', c.get_last_error())
     else:
