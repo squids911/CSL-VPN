@@ -6,7 +6,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "client"))
 from cslvpn_client.service_pipe import (query_status, query_application_snapshot,
                                            get_service_preferences, set_service_preferences,
-                                           get_service_app_settings)
+                                           get_service_app_settings, get_service_server,
+                                           set_service_server)
 
 for attempt in range(60):
     try:
@@ -18,7 +19,7 @@ for attempt in range(60):
         time.sleep(0.2)
 isolated_core = "--core-only" in sys.argv
 capabilities = (["status", "app_snapshot", "get_app_settings", "set_app_settings", "set_network_auto_connect",
-                 "start_discovery", "discovery_status"]
+                 "start_discovery", "discovery_status", "get_server", "set_server"]
                 if isolated_core else ["status", "app_snapshot", "get_preferences", "set_preferences"])
 assert status == {"ok": True, "version": 1, "service": "running", "capabilities": capabilities}
 print("Authenticated local health channel: OK")
@@ -28,6 +29,14 @@ assert "fake-service-secret" not in str(snapshot)
 print("Read-only application state is available and excludes secrets: OK")
 if isolated_core:
     assert set(get_service_app_settings()) == {"auto_connect", "auto_reconnect"}
+    old_server = get_service_server()
+    try:
+        set_service_server('https://example.invalid')
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('Registered profile allowed changing server')
+    assert get_service_server() == old_server
 else:
     prefs = get_service_preferences()
     assert prefs["minimize_to_tray"] is False, "Legacy preference was not migrated or preserved"

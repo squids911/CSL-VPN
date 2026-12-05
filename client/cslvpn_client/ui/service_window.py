@@ -8,11 +8,13 @@ from __future__ import annotations
 import time
 
 from PySide6.QtCore import QTimer, Qt
-from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QLabel, QLineEdit,
+                               QPushButton, QVBoxLayout, QWidget)
 
 from ..service_pipe import (get_service_app_settings, query_application_snapshot,
                             set_service_app_settings, set_service_network_auto_connect,
-                            start_service_discovery, service_discovery_status)
+                            start_service_discovery, service_discovery_status,
+                            get_service_server, set_service_server)
 from .dialogs import Invoker, run_async
 
 
@@ -25,6 +27,7 @@ class ServiceWindow(QWidget):
         self._baseline = None
         self._network_controls = {}
         self._busy = False
+        self._server_change_allowed = False
         self.invoker = Invoker(self)
         self.invoker.invoke.connect(lambda fn: fn())
         layout = QVBoxLayout(self)
@@ -33,6 +36,14 @@ class ServiceWindow(QWidget):
         layout.addWidget(notice)
         self.status = QLabel('Проверка службы…')
         layout.addWidget(self.status)
+        server_row = QHBoxLayout()
+        self.server_input = QLineEdit()
+        self.server_input.setPlaceholderText('Адрес сервера HTTPS')
+        self.server_button = QPushButton('Изменить сервер')
+        self.server_button.clicked.connect(self.save_server)
+        server_row.addWidget(self.server_input)
+        server_row.addWidget(self.server_button)
+        layout.addLayout(server_row)
         self.auto_connect = QCheckBox('Автоматически подключать сети')
         self.auto_reconnect = QCheckBox('Переподключаться при обрыве')
         layout.addWidget(self.auto_connect)
@@ -62,6 +73,8 @@ class ServiceWindow(QWidget):
         self.save_button.setEnabled(enabled)
         self.refresh_button.setEnabled(enabled)
         self.discover_button.setEnabled(enabled)
+        self.server_input.setEnabled(enabled and self._server_change_allowed)
+        self.server_button.setEnabled(enabled and self._server_change_allowed)
         for checkbox, button in self._network_controls.values():
             checkbox.setEnabled(enabled)
             button.setEnabled(enabled)
@@ -73,11 +86,19 @@ class ServiceWindow(QWidget):
         self._enable(False)
         self.status.setText('Проверка службы…')
         def query():
-            return query_application_snapshot(), get_service_app_settings()
+            return query_application_snapshot(), get_service_app_settings(), get_service_server()
         def done(result):
             if self._closed:
                 return
-            snapshot, settings = result
+            snapshot, settings, server = result
+            networks = snapshot.get('networks', [])
+            total = snapshot.get('total_networks')
+            self._server_change_allowed = (snapshot.get('truncated') is False
+                                           and isinstance(networks, list)
+                                           and type(total) is int and total == len(networks)
+                                           and all(isinstance(item, dict) and item.get('enrolled') is False
+                                                   for item in networks))
+            self.server_input.setText(server)
             self._baseline = dict(settings)
             self._render_networks(snapshot)
             self.auto_connect.setChecked(settings['auto_connect'])
@@ -113,6 +134,28 @@ class ServiceWindow(QWidget):
             self._enable(True)
         run_async(set_service_app_settings, changes, invoker=self.invoker,
                   on_done=done, on_error=self._failed)
+
+    def save_server(self):
+        if self._closed or self._busy or not self._server_change_allowed:
+            return
+        self._busy = True
+        self._enable(False)
+        self.status.setText('Сохранение адреса сервера…')
+        def done(server):
+            if self._closed:
+                return
+            self.server_input.setText(server)
+            self.discovery_result.clear()
+            self.status.setText('Адрес сервера сохранён службой.')
+            self._busy = False
+            self._enable(True)
+        def failed(_error):
+            if not self._closed:
+                self.status.setText('Не удалось изменить сервер. Проверьте адрес и регистрацию сетей.')
+                self._busy = False
+                self._enable(True)
+        run_async(set_service_server, self.server_input.text().strip(), invoker=self.invoker,
+                  on_done=done, on_error=failed)
 
     def discover(self):
         if self._closed or self._busy:

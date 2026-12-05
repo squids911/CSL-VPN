@@ -39,6 +39,8 @@ def response_for(data: bytes, snapshot_provider=None, preferences=None, applicat
             required |= {"slug", "enabled"}
         elif method == "discovery_status":
             required |= {"job_id"}
+        elif method == "set_server":
+            required |= {"server"}
         if set(value) != required:
             raise ValueError("bad arguments")
         if method == "status":
@@ -47,7 +49,7 @@ def response_for(data: bytes, snapshot_provider=None, preferences=None, applicat
                 capabilities += ["get_preferences", "set_preferences"]
             if application:
                 capabilities += ["get_app_settings", "set_app_settings", "set_network_auto_connect",
-                                 "start_discovery", "discovery_status"]
+                                 "start_discovery", "discovery_status", "get_server", "set_server"]
             result = {"ok": True, "version": PROTOCOL_VERSION,
                       "service": "running", "capabilities": capabilities}
         elif method == "app_snapshot" and snapshot_provider:
@@ -58,6 +60,18 @@ def response_for(data: bytes, snapshot_provider=None, preferences=None, applicat
                 result = {"ok": True, "version": PROTOCOL_VERSION, "app": app}
             except Exception:
                 result = {"ok": False, "error": "application state unavailable"}
+        elif method == "get_server" and application:
+            try:
+                result = {"ok": True, "version": PROTOCOL_VERSION, "server": application.get_server()}
+            except Exception:
+                result = {"ok": False, "error": "server setting unavailable"}
+        elif method == "set_server" and application:
+            try:
+                result = {"ok": True, "version": PROTOCOL_VERSION, "server": application.set_server(value["server"])}
+            except ValueError:
+                raise
+            except Exception:
+                result = {"ok": False, "error": "server setting unavailable"}
         elif method == "start_discovery" and application:
             try:
                 result = {"ok": True, "version": PROTOCOL_VERSION, "job_id": application.start_discovery()}

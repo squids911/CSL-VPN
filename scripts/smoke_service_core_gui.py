@@ -35,6 +35,8 @@ if '--unavailable' in sys.argv:
 else:
     wait_for(lambda: 'Служба доступна' in window.status.text(), 'no service view')
     assert 'Сетей: 1' in window.status.text()
+    assert window.server_input.text().startswith('http://127.0.0.1:')
+    assert not window.server_button.isEnabled(), 'registered profile allowed to change server'
     settings = get_service_app_settings()
     assert 'test' in window._network_controls
     checkbox, _button = window._network_controls['test']

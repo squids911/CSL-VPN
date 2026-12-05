@@ -9,6 +9,7 @@ from __future__ import annotations
 import ipaddress
 import re
 import threading
+import urllib.parse
 
 from .api import ServerApi
 from .core import ClientCore
@@ -30,6 +31,35 @@ def validate_app_settings(changes: object) -> dict[str, bool]:
             or any(type(value) is not bool for value in changes.values())):
         raise ValueError('invalid application settings')
     return dict(changes)
+
+
+def validate_server_url(value: object) -> str:
+    """Validate a server base URL; HTTP is permitted only on loopback for tests."""
+    if (type(value) is not str or not value or len(value) > 512 or not value.isascii()
+            or any(ord(ch) <= 32 or ord(ch) == 127 for ch in value) or '\\' in value):
+        raise ValueError('invalid server URL')
+    try:
+        parts = urllib.parse.urlsplit(value)
+        host = parts.hostname
+        port = parts.port
+    except ValueError:
+        raise ValueError('invalid server URL') from None
+    if (parts.scheme not in {'https', 'http'} or not host or parts.username is not None
+            or parts.password is not None or parts.query or parts.fragment
+            or '%' in parts.netloc or '?' in value or '#' in value or (port is not None and not 1 <= port <= 65535)
+            or any(part in {'.', '..'} for part in parts.path.split('/'))):
+        raise ValueError('invalid server URL')
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+        labels = host.split('.')
+        if (len(host) > 253 or any(not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', label)
+                                    for label in labels)):
+            raise ValueError('invalid server URL') from None
+    if parts.scheme == 'http' and not (host == 'localhost' or (ip is not None and ip.is_loopback)):
+        raise ValueError('insecure server URL')
+    return value.rstrip('/')
 
 
 def _public_networks(items: object) -> dict:
@@ -71,17 +101,46 @@ class ServiceApplication:
     def _discover_networks(self):
         # This read-only operation does not hold the core lock during network IO.
         with self._lock:
-            server = self._core.state.server
+            server = validate_server_url(self._core.state.server)
         return _public_networks(ServerApi(server, timeout=5).networks())
 
     def start_discovery(self):
-        return self._jobs.start()
+        with self._lock:
+            return self._jobs.start()
 
     def discovery_status(self, job_id):
-        return self._jobs.get(job_id)
+        with self._lock:
+            return self._jobs.get(job_id)
 
     def close(self):
-        self._jobs.close()
+        with self._lock:
+            self._jobs.close()
+
+    def get_server(self):
+        with self._lock:
+            # Legacy URLs containing credentials or invalid syntax are not echoed.
+            return validate_server_url(self._core.state.server)
+
+    def set_server(self, value):
+        url = validate_server_url(value)
+        with self._lock:
+            old = self._core.state.server
+            if url == old.rstrip('/'):
+                return url
+            if self._core.state.enrolled:
+                raise RuntimeError('server is fixed for registered networks')
+            api = ServerApi(url, log=self._core.log)
+            self._core.state.server = url
+            try:
+                self._core.save()
+            except Exception:
+                self._core.state.server = old
+                raise RuntimeError('server setting unavailable') from None
+            self._core.api = api
+            # Old discovery results may refer to another server; invalidate them.
+            self._jobs.close()
+            self._jobs = DiscoveryJobs(self._discover_networks)
+            return url
 
     def snapshot(self) -> dict:
         with self._lock:

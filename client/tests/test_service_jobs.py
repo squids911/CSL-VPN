@@ -134,3 +134,76 @@ def test_json_api_rejects_unbounded_response(monkeypatch):
     monkeypatch.setattr('urllib.request.urlopen', lambda *a, **kw: Response(b'x' * (MAX_JSON_RESPONSE_BYTES + 1)))
     with pytest.raises(ApiError, match='слишком велик'):
         ServerApi('https://example.test').networks()
+
+
+def test_server_url_validation_and_transactional_change():
+    from cslvpn_client.service_runtime import validate_server_url
+    assert validate_server_url('https://v.csl.by/base/') == 'https://v.csl.by/base'
+    assert validate_server_url('http://127.0.0.1:8000') == 'http://127.0.0.1:8000'
+    for bad in ('', 'http://public.example', 'file:///etc/passwd',
+                'https://user:secret@example.com', 'https://example.com/?token=secret',
+                'https://example.com/#secret', 'https://example.com?',
+                'https://example.com/../secret', 'https://example.com\\evil',
+                'https://example.com:99999', 'https://exa mple.com', 'https://example.com\n'):
+        with pytest.raises(ValueError): validate_server_url(bad)
+    backend = Backend()
+    app = ServiceApplication(ServiceProfileStore(backend, lambda: ClientState(server='https://old.example')))
+    assert app.set_server('https://new.example/') == 'https://new.example'
+    assert app.get_server() == 'https://new.example'
+    assert app._core.api.base_url == 'https://new.example'
+    assert ServiceProfileStore(backend, lambda: None).read().server == 'https://new.example'
+    old = backend.value
+    def fail(_raw): raise OSError('fake secret')
+    backend.write = fail
+    with pytest.raises(RuntimeError): app.set_server('https://third.example')
+    assert backend.value == old and app.get_server() == 'https://new.example'
+    assert app._core.api.base_url == 'https://new.example'
+    app.close()
+
+
+def test_registered_network_prevents_server_change_and_stale_jobs_invalidated(monkeypatch):
+    from cslvpn_client.settings import NetworkProfile
+    gate = threading.Event()
+    backend = Backend()
+    state = ClientState(server='https://old.example')
+    app = ServiceApplication(ServiceProfileStore(backend, lambda: state))
+    monkeypatch.setattr(app._jobs, '_discover', lambda: (gate.wait(2), {'networks': []})[1])
+    job_id = app.start_discovery()
+    assert app.set_server('https://new.example') == 'https://new.example'
+    with pytest.raises(JobUnavailable): app.discovery_status(job_id)
+    gate.set()
+    app.close()
+    state.networks['office'] = NetworkProfile(slug='office', member_id=1, agent_token='token')
+    second = ServiceApplication(ServiceProfileStore(Backend(), lambda: state))
+    with pytest.raises(RuntimeError): second.set_server('https://new.example')
+    assert second.get_server() == 'https://old.example'
+    second.close()
+
+
+def test_service_server_rpc_hides_legacy_credentials():
+    state = ClientState(server='https://user:fake-secret@example.test')
+    app = ServiceApplication(ServiceProfileStore(Backend(), lambda: state))
+    def request(method, **args):
+        return json.loads(response_for(json.dumps({'version': 1, 'method': method, **args}).encode(),
+                                       app.snapshot, application=app))
+    result = request('get_server')
+    assert result == {'ok': False, 'error': 'server setting unavailable'}
+    assert 'fake-secret' not in str(result)
+    assert request('set_server', server='https://safe.example')['server'] == 'https://safe.example'
+    assert request('set_server', server='file:///etc/passwd') == {'ok': False, 'error': 'invalid request'}
+    app.close()
+
+
+def test_discovery_result_fits_bounded_ipc_frame():
+    from cslvpn_client.service_protocol import MAX_MESSAGE
+    from cslvpn_client.settings import PROTOCOLS
+    items = [{'slug': 'a' * 32, 'name': '🛡' * 100, 'cidr': '2001:db8:ffff:ffff::/64',
+              'protocols': [p[0] for p in PROTOCOLS], 'requires_password': True} for _ in range(8)]
+    public = _public_networks(items)
+    class Application:
+        def discovery_status(self, _job_id):
+            return {'state': 'complete', 'result': public}
+    request = b'{"version":1,"method":"discovery_status","job_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}'
+    result = response_for(request, application=Application())
+    assert len(result) <= MAX_MESSAGE
+    assert json.loads(result)['ok'] is True

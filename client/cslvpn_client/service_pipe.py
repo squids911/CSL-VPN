@@ -220,7 +220,7 @@ def _verify_server(handle, kernel, advapi) -> None:
 
 
 def _query(method: str, timeout: float = 3.0, changes=None, *, slug=None, enabled=None,
-           job_id=None) -> dict:
+           job_id=None, server=None) -> dict:
     """Query an authenticated local service. Call outside the GUI thread."""
     kernel, advapi = _win()
     deadline = time.monotonic() + max(0.1, min(timeout, 10.0))
@@ -246,6 +246,8 @@ def _query(method: str, timeout: float = 3.0, changes=None, *, slug=None, enable
             request_data["enabled"] = enabled
         if job_id is not None:
             request_data["job_id"] = job_id
+        if server is not None:
+            request_data["server"] = server
         request = json.dumps(request_data, separators=(",", ":")).encode("utf-8")
         if len(request) > MAX_MESSAGE:
             raise ValueError("service request too large")
@@ -343,3 +345,14 @@ def service_discovery_status(job_id: str, timeout: float = 3.0) -> dict:
     if not isinstance(job, dict) or job.get("state") not in {"running", "complete", "error"}:
         raise ValueError("invalid service job status")
     return job
+
+
+def get_service_server(timeout: float = 3.0) -> str:
+    from .service_runtime import validate_server_url
+    return validate_server_url(_query("get_server", timeout).get("server"))
+
+
+def set_service_server(server: str, timeout: float = 3.0) -> str:
+    from .service_runtime import validate_server_url
+    checked = validate_server_url(server)
+    return validate_server_url(_query("set_server", timeout, server=checked).get("server"))
