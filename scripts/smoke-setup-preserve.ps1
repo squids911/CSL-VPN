@@ -74,8 +74,9 @@ try {
     if (-not (Test-Path -LiteralPath (Join-Path $installDir 'CSL-VPN.exe'))) { throw 'Client not installed' }
     $svc = Get-CimInstance Win32_Service -Filter "Name='$name'"
     if (-not $svc -or $svc.State -ne 'Running' -or $svc.StartMode -ne 'Auto' -or $svc.StartName -notin @('LocalSystem', '.\LocalSystem')) { throw 'Setup did not install an automatic LocalSystem service' }
+    if ($svc.PathName -notmatch '--experimental-multiprotocol') { throw 'Setup did not configure the multiprotocol runtime' }
     # A previous experimental RAS process may have crashed after RasDial.
-    # A WireGuard-only service must not silently bypass that ownership intent,
+    # The multiprotocol service must not silently bypass that ownership intent,
     # and the elevated Setup helper must not delete a still-owned service.
     Stop-Service -Name $name
     (Get-Service -Name $name).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(90))
@@ -85,14 +86,14 @@ try {
     New-ItemProperty -LiteralPath $rasKey -Name 'RasOwnershipV1' -PropertyType Binary -Value ([Text.Encoding]::ASCII.GetBytes($fakeJournal)) -Force | Out-Null
     $unexpectedStart = $false
     try { Start-Service -Name $name -ErrorAction Stop; $unexpectedStart = $true } catch { }
-    if ($unexpectedStart) { throw 'WireGuard-only service ignored unresolved RAS ownership' }
+    if ($unexpectedStart) { throw 'Multiprotocol service ignored unresolved RAS ownership' }
     $helper = Join-Path $installDir 'CSL-VPN-Service.exe'
     $p = Start-Process -FilePath $helper -ArgumentList '--setup-uninstall' -Wait -PassThru
     if ($p.ExitCode -eq 0 -or -not (Get-Service -Name $name -ErrorAction SilentlyContinue)) { throw 'Unresolved RAS ownership did not block uninstall' }
     Remove-ItemProperty -LiteralPath $rasKey -Name 'RasOwnershipV1'
     Start-Service -Name $name
     (Get-Service -Name $name).WaitForStatus('Running', [TimeSpan]::FromSeconds(60))
-    Write-Host 'WireGuard startup and Setup cleanup reject unresolved RAS ownership: OK'
+    Write-Host 'Service startup and Setup cleanup reject unresolved RAS ownership: OK'
     $uninstaller = Join-Path $installDir 'unins000.exe'
     if (-not (Test-Path -LiteralPath $uninstaller)) { throw 'Uninstaller not found' }
     $p = Start-Process -FilePath $uninstaller -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -Wait -PassThru
@@ -123,8 +124,17 @@ try {
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $legacyExe)) { throw 'Previous installer fixture failed to build' }
     $p = Start-Process -FilePath (Resolve-Path $legacyExe).Path -ArgumentList $args -Wait -PassThru
     if ($p.ExitCode -ne 0) { throw "Previous Setup failed ($($p.ExitCode))" }
+    # Previous released-in-branch service mode was WireGuard-only. Simulate
+    # that exact owned command and confirm Setup upgrades it without changing
+    # its executable identity or the retained profile.
+    Stop-Service -Name $name
+    (Get-Service -Name $name).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(90))
+    & sc.exe config $name binPath= ('"' + (Join-Path $installDir 'CSL-VPN-Service.exe') + '" --experimental-wireguard') | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not set old service mode fixture' }
     $p = Start-Process -FilePath $setup[0].FullName -ArgumentList $args -Wait -PassThru
     if ($p.ExitCode -ne 0) { throw "Upgrade Setup failed ($($p.ExitCode))" }
+    $upgraded = Get-CimInstance Win32_Service -Filter "Name='$name'"
+    if ($upgraded.PathName -notmatch '--experimental-multiprotocol' -or $upgraded.State -ne 'Running') { throw 'Upgrade did not enable multiprotocol service' }
     $p = Start-Process -FilePath $uninstaller -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -Wait -PassThru
     if ($p.ExitCode -ne 0) { throw "Upgrade uninstall failed ($($p.ExitCode))" }
     if (-not (Test-Path -LiteralPath $profileFile) -or (Get-FileHash -LiteralPath $profileFile -Algorithm SHA256).Hash -ne $hash) { throw 'Upgrade/uninstall changed the client profile' }

@@ -111,7 +111,7 @@ def experimental_wireguard_worker(stop, ready):
 
 
 def experimental_multiprotocol_worker(stop, ready):
-    """Developer opt-in only; NOT registered by Setup or ready for release.
+    """Experimental Setup-managed worker; not ready for a public release.
 
     A crash during RAS dial intentionally blocks recovery, including potentially
     after reboot, until boot identity and pending calls are safely handled.

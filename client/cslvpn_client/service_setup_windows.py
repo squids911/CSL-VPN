@@ -194,7 +194,7 @@ class WindowsServiceSetup:
             args = _command_args(config.binary or '')
             norm = lambda p: os.path.normcase(os.path.normpath(p))
             if (len(args) != 2 or norm(args[0]) != norm(str(self.exe))
-                    or args[1] != '--experimental-wireguard'
+                    or args[1] not in ('--experimental-wireguard', '--experimental-multiprotocol')
                     or (config.account or '').casefold() not in ('localsystem', r'.\localsystem')):
                 raise PermissionError('service registration is not owned by this installation')
         finally: self._close(a, manager, service)
@@ -221,7 +221,7 @@ class WindowsServiceSetup:
         manager = a.OpenSCManagerW(None, None, 3)
         if not manager: raise OSError(c.get_last_error(), 'cannot open SCM')
         try:
-            cmd = subprocess.list2cmdline([str(self.exe), '--experimental-wireguard'])
+            cmd = subprocess.list2cmdline([str(self.exe), '--experimental-multiprotocol'])
             service = a.CreateServiceW(manager, SERVICE_NAME, 'CSL-VPN Client', 0x10017,
                 0x10, 2, 1, cmd, None, None, None, None, None)
             if not service: raise OSError(c.get_last_error(), 'cannot create service')
@@ -229,14 +229,16 @@ class WindowsServiceSetup:
         finally: a.CloseServiceHandle(manager)
 
     def configure_service(self):
-        # Existing registration was verified; restore automatic start only.
+        # Existing registration and exact binary were verified first. Upgrade
+        # the older WireGuard-only mode to the multiprotocol worker.
         a, manager, service = self._open(2)
         if not service: raise SetupError('service disappeared')
         try:
             a.ChangeServiceConfigW.argtypes = [w.HANDLE, w.DWORD, w.DWORD, w.DWORD, w.LPCWSTR,
                 w.LPCWSTR, c.c_void_p, w.LPCWSTR, w.LPCWSTR, w.LPCWSTR, w.LPCWSTR]
             a.ChangeServiceConfigW.restype = w.BOOL
-            if not a.ChangeServiceConfigW(service, 0xffffffff, 2, 0xffffffff, None, None, None, None, None, None, None):
+            cmd = subprocess.list2cmdline([str(self.exe), '--experimental-multiprotocol'])
+            if not a.ChangeServiceConfigW(service, 0xffffffff, 2, 0xffffffff, cmd, None, None, None, None, None, None):
                 raise OSError(c.get_last_error(), 'cannot configure service')
         finally: self._close(a, manager, service)
 
