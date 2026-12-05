@@ -308,6 +308,34 @@ class TestSpeedtest:
             listener.stop()
         assert listener.running is False
 
+    def test_peer_line_reader_keeps_coalesced_data(self):
+        from cslvpn_client import speedtest as st
+
+        reader, sender = socket.socketpair()
+        try:
+            reader.settimeout(1)
+            sender.sendall(b"DATA 8\nabcdefgh")
+            assert st._recv_line(reader) == "DATA 8"
+            assert st._recv_exact(reader, 8) == 8
+        finally:
+            reader.close()
+            sender.close()
+
+    def test_peer_handler_keeps_pipelined_commands(self):
+        from cslvpn_client import speedtest as st
+
+        reader, sender = socket.socketpair()
+        try:
+            reader.settimeout(1)
+            sender.sendall(b"CSLST/1 PING\nCSLST/1 PING\n")
+            handler = object.__new__(st._Handler)
+            handler.request = reader
+            assert handler._readline() == "CSLST/1 PING"
+            assert handler._readline() == "CSLST/1 PING"
+        finally:
+            reader.close()
+            sender.close()
+
     def test_peer_unreachable(self, monkeypatch):
         from cslvpn_client import speedtest as st
 
