@@ -34,7 +34,11 @@ assert 'set_tunnel_desired' in query_status()['capabilities']
 wait(lambda: attempted('native'))
 wait(lambda: attempted('soft'))
 wait(lambda: attempted('sstp'))
+def sstp_tcp_reached():
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, KEY, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+        return winreg.QueryValueEx(key, 'SstpTcpReached')[0] == 1
+wait(sstp_tcp_reached)
 for slug in ('native', 'soft', 'sstp'):
     assert set_service_tunnel_desired(slug, False)['desired'] is False
 wait(lambda: all(statuses()[slug] == {'state': 'idle', 'desired': False} for slug in ('native', 'soft', 'sstp')))
-print('L2TP and SSTP protocols auto-started and were disconnected through service IPC: OK (no handshake)')
+print('L2TP and SSTP auto-started; SSTP reached loopback TCP 4443; IPC disconnect: OK (no VPN handshake)')

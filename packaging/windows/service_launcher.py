@@ -295,6 +295,8 @@ def ci_real_l2tp_profile_worker(stop, ready):
 def ci_real_l2tp_application_worker(stop, ready):
     """CI-only service runtime, IPC and three real RAS attempts; no VPN server."""
     import winreg
+    import socket
+    import threading
     from cslvpn_client.core_lease import WindowsCoreLease
     from cslvpn_client.settings import ClientState, NetworkProfile
     from cslvpn_client.service_profile import ServiceProfileStore
@@ -324,7 +326,25 @@ def ci_real_l2tp_application_worker(stop, ready):
             auto_connect=True, configs={protocol: {'config': config}})
     path = r'SOFTWARE\CSL\VPN-Service\L2tpApplicationCIOnly'
     key = winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, path, 0, winreg.KEY_WRITE | winreg.KEY_WOW64_64KEY)
+    # CI-only loopback listener proves that native RAS uses the configured
+    # non-default TCP port. It is NOT an SSTP server and sends no credentials.
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    done = threading.Event()
+    listener_thread = None
     try:
+        listener.bind(('127.0.0.1', 4443))
+        listener.listen(1)
+        listener.settimeout(.2)
+        def accept_probe():
+            while not done.is_set():
+                try: conn, _ = listener.accept()
+                except socket.timeout: continue
+                except OSError: return
+                with conn:
+                    winreg.SetValueEx(key, 'SstpTcpReached', 0, winreg.REG_DWORD, 1)
+                    return
+        listener_thread = threading.Thread(target=accept_probe, daemon=True)
+        listener_thread.start()
         with WindowsCoreLease():
             backend = WindowsRasJournalBackend(path=path + r'\Journal')
             try:
@@ -365,6 +385,9 @@ def ci_real_l2tp_application_worker(stop, ready):
             finally:
                 backend.close()
     finally:
+        done.set()
+        listener.close()
+        if listener_thread is not None: listener_thread.join(2)
         key.Close()
 
 
