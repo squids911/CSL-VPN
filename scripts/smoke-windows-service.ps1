@@ -58,8 +58,17 @@ try {
     $reg = 'HKLM:\SOFTWARE\CSL\VPN-Service\Preferences'
     $stored = Get-ItemProperty -LiteralPath $reg -Name PreferencesV1 -ErrorAction SilentlyContinue
     if ($null -ne $stored) { throw "Failed migration published preferences" }
+    # Valid JSON with a conflicting embedded slug must not be partially
+    # imported or silently drop credentials either.
+    Set-Content -LiteralPath $stateFile -Value '{"networks":{"test":{"slug":"other","agent_token":"must-not-be-imported"}}}' -Encoding utf8NoBOM
+    & sc.exe start $name | Out-Host
+    (Get-Service -Name $name).WaitForStatus("Stopped", [TimeSpan]::FromSeconds(30))
+    $failed = Get-CimInstance Win32_Service -Filter "Name='$name'"
+    if ($failed.ExitCode -ne 1064) { throw "Invalid network identity was accepted at startup" }
+    $stored = Get-ItemProperty -LiteralPath $reg -Name PreferencesV1 -ErrorAction SilentlyContinue
+    if ($null -ne $stored) { throw "Invalid identity published preferences" }
     Set-Content -LiteralPath $stateFile -Value $fixture -Encoding utf8NoBOM
-    Write-Host "Invalid startup profile fails closed without publishing preferences: OK"
+    Write-Host "Invalid startup profiles fail closed without publishing preferences: OK"
     foreach ($iteration in 1..2) {
         Start-Service -Name $name
         (Get-Service -Name $name).WaitForStatus("Running", [TimeSpan]::FromSeconds(30))

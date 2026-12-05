@@ -408,3 +408,35 @@ def test_failed_durable_removal_is_fail_closed():
             app.snapshot()
     finally:
         app.close()
+
+
+@pytest.mark.parametrize('bad', [
+    '{"server":"https://one","server":"https://two"}',
+    '{"networks":{"office":{"slug":"other","agent_token":"secret"}}}',
+    '{"networks":{"office":{"slug":"office","future_secret":"secret"}}}',
+    '{"networks":{"office":null}}',
+    '{"networks":[]}',
+    '{"networks":{},"agent_token":"secret"}',
+    '{"networks":{"office":{}},"agent_token":"secret","network_slug":"old"}',
+    '{"network_slug":"old","agent_token":"secret","configs":"bad"}',
+    '{"future_field":"secret"}',
+    '{"networks":{},"peers_interval":NaN}',
+])
+def test_unsafe_legacy_shapes_do_not_publish_any_profile(tmp_path, bad):
+    source = tmp_path / 'client.json'
+    source.write_text(bad, encoding='utf-8')
+    backend = Backend()
+    with pytest.raises(ValueError):
+        ServiceProfileStore(backend, lambda: load_client_state(source))
+    assert backend.value is None and backend.writes == 0
+    assert source.read_text(encoding='utf-8') == bad
+
+
+def test_complete_single_network_legacy_profile_still_migrates(tmp_path):
+    source = tmp_path / 'client.json'
+    source.write_text(json.dumps({'network_slug': 'old', 'network_name': 'Old',
+        'member_id': 7, 'agent_token': 'secret', 'configs': {'wireguard': {'config': 'key'}}}),
+        encoding='utf-8')
+    store = ServiceProfileStore(Backend(), lambda: load_client_state(source))
+    assert store.read().networks['old'].agent_token == 'secret'
+    assert store.read().networks['old'].configs['wireguard']['config'] == 'key'
