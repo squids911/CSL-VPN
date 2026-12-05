@@ -6,8 +6,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'client'))
 from cslvpn_client.service_pipe import service_enrollment_recovery, query_application_snapshot
 
-assert service_enrollment_recovery() == {'state': 'clear'}
 if '--check' not in sys.argv:
+    assert service_enrollment_recovery() == {'state': 'clear'}
     os.environ['QT_QPA_PLATFORM'] = 'offscreen'
     from PySide6.QtWidgets import QApplication
     from cslvpn_client import core
@@ -52,6 +52,20 @@ if '--check' not in sys.argv:
     assert rc == 0, errors.getvalue()
     assert '10.93.0.43' in output.getvalue()
     assert all(secret not in output.getvalue() + errors.getvalue() for secret in ('ci-invite', 'ci-password', 'ci-agent-secret', 'ci-private-secret'))
+    # Simulated HTTP error could still mean the server created a member; it is
+    # never retried or reset automatically, including after a service restart.
+    output, errors = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+        rc = cli.main(['--json', 'enroll', '--network', 'uncertain', '--token', 'ci-invite', '--password', 'ci-password'])
+    assert rc == 2 and 'Не повторяйте' in errors.getvalue()
+    assert 'fixture-response-must-not-leak' not in errors.getvalue()
+    assert service_enrollment_recovery() == {'state': 'recovery_required', 'network': 'uncertain'}
+    output, errors = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+        rc = cli.main(['enroll', '--network', 'uncertain', '--token', 'ci-invite'])
+    assert rc == 2 and 'заблокирован' in errors.getvalue()
+else:
+    assert service_enrollment_recovery() == {'state': 'recovery_required', 'network': 'uncertain'}
 snapshot = query_application_snapshot()
 assert snapshot['total_networks'] == 3
 network = next(item for item in snapshot['networks'] if item['slug'] == 'office')

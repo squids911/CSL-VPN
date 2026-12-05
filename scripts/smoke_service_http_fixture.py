@@ -47,13 +47,16 @@ class Handler(BaseHTTPRequestHandler):
             if not 1 <= length <= 4096:
                 raise ValueError('bad length')
             request = json.loads(self.rfile.read(length))
-            if (request.get('network_slug') not in {'office', 'cli-office'} or request.get('protocol') != 'wireguard'
+            if (request.get('network_slug') not in {'office', 'cli-office', 'uncertain'} or request.get('protocol') != 'wireguard'
                     or request.get('token') != 'ci-invite' or request.get('master_password') != 'ci-password'):
                 raise ValueError('bad fixture request')
         except Exception:
             self.send_error(400)
             return
         slug = request['network_slug']
+        if slug == 'uncertain':
+            self.send_error(503, 'fixture-response-must-not-leak')
+            return
         body = json.dumps({'network': {'slug': slug, 'name': 'Office' if slug == 'office' else 'CLI Office', 'cidr': '10.93.0.0/24'},
                            'member_id': 42 if slug == 'office' else 43, 'agent_token': 'ci-agent-secret',
                            'vpn_ip': '10.93.0.42' if slug == 'office' else '10.93.0.43',
