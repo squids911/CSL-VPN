@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QLabel, QLineEdit,
 from ..service_pipe import (get_service_app_settings, query_application_snapshot,
                             set_service_app_settings, set_service_network_auto_connect,
                             start_service_discovery, service_discovery_status,
-                            get_service_server, set_service_server)
+                            get_service_server, set_service_server, set_service_network_office)
 from .dialogs import Invoker, run_async
 
 
@@ -22,10 +22,12 @@ class ServiceWindow(QWidget):
     def __init__(self):
         super().__init__()
         self.setWindowTitle('CSL-VPN — экспериментальная служба')
-        self.resize(460, 240)
+        self.resize(560, 400)
         self._closed = False
         self._baseline = None
         self._network_controls = {}
+        self._office_controls = {}
+        self._office_baselines = {}
         self._busy = False
         self._server_change_allowed = False
         self.invoker = Invoker(self)
@@ -77,6 +79,10 @@ class ServiceWindow(QWidget):
         self.server_button.setEnabled(enabled and self._server_change_allowed)
         for checkbox, button in self._network_controls.values():
             checkbox.setEnabled(enabled)
+            button.setEnabled(enabled)
+        for mode, host, button in self._office_controls.values():
+            mode.setEnabled(enabled)
+            host.setEnabled(enabled and mode.isChecked())
             button.setEnabled(enabled)
 
     def refresh(self):
@@ -205,6 +211,8 @@ class ServiceWindow(QWidget):
             if widget:
                 widget.deleteLater()
         self._network_controls.clear()
+        self._office_controls.clear()
+        self._office_baselines.clear()
         networks = snapshot.get('networks', [])
         if not isinstance(networks, list):
             return
@@ -217,15 +225,34 @@ class ServiceWindow(QWidget):
             if type(network.get('auto_connect')) is not bool:
                 continue
             row = QWidget()
-            row_layout = QHBoxLayout(row)
+            row_layout = QVBoxLayout(row)
+            auto_row = QHBoxLayout()
             checkbox = QCheckBox(str(network.get('name') or slug))
             checkbox.setChecked(network['auto_connect'])
             button = QPushButton('Применить')
             button.clicked.connect(lambda _checked=False, key=slug: self.save_network(key))
-            row_layout.addWidget(checkbox)
-            row_layout.addWidget(button)
+            auto_row.addWidget(checkbox)
+            auto_row.addWidget(button)
+            row_layout.addLayout(auto_row)
             self.network_layout.addWidget(row)
             self._network_controls[slug] = (checkbox, button)
+            if type(network.get('office_mode')) is bool and type(network.get('office_host')) is str:
+                office_row = QHBoxLayout()
+                mode = QCheckBox('В офисе (WireGuard)')
+                mode.setChecked(network['office_mode'])
+                host = QLineEdit(network['office_host'])
+                host.setPlaceholderText('10.254.100.252')
+                host.setEnabled(mode.isChecked())
+                mode.toggled.connect(lambda on, field=host: field.setEnabled(on and not self._busy))
+                apply_office = QPushButton('Применить')
+                apply_office.clicked.connect(lambda _checked=False, key=slug: self.save_office(key))
+                office_row.addWidget(mode)
+                office_row.addWidget(host)
+                office_row.addWidget(apply_office)
+                row_layout.addLayout(office_row)
+                self._office_controls[slug] = (mode, host, apply_office)
+                self._office_baselines[slug] = {'office_mode': network['office_mode'],
+                                                'office_host': network['office_host']}
 
     def save_network(self, slug):
         if self._closed or self._busy or slug not in self._network_controls:
@@ -243,6 +270,37 @@ class ServiceWindow(QWidget):
             self._enable(True)
         run_async(set_service_network_auto_connect, slug, checkbox.isChecked(), invoker=self.invoker,
                   on_done=done, on_error=self._failed)
+
+    def save_office(self, slug):
+        if self._closed or self._busy or slug not in self._office_controls:
+            return
+        mode, host, _button = self._office_controls[slug]
+        baseline = self._office_baselines[slug]
+        values = {'office_mode': mode.isChecked()}
+        if mode.isChecked():
+            values['office_host'] = host.text().strip()
+        changes = {key: value for key, value in values.items() if value != baseline[key]}
+        if not changes:
+            return
+        self._busy = True
+        self._enable(False)
+        self.status.setText('Сохранение режима офиса…')
+        def done(office):
+            if self._closed:
+                return
+            self._office_baselines[slug] = dict(office)
+            mode.setChecked(office['office_mode'])
+            host.setText(office['office_host'])
+            self.status.setText('Режим офиса сохранён службой; VPN пока не управляется службой.')
+            self._busy = False
+            self._enable(True)
+        def failed(_error):
+            if not self._closed:
+                self.status.setText('Не удалось сохранить режим офиса. Проверьте частный IPv4-адрес.')
+                self._busy = False
+                self._enable(True)
+        run_async(set_service_network_office, slug, changes, invoker=self.invoker,
+                  on_done=done, on_error=failed)
 
     def _failed(self, _error):
         if not self._closed:

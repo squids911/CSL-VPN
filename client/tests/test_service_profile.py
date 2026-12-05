@@ -211,3 +211,67 @@ def test_service_network_autoconnect_is_exact_restricted_and_rollback_safe():
     assert request('office', True) == {'ok': False, 'error': 'network setting unavailable'}
     assert app.snapshot()['networks'][0]['auto_connect'] is False
     assert store.read().networks['office'].auto_connect is False
+
+
+def test_office_settings_validate_partial_update_and_rollback():
+    from cslvpn_client.service_protocol import response_for
+    from cslvpn_client.service_runtime import ServiceApplication
+    backend = Backend()
+    store = ServiceProfileStore(backend, fixture)
+    app = ServiceApplication(store)
+    def request(slug, changes, **extra):
+        payload = json.dumps({'version': 1, 'method': 'set_network_office',
+                              'slug': slug, 'changes': changes, **extra}).encode()
+        return json.loads(response_for(payload, app.snapshot, application=app))
+    assert request('office', {'office_mode': True, 'office_host': '10.254.100.252'})['office'] == {
+        'office_mode': True, 'office_host': '10.254.100.252'}
+    # One independent change must not reset a concurrent update of the other field.
+    assert request('office', {'office_host': '10.254.100.253'})['office']['office_mode'] is True
+    assert request('office', {'office_mode': False})['office']['office_host'] == '10.254.100.253'
+    state = store.read().networks['office']
+    assert state.office_mode is False and state.office_host == '10.254.100.253'
+    snapshot = app.snapshot()['networks'][0]
+    assert snapshot['office_mode'] is False and snapshot['office_host'] == '10.254.100.253'
+    for bad in ({}, {'office_mode': 1}, {'office_host': '8.8.8.8'},
+                {'office_host': '::1'}, {'office_host': '10.1.1.1;cmd'},
+                {'config': 'secret'}, {'office_mode': 'true'}, []):
+        assert request('office', bad) == {'ok': False, 'error': 'invalid request'}
+    assert request('../office', {'office_mode': True})['ok'] is False
+    assert request('missing', {'office_mode': True}) == {'ok': False, 'error': 'network setting unavailable'}
+    assert request('office', {'office_mode': True}, path='secret')['ok'] is False
+    backend.fail_write = True
+    assert request('office', {'office_mode': True}) == {'ok': False, 'error': 'network setting unavailable'}
+    assert app.snapshot()['networks'][0]['office_mode'] is False
+    assert store.read().networks['office'].office_mode is False
+    app.close()
+
+
+def test_invalid_legacy_office_host_not_disclosed_or_enabled():
+    from cslvpn_client.service_runtime import ServiceApplication
+    state = fixture()
+    state.networks['office'].office_host = 'fake-secret-not-an-address'
+    app = ServiceApplication(ServiceProfileStore(Backend(), lambda: state))
+    snapshot = app.snapshot()
+    assert snapshot['networks'][0]['office_host'] == ''
+    assert 'fake-secret' not in str(snapshot)
+    with pytest.raises(ValueError):
+        app.update_network_office('office', {'office_mode': True})
+    assert app.update_network_office('office', {'office_mode': False})['office_mode'] is False
+    app.close()
+
+
+def test_full_service_snapshot_with_office_fields_fits_ipc_frame():
+    from cslvpn_client.service_protocol import MAX_MESSAGE, response_for
+    from cslvpn_client.service_runtime import ServiceApplication
+    state = ClientState()
+    for i in range(8):
+        slug = str(i) + 'a' * 31
+        state.networks[slug] = NetworkProfile(slug=slug, name='🛡' * 100,
+                                              member_id=i + 1, agent_token='test-token',
+                                              vpn_ip='2001:db8:ffff:ffff:ffff:ffff:ffff:ffff')
+    app = ServiceApplication(ServiceProfileStore(Backend(), lambda: state))
+    data = response_for(b'{"version":1,"method":"app_snapshot"}', app.snapshot, application=app)
+    assert len(data) <= MAX_MESSAGE
+    assert json.loads(data)['ok'] is True
+    assert b'test-token' not in data
+    app.close()

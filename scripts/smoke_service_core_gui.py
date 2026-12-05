@@ -40,7 +40,10 @@ else:
     settings = get_service_app_settings()
     assert 'test' in window._network_controls
     checkbox, _button = window._network_controls['test']
+    mode, host, _office_button = window._office_controls['test']
     if '--restarted' in sys.argv:
+        assert mode.isChecked() and host.text() == '10.254.100.253'
+        assert query_application_snapshot()['networks'][0]['office_host'] == '10.254.100.253'
         assert not checkbox.isChecked()
         assert query_application_snapshot()['networks'][0]['auto_connect'] is False
         assert settings == {'auto_connect': False, 'auto_reconnect': False}
@@ -59,6 +62,14 @@ else:
         window.refresh()
         wait_for(lambda: 'Служба доступна' in window.status.text(), 'refresh after discovery error failed')
         checkbox, _button = window._network_controls['test']
+        mode, host, _office_button = window._office_controls['test']
+        assert not mode.isChecked()
+        mode.setChecked(True)
+        host.setText('10.254.100.253')
+        window.save_office('test')
+        wait_for(lambda: 'Режим офиса сохранён' in window.status.text(), 'office setting not saved')
+        snap = query_application_snapshot()['networks'][0]
+        assert snap['office_mode'] is True and snap['office_host'] == '10.254.100.253'
         assert checkbox.isChecked()
         checkbox.setChecked(False)
         window.save_network('test')

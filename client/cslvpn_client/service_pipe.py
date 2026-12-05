@@ -243,7 +243,8 @@ def _query(method: str, timeout: float = 3.0, changes=None, *, slug=None, enable
             request_data["changes"] = changes
         if slug is not None:
             request_data["slug"] = slug
-            request_data["enabled"] = enabled
+            if method == "set_network_auto_connect":
+                request_data["enabled"] = enabled
         if job_id is not None:
             request_data["job_id"] = job_id
         if server is not None:
@@ -356,3 +357,18 @@ def set_service_server(server: str, timeout: float = 3.0) -> str:
     from .service_runtime import validate_server_url
     checked = validate_server_url(server)
     return validate_server_url(_query("set_server", timeout, server=checked).get("server"))
+
+
+def set_service_network_office(slug: str, changes: dict, timeout: float = 3.0) -> dict:
+    from .service_runtime import valid_network_id, validate_office_changes
+    if not valid_network_id(slug):
+        raise ValueError("invalid network identifier")
+    checked = validate_office_changes(changes)
+    result = _query("set_network_office", timeout, changes=checked, slug=slug)
+    office = result.get("office")
+    if (not isinstance(office, dict) or set(office) != {"office_mode", "office_host"}
+            or type(office['office_mode']) is not bool or type(office['office_host']) is not str):
+        raise ValueError("invalid office settings")
+    if office['office_host']:
+        validate_office_changes({'office_host': office['office_host']})
+    return office

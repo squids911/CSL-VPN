@@ -14,6 +14,7 @@ import urllib.parse
 from .api import ServerApi
 from .core import ClientCore
 from .service_jobs import DiscoveryJobs
+from .office import office_address
 from .service_app import snapshot_for_state
 from .settings import PROTOCOLS
 
@@ -31,6 +32,27 @@ def validate_app_settings(changes: object) -> dict[str, bool]:
             or any(type(value) is not bool for value in changes.values())):
         raise ValueError('invalid application settings')
     return dict(changes)
+
+
+def validate_office_changes(changes: object) -> dict:
+    if (type(changes) is not dict or not changes
+            or set(changes) - {'office_mode', 'office_host'}):
+        raise ValueError('invalid office settings')
+    checked = dict(changes)
+    if 'office_mode' in checked and type(checked['office_mode']) is not bool:
+        raise ValueError('invalid office mode')
+    if 'office_host' in checked:
+        if type(checked['office_host']) is not str or len(checked['office_host']) > 15:
+            raise ValueError('invalid office host')
+        checked['office_host'] = str(office_address(checked['office_host']))
+    return checked
+
+
+def _display_office_host(value: object) -> str:
+    try:
+        return str(office_address(value)) if type(value) is str else ''
+    except ValueError:
+        return ''
 
 
 def validate_server_url(value: object) -> str:
@@ -146,8 +168,10 @@ class ServiceApplication:
         with self._lock:
             state = self._core.state
             snapshot = snapshot_for_state(state)
-            for item, slug in zip(snapshot['networks'], state.networks):
+            for item, (slug, profile) in zip(snapshot['networks'], state.networks.items()):
                 item['auto_connect_editable'] = valid_network_id(slug)
+                item['office_mode'] = profile.office_mode is True
+                item['office_host'] = _display_office_host(profile.office_host)
             return snapshot
 
     def get_settings(self) -> dict[str, bool]:
@@ -183,3 +207,28 @@ class ServiceApplication:
                 profile.auto_connect = old
                 raise RuntimeError('network setting unavailable') from None
             return {'auto_connect': profile.auto_connect}
+
+    def update_network_office(self, slug: object, changes: object) -> dict:
+        if not valid_network_id(slug):
+            raise ValueError('invalid network identifier')
+        checked = validate_office_changes(changes)
+        with self._lock:
+            profile = self._core.state.networks.get(slug)
+            if profile is None:
+                raise RuntimeError('network unavailable')
+            enabled = checked.get('office_mode', profile.office_mode)
+            host = checked.get('office_host', profile.office_host)
+            if enabled:
+                # Reject enabling office mode with an invalid stored endpoint.
+                validate_office_changes({'office_host': host})
+            old = {key: getattr(profile, key) for key in checked}
+            for key, value in checked.items():
+                setattr(profile, key, value)
+            try:
+                self._core.save()
+            except Exception:
+                for key, value in old.items():
+                    setattr(profile, key, value)
+                raise RuntimeError('network setting unavailable') from None
+            return {'office_mode': profile.office_mode,
+                    'office_host': _display_office_host(profile.office_host)}
