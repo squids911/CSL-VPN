@@ -90,6 +90,24 @@ try:
         if not advapi.LogonUserW(name, '.', password, 2, 0, c.byref(restricted)):
             raise OSError(c.get_last_error(), 'CI standard-account login')
         del password
+        # Check a duplicated impersonation token while still elevated; the
+        # test user cannot necessarily reopen its token under impersonation.
+        advapi.DuplicateToken.argtypes = [H, D, c.POINTER(H)]
+        advapi.DuplicateToken.restype = w.BOOL
+        identity, admin_sid, is_admin = H(), c.c_void_p(), w.BOOL()
+        try:
+            if not advapi.DuplicateToken(restricted, 2, c.byref(identity)):
+                raise OSError(c.get_last_error(), 'CI duplicate identity')
+            if not advapi.ConvertStringSidToSidW('S-1-5-32-544', c.byref(admin_sid)):
+                raise OSError(c.get_last_error(), 'CI admin SID conversion')
+            if not advapi.CheckTokenMembership(identity, admin_sid, c.byref(is_admin)):
+                raise OSError(c.get_last_error(), 'CI standard-account group membership')
+            assert not is_admin.value, 'CI test account unexpectedly has administrative rights'
+        finally:
+            if admin_sid:
+                kernel.LocalFree(admin_sid)
+            if identity:
+                kernel.CloseHandle(identity)
     else:
         if not advapi.OpenProcessToken(kernel.GetCurrentProcess(), 0x0002 | 0x0008, c.byref(original)):
             raise OSError(c.get_last_error(), "OpenProcessToken")
@@ -103,15 +121,6 @@ try:
         raise OSError(c.get_last_error(), "ImpersonateLoggedOnUser")
     try:
         if isolated_core:
-            admin_sid, is_admin = c.c_void_p(), w.BOOL()
-            if not advapi.ConvertStringSidToSidW('S-1-5-32-544', c.byref(admin_sid)):
-                raise OSError(c.get_last_error(), 'CI admin SID conversion')
-            try:
-                if not advapi.CheckTokenMembership(None, admin_sid, c.byref(is_admin)):
-                    raise OSError(c.get_last_error(), 'CI standard-account group membership')
-                assert not is_admin.value, 'CI test account unexpectedly has administrative rights'
-            finally:
-                kernel.LocalFree(admin_sid)
             limited = query_status()
             assert limited['capabilities'] == ['status', 'app_snapshot']
             limited_snapshot = query_application_snapshot()
