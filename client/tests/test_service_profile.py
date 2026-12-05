@@ -1,0 +1,136 @@
+"""Tests for the inactive service-owned state storage building block."""
+import json
+
+import pytest
+
+from cslvpn_client.core import ClientCore
+from cslvpn_client.service_app import load_client_state
+from cslvpn_client.service_profile import MAX_PROFILE_BYTES, ServiceProfileStore, _decode, _encode
+from cslvpn_client.settings import ClientState, NetworkProfile
+
+
+class Backend:
+    def __init__(self, value=None):
+        self.value = value
+        self.fail_write = False
+        self.writes = 0
+
+    def read(self):
+        return self.value
+
+    def write(self, value):
+        if self.fail_write:
+            raise OSError('write failed')
+        self.value = value
+        self.writes += 1
+
+
+def fixture():
+    state = ClientState(server='https://example.test', master_password='temporary-password')
+    state.networks['office'] = NetworkProfile(
+        slug='office', member_id=7, agent_token='fake-token',
+        configs={'wireguard': {'config': 'PrivateKey = fake-key'}})
+    return state
+
+
+def test_one_time_migration_preserves_old_file_and_profile(tmp_path):
+    source = tmp_path / 'client.json'
+    original = fixture()
+    original.save(source)
+    before = source.read_bytes()
+    backend = Backend()
+    store = ServiceProfileStore(backend, lambda: load_client_state(source))
+    assert source.read_bytes() == before
+    assert store.read().networks['office'].agent_token == 'fake-token'
+    assert store.read().master_password == ''
+    assert b'temporary-password' not in backend.value
+    assert backend.writes == 1
+    def unexpected():
+        raise AssertionError('legacy source read twice')
+    reopened = ServiceProfileStore(backend, unexpected)
+    assert reopened.read().networks['office'].configs == original.networks['office'].configs
+    assert backend.writes == 1
+
+
+def test_failed_write_is_not_published_and_read_returns_copy():
+    backend = Backend()
+    store = ServiceProfileStore(backend, fixture)
+    old_bytes = backend.value
+    state = store.read()
+    state.server = 'https://new.example.test'
+    assert store.read().server == 'https://example.test'
+    backend.fail_write = True
+    with pytest.raises(OSError):
+        store.replace(state)
+    assert backend.value == old_bytes
+    assert store.read().server == 'https://example.test'
+    backend.fail_write = False
+    store.replace(state)
+    assert store.read().server == 'https://new.example.test'
+
+
+def test_invalid_or_corrupt_data_never_overwrites_existing_profile():
+    broken = Backend(b'{"version":1,"state":')
+    with pytest.raises(ValueError):
+        ServiceProfileStore(broken, fixture)
+    assert broken.writes == 0
+    for raw in (b'', b'\xff', b'{}', b'{"version":true,"state":{}}',
+                b'{"version":1,"version":1,"state":{}}', b'x' * (MAX_PROFILE_BYTES + 1)):
+        with pytest.raises(ValueError):
+            _decode(raw)
+    backend = Backend()
+    store = ServiceProfileStore(backend, fixture)
+    old_bytes = backend.value
+    invalid = store.read()
+    invalid.networks['office'].auto_connect = 'yes'
+    with pytest.raises(ValueError):
+        store.replace(invalid)
+    assert backend.value == old_bytes
+    invalid = store.read()
+    invalid.networks['office'].slug = 'different'
+    with pytest.raises(ValueError):
+        store.replace(invalid)
+    assert backend.value == old_bytes
+    # A future format must never be downgraded or silently overwritten.
+    payload = json.loads(old_bytes)
+    payload['version'] = 2
+    backend.value = json.dumps(payload).encode()
+    with pytest.raises(ValueError):
+        ServiceProfileStore(backend, fixture)
+    assert json.loads(backend.value)['version'] == 2
+
+
+def test_migration_failure_never_commits():
+    backend = Backend()
+    def broken():
+        raise OSError('legacy profile unavailable')
+    with pytest.raises(OSError):
+        ServiceProfileStore(backend, broken)
+    assert backend.value is None and backend.writes == 0
+    with pytest.raises(ValueError):
+        _encode(ClientState(networks={'bad': {'slug': 'bad'}}))
+
+
+def test_core_can_use_single_owner_store_without_writing_legacy_file(monkeypatch):
+    backend = Backend()
+    store = ServiceProfileStore(backend, fixture)
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError('legacy file must not be written')
+    monkeypatch.setattr(ClientState, 'save', forbidden)
+    core = ClientCore(state_store=store)
+    core.set_server('https://changed.example.test/')
+    assert store.read().server == 'https://changed.example.test'
+    assert store.read().networks['office'].agent_token == 'fake-token'
+    with pytest.raises(ValueError):
+        ClientCore(state=fixture(), state_store=store)
+
+
+def test_corrupt_legacy_file_is_not_replaced_by_empty_profile(tmp_path):
+    path = tmp_path / 'client.json'
+    path.write_text('{"broken":', encoding='utf-8')
+    old = path.read_bytes()
+    backend = Backend()
+    with pytest.raises(ValueError):
+        ServiceProfileStore(backend, lambda: load_client_state(path))
+    assert backend.value is None and backend.writes == 0
+    assert path.read_bytes() == old

@@ -58,14 +58,14 @@ def initial_preferences(state) -> dict[str, bool]:
 
 class WindowsRegistryBackend:
     """SYSTEM-owned registry key with protected DACL for SYSTEM/admins only."""
-    def __init__(self):
+    def __init__(self, path=REG_PATH):
         import ctypes as c
         from ctypes import wintypes as w
         import winreg
 
         self._winreg = winreg
         rights = winreg.KEY_READ | winreg.KEY_WRITE | 0x00040000 | winreg.KEY_WOW64_64KEY
-        self._key = winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, REG_PATH, 0, rights)
+        self._key = winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, path, 0, rights)
         advapi = c.WinDLL("advapi32", use_last_error=True)
         kernel = c.WinDLL("kernel32", use_last_error=True)
         advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [

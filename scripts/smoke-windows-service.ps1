@@ -12,6 +12,8 @@ New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
 $fixture = '{"auto_connect":true,"notifications":true,"minimize_to_tray":false,"networks":{"test":{"slug":"test","name":"Test","member_id":1,"agent_token":"fake-service-secret","vpn_ip":"10.93.0.4","protocol":"wireguard","auto_connect":true}}}'
 Set-Content -LiteralPath $stateFile -Value $fixture -Encoding utf8NoBOM
 try {
+    python scripts/smoke_profile_store.py
+    if ($LASTEXITCODE -ne 0) { throw "Protected profile storage check failed" }
     New-Service -Name $name -DisplayName "CSL-VPN CI service" -BinaryPathName ('"' + $exe + '"') -StartupType Automatic | Out-Null
     $entry = Get-CimInstance Win32_Service -Filter "Name='$name'"
     if ($entry.StartMode -ne "Auto" -or $entry.StartName -notin @("LocalSystem", ".\LocalSystem")) { throw "Wrong service startup or account" }

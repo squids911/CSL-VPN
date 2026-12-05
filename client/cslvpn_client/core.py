@@ -82,8 +82,12 @@ class NetworkSession:
 
 class ClientCore:
     def __init__(self, state: ClientState | None = None, events: ClientEvents | None = None,
-                 heartbeat_interval: int = 30, log: ClientLog | None = None):
-        self.state = state or ClientState.load()
+                 heartbeat_interval: int = 30, log: ClientLog | None = None,
+                 state_store=None):
+        if state is not None and state_store is not None:
+            raise ValueError("state and state_store are mutually exclusive")
+        self._state_store = state_store
+        self.state = state_store.read() if state_store is not None else (state or ClientState.load())
         self.events = events or ClientEvents()
         self.log = log or ClientLog()
         self._log_sent_at: dict[str, float] = {}
@@ -109,7 +113,10 @@ class ClientCore:
         the local profile directly or run another ClientCore.
         """
         with self._save_lock:
-            self.state.save()
+            if self._state_store is None:
+                self.state.save()
+            else:
+                self._state_store.replace(self.state)
 
     def _register_secrets(self) -> None:
         """Секреты профилей не должны попадать в журнал."""
