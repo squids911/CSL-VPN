@@ -9,13 +9,15 @@ import time
 
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit,
-                               QPushButton, QVBoxLayout, QWidget)
+                               QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
 from ..service_pipe import (get_service_app_settings, query_application_snapshot,
                             set_service_app_settings, set_service_network_auto_connect,
                             start_service_discovery, service_discovery_status,
                             get_service_server, set_service_server, set_service_network_office,
-                            set_service_network_protocol)
+                            set_service_network_protocol, query_status,
+                            start_service_enrollment, service_enrollment_status,
+                            service_enrollment_recovery, acknowledge_service_saved_enrollment)
 from ..settings import PROTOCOLS
 from .dialogs import Invoker, run_async
 
@@ -33,9 +35,20 @@ class ServiceWindow(QWidget):
         self._office_baselines = {}
         self._busy = False
         self._server_change_allowed = False
+        self._enrollment_supported = False
+        self._enrollment_clear = False
+        self._enrollment_saved = False
+        self._discovered = {}
+        self._network_slugs = set()
         self.invoker = Invoker(self)
         self.invoker.invoke.connect(lambda fn: fn())
-        layout = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        body = QWidget()
+        layout = QVBoxLayout(body)
+        scroll.setWidget(body)
+        outer.addWidget(scroll)
         notice = QLabel('Тестовый интерфейс: только настройки приложения. VPN пока не управляется службой.')
         notice.setWordWrap(True)
         layout.addWidget(notice)
@@ -66,6 +79,29 @@ class ServiceWindow(QWidget):
         self.discovery_result.setWordWrap(True)
         layout.addWidget(self.discover_button)
         layout.addWidget(self.discovery_result)
+        layout.addWidget(QLabel('Регистрация устройства (тестовый режим):'))
+        self.enroll_network = QComboBox()
+        self.enroll_protocol = QComboBox()
+        self.enroll_token = QLineEdit()
+        self.enroll_token.setPlaceholderText('Код приглашения (если нужен)')
+        self.enroll_token.setEchoMode(QLineEdit.EchoMode.Password)
+        self.enroll_password = QLineEdit()
+        self.enroll_password.setPlaceholderText('Пароль сети (если нужен)')
+        self.enroll_password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.enroll_email = QLineEdit()
+        self.enroll_email.setPlaceholderText('Электронная почта (необязательно)')
+        self.enroll_button = QPushButton('Зарегистрировать устройство')
+        self.enroll_notice = QLabel('')
+        self.enroll_notice.setTextFormat(Qt.TextFormat.PlainText)
+        self.enroll_notice.setWordWrap(True)
+        self.enroll_reconcile = QPushButton('Подтвердить сохранённый профиль')
+        for widget in (self.enroll_network, self.enroll_protocol, self.enroll_token,
+                       self.enroll_password, self.enroll_email, self.enroll_button,
+                       self.enroll_notice, self.enroll_reconcile):
+            layout.addWidget(widget)
+        self.enroll_network.currentIndexChanged.connect(self._select_enrollment_network)
+        self.enroll_button.clicked.connect(self.enroll)
+        self.enroll_reconcile.clicked.connect(self.reconcile_enrollment)
         self.discover_button.clicked.connect(self.discover)
         self.save_button.clicked.connect(self.save)
         self.refresh_button.clicked.connect(self.refresh)
@@ -80,6 +116,14 @@ class ServiceWindow(QWidget):
         self.discover_button.setEnabled(enabled)
         self.server_input.setEnabled(enabled and self._server_change_allowed)
         self.server_button.setEnabled(enabled and self._server_change_allowed)
+        can_enroll = enabled and self._enrollment_supported and self._enrollment_clear
+        self.enroll_network.setEnabled(can_enroll and self.enroll_network.count() > 0)
+        self.enroll_protocol.setEnabled(can_enroll and self.enroll_protocol.count() > 0)
+        self.enroll_token.setEnabled(can_enroll)
+        self.enroll_password.setEnabled(can_enroll)
+        self.enroll_email.setEnabled(can_enroll)
+        self.enroll_button.setEnabled(can_enroll and self.enroll_network.count() > 0 and self.enroll_protocol.count() > 0)
+        self.enroll_reconcile.setEnabled(enabled and self._enrollment_saved)
         for checkbox, button in self._network_controls.values():
             checkbox.setEnabled(enabled)
             button.setEnabled(enabled)
@@ -98,14 +142,31 @@ class ServiceWindow(QWidget):
         self._enable(False)
         self.status.setText('Проверка службы…')
         def query():
-            return query_application_snapshot(), get_service_app_settings(), get_service_server()
+            capabilities = query_status().get('capabilities', [])
+            supported = isinstance(capabilities, list) and all(name in capabilities for name in (
+                'start_enrollment', 'enrollment_status', 'enrollment_recovery', 'acknowledge_saved_enrollment'))
+            recovery = service_enrollment_recovery() if supported else None
+            return query_application_snapshot(), get_service_app_settings(), get_service_server(), supported, recovery
         def done(result):
             if self._closed:
                 return
-            snapshot, settings, server = result
+            snapshot, settings, server, supported, recovery = result
+            self._enrollment_supported = supported
+            self._enrollment_clear = bool(supported and recovery.get('state') == 'clear')
+            self._enrollment_saved = bool(supported and recovery.get('state') == 'saved')
+            if not supported:
+                self.enroll_notice.setText('Регистрация через эту службу пока недоступна.')
+            elif self._enrollment_saved:
+                self.enroll_notice.setText('Профиль сохранён. Подтвердите его, чтобы завершить прерванную регистрацию.')
+            elif not self._enrollment_clear:
+                self.enroll_notice.setText('Результат предыдущей регистрации неизвестен. Не повторяйте запрос: требуется восстановление.')
+            else:
+                self.enroll_notice.setText('')
             networks = snapshot.get('networks', [])
+            self._network_slugs = {item.get('slug') for item in networks if isinstance(item, dict) and type(item.get('slug')) is str}
+            self._fill_enrollment_networks()
             total = snapshot.get('total_networks')
-            self._server_change_allowed = (snapshot.get('truncated') is False
+            self._server_change_allowed = ((not supported or self._enrollment_clear) and snapshot.get('truncated') is False
                                            and isinstance(networks, list)
                                            and type(total) is int and total == len(networks)
                                            and all(isinstance(item, dict) and item.get('enrolled') is False
@@ -158,6 +219,8 @@ class ServiceWindow(QWidget):
                 return
             self.server_input.setText(server)
             self.discovery_result.clear()
+            self._discovered.clear()
+            self._fill_enrollment_networks()
             self.status.setText('Адрес сервера сохранён службой.')
             self._busy = False
             self._enable(True)
@@ -199,6 +262,13 @@ class ServiceWindow(QWidget):
             if result.get('truncated') is True:
                 lines.append('Показана только часть сетей.')
             self.discovery_result.setText('\n'.join(lines) if lines else 'Нет доступных сетей.')
+            from ..service_runtime import valid_network_id
+            self._discovered = {}
+            for network in result['networks'][:8]:
+                if (type(network) is dict and valid_network_id(network.get('slug'))
+                        and type(network.get('name')) is str and type(network.get('protocols')) is list):
+                    self._discovered.setdefault(network['slug'], network)
+            self._fill_enrollment_networks()
             self.status.setText('Список сетей загружен службой.')
             self._busy = False
             self._enable(True)
@@ -208,6 +278,81 @@ class ServiceWindow(QWidget):
                 self.status.setText('Не удалось загрузить список сетей. Проверьте сервер.')
                 self._enable(True)
         run_async(query, invoker=self.invoker, on_done=done, on_error=failed)
+
+    def _fill_enrollment_networks(self):
+        self.enroll_network.blockSignals(True)
+        self.enroll_network.clear()
+        for slug, network in self._discovered.items():
+            if slug not in self._network_slugs:
+                self.enroll_network.addItem(network['name'], slug)
+        self.enroll_network.blockSignals(False)
+        self._select_enrollment_network()
+
+    def _select_enrollment_network(self, *_args):
+        slug = self.enroll_network.currentData()
+        item = self._discovered.get(slug, {})
+        offered = item.get('protocols', [])
+        self.enroll_protocol.clear()
+        for key, label in PROTOCOLS:
+            if key in offered:
+                self.enroll_protocol.addItem(label, key)
+        self._enable(not self._busy and not self._closed and self._baseline is not None)
+
+    def enroll(self):
+        if self._closed or self._busy or not self._enrollment_supported or not self._enrollment_clear:
+            return
+        slug, protocol = self.enroll_network.currentData(), self.enroll_protocol.currentData()
+        if slug not in self._discovered or not protocol:
+            return
+        token, email, password = self.enroll_token.text().strip(), self.enroll_email.text().strip(), self.enroll_password.text()
+        self.enroll_token.clear()
+        self.enroll_password.clear()
+        self._busy = True
+        self._enrollment_clear = False
+        self._enable(False)
+        self.status.setText('Регистрация устройства службой…')
+        def query():
+            job_id = start_service_enrollment(slug, protocol, token, email, password)
+            deadline = time.monotonic() + 35
+            while time.monotonic() < deadline:
+                job = service_enrollment_status(job_id)
+                if job['state'] == 'complete':
+                    return job['result']['outcome']
+                if job['state'] == 'error':
+                    break
+                time.sleep(.2)
+            return 'recovery_required'
+        def done(outcome):
+            if self._closed:
+                return
+            self._busy = False
+            if outcome == 'complete':
+                self.enroll_notice.setText('Устройство зарегистрировано. VPN пока не управляется службой.')
+                self.refresh()
+            else:
+                self.status.setText('Результат регистрации неизвестен. Не повторяйте запрос; обновите состояние.')
+                self.enroll_notice.setText('Возможно, устройство уже создано на сервере. Требуется восстановление.')
+                self._enable(True)
+        def failed(_error):
+            if self._closed:
+                return
+            self._busy = False
+            self.status.setText('Результат регистрации неизвестен. Не повторяйте запрос; обновите состояние.')
+            self.enroll_notice.setText('Возможно, устройство уже создано на сервере. Требуется восстановление.')
+            self._enable(True)
+        run_async(query, invoker=self.invoker, on_done=done, on_error=failed)
+
+    def reconcile_enrollment(self):
+        if self._closed or self._busy or not self._enrollment_saved:
+            return
+        self._busy = True
+        self._enable(False)
+        self.status.setText('Проверка сохранённого профиля…')
+        def done(_result):
+            if not self._closed:
+                self._busy = False
+                self.refresh()
+        run_async(acknowledge_service_saved_enrollment, invoker=self.invoker, on_done=done, on_error=self._failed)
 
     def _render_networks(self, snapshot):
         from ..service_runtime import PROTOCOL_BITS, valid_network_id

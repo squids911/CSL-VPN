@@ -151,6 +151,9 @@ def test_enrollment_response_is_bounded_validated_and_never_leaks_extras():
                    lambda r: r.update(active_protocol='l2tp-ipsec'),
                    lambda r: r.update(configs={}),
                    lambda r: r['configs']['wireguard'].update(config='no private key'),
+                   lambda r: r['configs']['wireguard'].update(config='PrivateKey = '),
+                   lambda r: r['configs']['wireguard'].update(config='PrivateKey = <not-issued>'),
+                   lambda r: r['configs']['wireguard'].update(config='PrivateKey = a\nPrivateKey = b'),
                    lambda r: r['protocol_info']['wireguard'].update(port=99999)]:
         bad = copy.deepcopy(good)
         change(bad)

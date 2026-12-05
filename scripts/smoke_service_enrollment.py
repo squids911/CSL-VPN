@@ -1,28 +1,50 @@
-"""CI only: enroll against the local fixture through the SYSTEM service pipe."""
+"""CI only: register through service-only GUI and SYSTEM pipe against loopback."""
+import os
 import sys
 import time
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'client'))
-from cslvpn_client.service_pipe import (start_service_enrollment, service_enrollment_status,
-                                        service_enrollment_recovery, query_application_snapshot)
+from cslvpn_client.service_pipe import service_enrollment_recovery, query_application_snapshot
 
 assert service_enrollment_recovery() == {'state': 'clear'}
 if '--check' not in sys.argv:
-    job_id = start_service_enrollment('office', 'wireguard', 'ci-invite', '', 'ci-password')
-    deadline = time.monotonic() + 30
-    while True:
-        job = service_enrollment_status(job_id)
-        assert time.monotonic() < deadline, 'enrollment did not finish'
-        if job['state'] != 'running':
-            break
-        time.sleep(.1)
-    assert job == {'state': 'complete', 'result': {'outcome': 'complete'}}
-    assert 'secret' not in str(job)
+    os.environ['QT_QPA_PLATFORM'] = 'offscreen'
+    from PySide6.QtWidgets import QApplication
+    from cslvpn_client import core
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError('service GUI attempted to create a local core')
+    core.ClientCore.__init__ = forbidden
+    from cslvpn_client.ui.service_window import ServiceWindow
+    app = QApplication([])
+    window = ServiceWindow()
+    window.show()
+    def wait_for(predicate, message):
+        deadline = time.monotonic() + 40
+        while time.monotonic() < deadline:
+            app.processEvents()
+            if predicate(): return
+            time.sleep(.05)
+        raise AssertionError(message + ': ' + window.status.text())
+    wait_for(lambda: 'Служба доступна' in window.status.text(), 'service GUI not ready')
+    assert window._enrollment_supported and window._enrollment_clear
+    # Discovery was already exercised by smoke_service_core_gui.py; the fixture
+    # now deliberately sends redirect errors for GET. Supply the public discovery
+    # result to this GUI to exercise the registration controls over the real pipe.
+    window._discovered = {'office': {'slug': 'office', 'name': 'Office', 'protocols': ['wireguard']}}
+    window._fill_enrollment_networks()
+    assert window.enroll_button.isEnabled() and window.enroll_protocol.currentData() == 'wireguard'
+    window.enroll_token.setText('ci-invite')
+    window.enroll_password.setText('ci-password')
+    window.enroll()
+    assert window.enroll_token.text() == '' and window.enroll_password.text() == ''
+    wait_for(lambda: 'Сетей: 2' in window.status.text(), 'service registration did not complete')
     assert service_enrollment_recovery() == {'state': 'clear'}
+    window.close()
+    app.processEvents()
 snapshot = query_application_snapshot()
 assert snapshot['total_networks'] == 2
 network = next(item for item in snapshot['networks'] if item['slug'] == 'office')
 assert network['enrolled'] is True and network['vpn_ip'] == '10.93.0.42'
 assert network['protocol'] == 'wireguard' and network['protocol_mask'] == 1
 assert all(secret not in str(snapshot) for secret in ('ci-agent-secret', 'ci-private-secret', 'ci-password', 'ci-invite'))
-print('Service enrollment using CI fixture and protected profile:', 'after restart' if '--check' in sys.argv else 'OK')
+print('Service enrollment via GUI and protected profile:', 'after restart' if '--check' in sys.argv else 'OK')

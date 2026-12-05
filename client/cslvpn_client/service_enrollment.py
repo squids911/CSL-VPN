@@ -152,6 +152,7 @@ def validate_enrollment_request(slug, protocol, token, email, password):
 def profile_from_response(response, slug, protocol):
     """Validate and copy only required server fields; never return to an IPC client."""
     import ipaddress
+    import re
     from .settings import NetworkProfile, PROTOCOLS
 
     known = {key for key, _label in PROTOCOLS}
@@ -190,9 +191,11 @@ def profile_from_response(response, slug, protocol):
     if protocol not in configs:
         # Retrying an existing registration may not return a private key.
         raise ValueError('requested protocol profile missing')
-    if protocol == 'wireguard' and not any(line.strip().lower().startswith('privatekey =')
-                                            for line in configs[protocol]['config'].splitlines()):
-        raise ValueError('wireguard private key missing')
+    if protocol == 'wireguard':
+        keys = [match.group(1) for line in configs[protocol]['config'].splitlines()
+                if (match := re.fullmatch(r'\s*PrivateKey\s*=\s*(\S+)\s*', line, re.IGNORECASE))]
+        if len(keys) != 1 or len(keys[0]) > 128 or keys[0].startswith('<'):
+            raise ValueError('wireguard private key missing')
     # Only keep fields consumed by the client. Do not copy arbitrary server data.
     protocol_info = {}
     info = response.get('protocol_info', {})
