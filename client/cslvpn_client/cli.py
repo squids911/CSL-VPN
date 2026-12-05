@@ -310,6 +310,15 @@ def _run_service(args) -> int:
         return 2
 
 
+def _console_print(text: str, *, file=None) -> None:
+    """Write safely to legacy Windows code pages without changing stream config."""
+    stream = file if file is not None else sys.stdout
+    encoding = getattr(stream, 'encoding', None)
+    if encoding:
+        text = text.encode(encoding, errors='backslashreplace').decode(encoding)
+    print(text, file=stream)
+
+
 def _service_tunnel_command(args) -> int:
     """Submit a typed service request; this does not imply a VPN handshake."""
     from .service_pipe import query_application_snapshot, query_status, set_service_tunnel_desired
@@ -338,17 +347,19 @@ def _service_tunnel_command(args) -> int:
         for slug in slugs:
             tunnel = set_service_tunnel_desired(slug, args.cmd == 'connect')
             result.append({'network': slug, **tunnel})
-        if args.json:
-            _print_json(result)
-        else:
-            for item in result:
-                print(f"{item['network']}: команда принята ({item['state']}); handshake не проверен")
-        return 0
     except (OSError, RuntimeError, ValueError, TypeError, KeyError):
         # A previous command in --all may already have succeeded. Never claim
         # this batch is atomic; status must be queried to learn actual state.
-        print('Не все команды выполнены. Проверьте состояние службы и сетей; локальное ядро не запускается.', file=sys.stderr)
+        _console_print('Не все команды выполнены. Проверьте состояние службы и сетей; локальное ядро не запускается.', file=sys.stderr)
         return 2
+    # A display/encoding failure must not be reported as a failed IPC command:
+    # the service may already have acted on the request.
+    if args.json:
+        _console_print(json.dumps(result, ensure_ascii=True, indent=2))
+    else:
+        for item in result:
+            _console_print(f"{item['network']}: команда принята ({item['state']}); handshake не проверен")
+    return 0
 
 
 def _safe_terminal(value: str) -> str:
