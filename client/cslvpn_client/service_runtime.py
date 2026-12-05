@@ -211,6 +211,30 @@ class ServiceApplication:
                 raise RuntimeError('network setting unavailable') from None
             return {'auto_connect': profile.auto_connect}
 
+    def update_network_protocol(self, slug: object, protocol: object) -> str:
+        # This only persists the next protocol; it must never switch a live
+        # tunnel or silently reconnect it. Tunnel control is not implemented.
+        if (not valid_network_id(slug) or type(protocol) is not str
+                or protocol not in {name for name, _ in PROTOCOLS}):
+            raise ValueError('invalid protocol setting')
+        with self._lock:
+            profile = self._core.state.networks.get(slug)
+            session = self._core.sessions.get(slug)
+            if profile is None or not profile.enrolled:
+                raise RuntimeError('network unavailable')
+            if session and (session.busy or session.status.state not in {'idle', 'error'}):
+                raise RuntimeError('network is active')
+            old = profile.protocol
+            if old == protocol:
+                return protocol
+            profile.protocol = protocol
+            try:
+                self._core.save()
+            except Exception:
+                profile.protocol = old
+                raise RuntimeError('network setting unavailable') from None
+            return profile.protocol
+
     def update_network_office(self, slug: object, changes: object) -> dict:
         if not valid_network_id(slug):
             raise ValueError('invalid network identifier')

@@ -275,3 +275,46 @@ def test_full_service_snapshot_with_office_fields_fits_ipc_frame():
     assert json.loads(data)['ok'] is True
     assert b'test-token' not in data
     app.close()
+
+
+def test_network_protocol_rpc_is_restricted_persistent_and_rollback_safe():
+    from cslvpn_client.service_protocol import response_for
+    from cslvpn_client.service_runtime import ServiceApplication
+    from cslvpn_client.settings import PROTOCOLS
+    backend = Backend()
+    store = ServiceProfileStore(backend, fixture)
+    app = ServiceApplication(store)
+    def request(slug, protocol, **extra):
+        raw = json.dumps({'version': 1, 'method': 'set_network_protocol',
+                          'slug': slug, 'protocol': protocol, **extra}).encode()
+        return json.loads(response_for(raw, app.snapshot, application=app))
+    try:
+        capabilities = json.loads(response_for(b'{"version":1,"method":"status"}', app.snapshot, application=app))['capabilities']
+        assert 'set_network_protocol' in capabilities
+        for protocol, _label in PROTOCOLS:
+            assert request('office', protocol)['protocol'] == protocol
+            assert store.read().networks['office'].protocol == protocol
+            assert app.snapshot()['networks'][0]['protocol'] == protocol
+        old = store.read().networks['office'].protocol
+        for slug, protocol in [('../office', 'wireguard'), ('office', '../evil'),
+                               ('office', None), ('office', 1), ('office', True)]:
+            assert request(slug, protocol) == {'ok': False, 'error': 'invalid request'}
+        assert request('office', 'wireguard', extra='no')['ok'] is False
+        assert request('missing', 'wireguard')['ok'] is False
+        unregistered = NetworkProfile(slug='unregistered')
+        app._core.state.networks['unregistered'] = unregistered
+        assert request('unregistered', 'wireguard')['ok'] is False
+        del app._core.state.networks['unregistered']
+        session = app._core.sessions['office']
+        session.busy = True
+        assert request('office', 'wireguard')['ok'] is False
+        session.busy = False
+        session.status.state = 'connected'
+        assert request('office', 'wireguard')['ok'] is False
+        session.status.state = 'idle'
+        backend.fail_write = True
+        assert request('office', 'wireguard')['ok'] is False
+        assert store.read().networks['office'].protocol == old
+        assert app._core.state.networks['office'].protocol == old
+    finally:
+        app.close()

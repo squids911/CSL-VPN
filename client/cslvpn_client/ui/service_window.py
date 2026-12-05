@@ -8,13 +8,15 @@ from __future__ import annotations
 import time
 
 from PySide6.QtCore import QTimer, Qt
-from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QVBoxLayout, QWidget)
 
 from ..service_pipe import (get_service_app_settings, query_application_snapshot,
                             set_service_app_settings, set_service_network_auto_connect,
                             start_service_discovery, service_discovery_status,
-                            get_service_server, set_service_server, set_service_network_office)
+                            get_service_server, set_service_server, set_service_network_office,
+                            set_service_network_protocol)
+from ..settings import PROTOCOLS
 from .dialogs import Invoker, run_async
 
 
@@ -26,6 +28,7 @@ class ServiceWindow(QWidget):
         self._closed = False
         self._baseline = None
         self._network_controls = {}
+        self._protocol_controls = {}
         self._office_controls = {}
         self._office_baselines = {}
         self._busy = False
@@ -79,6 +82,9 @@ class ServiceWindow(QWidget):
         self.server_button.setEnabled(enabled and self._server_change_allowed)
         for checkbox, button in self._network_controls.values():
             checkbox.setEnabled(enabled)
+            button.setEnabled(enabled)
+        for combo, button in self._protocol_controls.values():
+            combo.setEnabled(enabled)
             button.setEnabled(enabled)
         for mode, host, button in self._office_controls.values():
             mode.setEnabled(enabled)
@@ -211,6 +217,7 @@ class ServiceWindow(QWidget):
             if widget:
                 widget.deleteLater()
         self._network_controls.clear()
+        self._protocol_controls.clear()
         self._office_controls.clear()
         self._office_baselines.clear()
         networks = snapshot.get('networks', [])
@@ -236,6 +243,18 @@ class ServiceWindow(QWidget):
             row_layout.addLayout(auto_row)
             self.network_layout.addWidget(row)
             self._network_controls[slug] = (checkbox, button)
+            if network.get('enrolled') is True and network.get('protocol') in {p[0] for p in PROTOCOLS}:
+                protocol_row = QHBoxLayout()
+                combo = QComboBox()
+                for key, label in PROTOCOLS:
+                    combo.addItem(label, key)
+                combo.setCurrentIndex(combo.findData(network['protocol']))
+                apply_protocol = QPushButton('Применить протокол')
+                apply_protocol.clicked.connect(lambda _checked=False, key=slug: self.save_protocol(key))
+                protocol_row.addWidget(combo, 1)
+                protocol_row.addWidget(apply_protocol)
+                row_layout.addLayout(protocol_row)
+                self._protocol_controls[slug] = (combo, apply_protocol)
             if type(network.get('office_mode')) is bool and type(network.get('office_host')) is str:
                 office_row = QHBoxLayout()
                 mode = QCheckBox('В офисе (WireGuard)')
@@ -270,6 +289,29 @@ class ServiceWindow(QWidget):
             self._enable(True)
         run_async(set_service_network_auto_connect, slug, checkbox.isChecked(), invoker=self.invoker,
                   on_done=done, on_error=self._failed)
+
+    def save_protocol(self, slug):
+        if self._closed or self._busy or slug not in self._protocol_controls:
+            return
+        combo, _button = self._protocol_controls[slug]
+        protocol = combo.currentData()
+        self._busy = True
+        self._enable(False)
+        self.status.setText('Сохранение протокола…')
+        def done(value):
+            if self._closed:
+                return
+            combo.setCurrentIndex(combo.findData(value))
+            self.status.setText('Протокол сохранён службой; VPN пока не управляется службой.')
+            self._busy = False
+            self._enable(True)
+        def failed(_error):
+            if not self._closed:
+                self.status.setText('Не удалось сохранить протокол. Обновите состояние сети.')
+                self._busy = False
+                self._enable(True)
+        run_async(set_service_network_protocol, slug, protocol, invoker=self.invoker,
+                  on_done=done, on_error=failed)
 
     def save_office(self, slug):
         if self._closed or self._busy or slug not in self._office_controls:

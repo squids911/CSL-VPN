@@ -39,6 +39,8 @@ def response_for(data: bytes, snapshot_provider=None, preferences=None, applicat
             required |= {"slug", "enabled"}
         elif method == "set_network_office":
             required |= {"slug", "changes"}
+        elif method == "set_network_protocol":
+            required |= {"slug", "protocol"}
         elif method == "discovery_status":
             required |= {"job_id"}
         elif method == "set_server":
@@ -52,7 +54,7 @@ def response_for(data: bytes, snapshot_provider=None, preferences=None, applicat
             if application:
                 capabilities += ["get_app_settings", "set_app_settings", "set_network_auto_connect",
                                  "start_discovery", "discovery_status", "get_server", "set_server",
-                                 "set_network_office"]
+                                 "set_network_office", "set_network_protocol"]
             result = {"ok": True, "version": PROTOCOL_VERSION,
                       "service": "running", "capabilities": capabilities}
         elif method == "app_snapshot" and snapshot_provider:
@@ -88,6 +90,14 @@ def response_for(data: bytes, snapshot_provider=None, preferences=None, applicat
                 raise
             except Exception:
                 result = {"ok": False, "error": "discovery unavailable"}
+        elif method == "set_network_protocol" and application:
+            try:
+                protocol = application.update_network_protocol(value["slug"], value["protocol"])
+                result = {"ok": True, "version": PROTOCOL_VERSION, "protocol": protocol}
+            except ValueError:
+                raise
+            except Exception:
+                result = {"ok": False, "error": "network setting unavailable"}
         elif method == "set_network_office" and application:
             try:
                 network = application.update_network_office(value["slug"], value["changes"])

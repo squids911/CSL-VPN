@@ -41,7 +41,10 @@ else:
     assert 'test' in window._network_controls
     checkbox, _button = window._network_controls['test']
     mode, host, _office_button = window._office_controls['test']
+    protocol, _protocol_button = window._protocol_controls['test']
     if '--restarted' in sys.argv:
+        assert protocol.currentData() == 'l2tp-ipsec'
+        assert query_application_snapshot()['networks'][0]['protocol'] == 'l2tp-ipsec'
         assert mode.isChecked() and host.text() == '10.254.100.253'
         assert query_application_snapshot()['networks'][0]['office_host'] == '10.254.100.253'
         assert not checkbox.isChecked()
@@ -66,6 +69,11 @@ else:
         wait_for(lambda: 'Служба доступна' in window.status.text(), 'refresh after discovery error failed')
         checkbox, _button = window._network_controls['test']
         mode, host, _office_button = window._office_controls['test']
+        protocol, _protocol_button = window._protocol_controls['test']
+        protocol.setCurrentIndex(protocol.findData('l2tp-ipsec'))
+        window.save_protocol('test')
+        wait_for(lambda: 'Протокол сохранён' in window.status.text(), 'protocol not saved')
+        assert query_application_snapshot()['networks'][0]['protocol'] == 'l2tp-ipsec'
         assert not mode.isChecked()
         mode.setChecked(True)
         host.setText('10.254.100.253')

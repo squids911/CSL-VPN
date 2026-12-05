@@ -220,7 +220,7 @@ def _verify_server(handle, kernel, advapi) -> None:
 
 
 def _query(method: str, timeout: float = 3.0, changes=None, *, slug=None, enabled=None,
-           job_id=None, server=None) -> dict:
+           job_id=None, server=None, protocol=None) -> dict:
     """Query an authenticated local service. Call outside the GUI thread."""
     kernel, advapi = _win()
     deadline = time.monotonic() + max(0.1, min(timeout, 10.0))
@@ -249,6 +249,8 @@ def _query(method: str, timeout: float = 3.0, changes=None, *, slug=None, enable
             request_data["job_id"] = job_id
         if server is not None:
             request_data["server"] = server
+        if protocol is not None:
+            request_data["protocol"] = protocol
         request = json.dumps(request_data, separators=(",", ":")).encode("utf-8")
         if len(request) > MAX_MESSAGE:
             raise ValueError("service request too large")
@@ -372,3 +374,14 @@ def set_service_network_office(slug: str, changes: dict, timeout: float = 3.0) -
     if office['office_host']:
         validate_office_changes({'office_host': office['office_host']})
     return office
+
+
+def set_service_network_protocol(slug: str, protocol: str, timeout: float = 3.0) -> str:
+    from .service_runtime import valid_network_id
+    from .settings import PROTOCOLS
+    if not valid_network_id(slug) or type(protocol) is not str or protocol not in {p[0] for p in PROTOCOLS}:
+        raise ValueError("invalid network protocol")
+    value = _query("set_network_protocol", timeout, slug=slug, protocol=protocol).get("protocol")
+    if value != protocol:
+        raise ValueError("invalid service network protocol")
+    return value
