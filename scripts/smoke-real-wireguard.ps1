@@ -26,6 +26,8 @@ try {
     $old = $r.TunnelName
     if ($old -notmatch '^cslv-[0-9a-f]{20}$') { throw 'Invalid test service name' }
     if (-not (Get-Service -Name ('WireGuardTunnel$' + $old) -ErrorAction SilentlyContinue)) { throw 'Crash unexpectedly removed test tunnel' }
+    $oldSvc = Get-CimInstance Win32_Service -Filter ("Name='WireGuardTunnel$" + $old + "'")
+    if ($oldSvc.StartMode -ne 'Manual') { throw 'Owned tunnel must not autostart independently of CSL-VPN' }
     try { Start-Service -Name $name -ErrorAction Stop } catch {
         $r = Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
         throw ("WireGuard recovery failed: " + $r.Result)

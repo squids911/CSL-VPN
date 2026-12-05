@@ -129,3 +129,57 @@ def test_cancelled_failed_install_keeps_handle_until_cleanup_before_stop():
     platform.fail_cleanup = False
     assert controller.close(timeout=2)
     assert journal.entries() == {} and not platform.services and not platform.configs
+
+
+def test_application_recovers_before_autoconnect_and_copies_profile():
+    from cslvpn_client.service_profile import ServiceProfileStore
+    from cslvpn_client.service_runtime import ServiceApplication
+    from cslvpn_client.settings import ClientState, NetworkProfile
+    class StoreBackend:
+        def __init__(self): self.raw = None
+        def read(self): return self.raw
+        def write(self, raw): self.raw = raw
+        def write_durable(self, raw): self.raw = raw
+    state = ClientState(auto_connect=True)
+    state.networks['office'] = NetworkProfile(slug='office', member_id=1, agent_token='token',
+        vpn_ip='10.93.0.4', network_cidr='10.93.0.0/24', configs={'wireguard': {'config': CONFIG}})
+    order = []
+    class Driver:
+        def recover(self): order.append('recover')
+        def connect(self, slug, cancel):
+            assert order == ['recover']
+            server, copy = self.get_profile(slug)
+            copy.agent_token = 'modified'
+            order.append('connect')
+            return 'handle'
+        def disconnect(self, slug, handle): order.append('disconnect')
+        def alive(self, slug, handle): return True
+    driver = Driver()
+    def factory(get_profile):
+        driver.get_profile = get_profile
+        return driver
+    app = ServiceApplication(ServiceProfileStore(StoreBackend(), lambda: state), tunnel_driver_factory=factory)
+    try:
+        wait(lambda: app.snapshot()['networks'][0]['tunnel']['state'] == 'connected')
+        assert driver.get_profile('office')[1].agent_token == 'token'
+    finally:
+        app.close()
+    assert order == ['recover', 'connect', 'disconnect']
+
+
+def test_recovery_failure_prevents_any_tunnel_worker_from_starting():
+    from cslvpn_client.service_profile import ServiceProfileStore
+    from cslvpn_client.service_runtime import ServiceApplication
+    from cslvpn_client.settings import ClientState, NetworkProfile
+    class StoreBackend:
+        def __init__(self): self.raw = None
+        def read(self): return self.raw
+        def write(self, raw): self.raw = raw
+    class Broken:
+        def recover(self): raise OSError('cleanup failed')
+        def connect(self, *_): raise AssertionError('worker was started')
+    state = ClientState(auto_connect=True)
+    state.networks['office'] = NetworkProfile(slug='office', member_id=1, agent_token='token')
+    with pytest.raises(OSError):
+        ServiceApplication(ServiceProfileStore(StoreBackend(), lambda: state),
+                           tunnel_driver_factory=lambda _: Broken())

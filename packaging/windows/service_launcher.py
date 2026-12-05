@@ -219,11 +219,9 @@ def ci_wireguard_storage_worker(stop, ready):
         command = subprocess.list2cmdline([str(platform.exe), '/tunnelservice', str(platform._path(name))])
         def query(item):
             return (command, 4) if state['installed'] else actual_query(item)
-        def simulate(*args):
-            if args[0] == '/installtunnelservice': state['installed'] = True
-            elif args[0] == '/uninstalltunnelservice': state['installed'] = False
-            else: raise AssertionError('unexpected command')
-        platform._query, platform._run = query, simulate
+        platform._query = query
+        platform._create_service = lambda _: state.update(installed=True)
+        platform._delete_service = lambda _: state.update(installed=False)
         secret = 'CI-only-secret-not-a-real-key'
         platform.install(name, secret)
         raw = platform._path(name).read_bytes()

@@ -70,6 +70,13 @@ def _api():
     a.CloseServiceHandle.argtypes = [w.HANDLE]; a.CloseServiceHandle.restype = w.BOOL
     a.QueryServiceConfigW.argtypes = [w.HANDLE, c.c_void_p, w.DWORD, c.POINTER(w.DWORD)]; a.QueryServiceConfigW.restype = w.BOOL
     a.QueryServiceStatus.argtypes = [w.HANDLE, c.POINTER(_ServiceStatus)]; a.QueryServiceStatus.restype = w.BOOL
+    a.CreateServiceW.argtypes = [w.HANDLE, w.LPCWSTR, w.LPCWSTR, w.DWORD, w.DWORD, w.DWORD,
+        w.DWORD, w.LPCWSTR, w.LPCWSTR, c.c_void_p, w.LPCWSTR, w.LPCWSTR, w.LPCWSTR]
+    a.CreateServiceW.restype = w.HANDLE
+    a.ChangeServiceConfig2W.argtypes = [w.HANDLE, w.DWORD, c.c_void_p]; a.ChangeServiceConfig2W.restype = w.BOOL
+    a.StartServiceW.argtypes = [w.HANDLE, w.DWORD, c.c_void_p]; a.StartServiceW.restype = w.BOOL
+    a.ControlService.argtypes = [w.HANDLE, w.DWORD, c.POINTER(_ServiceStatus)]; a.ControlService.restype = w.BOOL
+    a.DeleteService.argtypes = [w.HANDLE]; a.DeleteService.restype = w.BOOL
     return k, a
 
 
@@ -205,15 +212,62 @@ class WindowsWireGuardPlatform:
         self._ensure_directory()
         return self._query(name) is None and not os.path.lexists(self._path(name))
 
-    def _run(self, *args):
-        if not self.exe.is_file(): raise TemporaryTunnelError('WireGuard is not installed')
+    def _create_service(self, name):
+        if not self.exe.is_file():
+            raise TemporaryTunnelError('WireGuard is not installed')
+        _, a = _api()
+        manager = a.OpenSCManagerW(None, None, 3)  # CONNECT | CREATE_SERVICE
+        if not manager: raise OSError(c.get_last_error(), 'cannot open SCM')
+        command = subprocess.list2cmdline([str(self.exe), '/tunnelservice', str(self._path(name))])
         try:
-            result = subprocess.run([str(self.exe), *args], stdin=subprocess.DEVNULL,
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                    timeout=45, creationflags=0x08000000, check=False)
-        except (OSError, subprocess.TimeoutExpired):
-            raise TemporaryTunnelError('WireGuard operation unavailable') from None
-        if result.returncode: raise TemporaryTunnelError('WireGuard operation failed')
+            # Create as demand-start from the outset. /installtunnelservice
+            # creates an automatic service, which can run before the owner
+            # recovers its journal or honours changed auto-connect settings.
+            service = a.CreateServiceW(manager, 'WireGuardTunnel$' + name, 'WireGuard Tunnel: ' + name,
+                0x10017, 0x10, 3, 1, command, None, None, 'Nsi\0TcpIp\0\0', None, None)
+            if not service: raise OSError(c.get_last_error(), 'cannot create tunnel service')
+            try:
+                # Match WireGuard's service SID type. On failure the journal
+                # still owns this partially-created, demand-start service.
+                sid_type = w.DWORD(1)
+                if not a.ChangeServiceConfig2W(service, 5, c.byref(sid_type)):
+                    raise OSError(c.get_last_error(), 'cannot configure tunnel service')
+                if not a.StartServiceW(service, 0, None):
+                    raise TemporaryTunnelError('cannot start tunnel service')
+            finally: a.CloseServiceHandle(service)
+        finally: a.CloseServiceHandle(manager)
+
+    def _delete_service(self, name):
+        _, a = _api()
+        manager = a.OpenSCManagerW(None, None, 1)
+        if not manager: raise OSError(c.get_last_error(), 'cannot open SCM')
+        try:
+            service = a.OpenServiceW(manager, 'WireGuardTunnel$' + _check_name(name), 0x10024)
+            if not service:
+                err = c.get_last_error()
+                if err in (1060, 1072): return
+                raise OSError(err, 'cannot open tunnel service for cleanup')
+            try:
+                status = _ServiceStatus()
+                deadline = time.monotonic() + 30
+                while True:
+                    if not a.QueryServiceStatus(service, c.byref(status)):
+                        raise OSError(c.get_last_error(), 'cannot query tunnel status')
+                    if status.state == 1:  # STOPPED
+                        break
+                    if status.state not in (2, 3):  # START_PENDING / STOP_PENDING
+                        if not a.ControlService(service, 1, c.byref(status)):
+                            err = c.get_last_error()
+                            if err not in (1062, 1061):
+                                raise OSError(err, 'cannot stop tunnel service')
+                    if time.monotonic() >= deadline:
+                        raise TemporaryTunnelError('tunnel service stop pending')
+                    time.sleep(.2)
+                if not a.DeleteService(service):
+                    err = c.get_last_error()
+                    if err != 1072: raise OSError(err, 'cannot delete tunnel service')
+            finally: a.CloseServiceHandle(service)
+        finally: a.CloseServiceHandle(manager)
 
     def install(self, name, config):
         self._ensure_directory()
@@ -231,10 +285,10 @@ class WindowsWireGuardPlatform:
             k.CloseHandle(handle); raise
         with os.fdopen(fd, 'wb') as f:
             f.write(encrypted); f.flush(); os.fsync(f.fileno())
-        # WireGuard's installer can replace a stopped service. Check again and
-        # never invoke it on an existing service with the generated name.
+        # CreateService is exclusive: it cannot replace an existing service.
+        # Check again to fail early; a race is still rejected by the SCM.
         if self._query(name) is not None: raise RuntimeError('tunnel service name in use')
-        self._run('/installtunnelservice', str(self._path(name)))
+        self._create_service(name)
         deadline = time.monotonic() + 30
         while True:
             entry = self._query(name)
@@ -252,7 +306,7 @@ class WindowsWireGuardPlatform:
         if entry is None: return
         if entry[0]:
             if not self._owned(name, entry[0]): raise PermissionError('service ownership mismatch')
-            self._run('/uninstalltunnelservice', name)
+            self._delete_service(name)
         deadline = time.monotonic() + 30
         while self._query(name) is not None:
             if time.monotonic() >= deadline: raise TemporaryTunnelError('tunnel service removal pending')
