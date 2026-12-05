@@ -39,6 +39,8 @@ def response_for(data: bytes, snapshot_provider=None, preferences=None, applicat
             required |= {"slug", "enabled"}
         elif method == "set_network_office":
             required |= {"slug", "changes"}
+        elif method == "remove_inactive_network":
+            required |= {"slug"}
         elif method == "set_network_protocol":
             required |= {"slug", "protocol"}
         elif method == "discovery_status":
@@ -58,7 +60,7 @@ def response_for(data: bytes, snapshot_provider=None, preferences=None, applicat
             if application:
                 capabilities += ["get_app_settings", "set_app_settings", "set_network_auto_connect",
                                  "start_discovery", "discovery_status", "get_server", "set_server",
-                                 "set_network_office", "set_network_protocol"]
+                                 "set_network_office", "set_network_protocol", "remove_inactive_network"]
                 if getattr(application, 'supports_enrollment', False):
                     capabilities += ["start_enrollment", "enrollment_status", "enrollment_recovery",
                                      "acknowledge_saved_enrollment"]
@@ -123,6 +125,14 @@ def response_for(data: bytes, snapshot_provider=None, preferences=None, applicat
                 result = {"ok": True, "version": PROTOCOL_VERSION, "recovery": recovery}
             except Exception:
                 result = {"ok": False, "error": "enrollment unavailable"}
+        elif method == "remove_inactive_network" and application:
+            try:
+                application.remove_inactive_network(value['slug'])
+                result = {"ok": True, "version": PROTOCOL_VERSION, "removed": True}
+            except ValueError:
+                raise
+            except Exception:
+                result = {"ok": False, "error": "network unavailable"}
         elif method == "set_network_protocol" and application:
             try:
                 protocol = application.update_network_protocol(value["slug"], value["protocol"])

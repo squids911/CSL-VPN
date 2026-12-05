@@ -141,6 +141,14 @@ try {
     (Get-Service -Name $name).WaitForStatus("Running", [TimeSpan]::FromSeconds(30))
     python scripts/smoke_service_enrollment.py --check
     if ($LASTEXITCODE -ne 0) { throw "Enrolled profile was not retained after service restart" }
+    python scripts/smoke_service_removal.py
+    if ($LASTEXITCODE -ne 0) { throw "Service GUI network removal failed" }
+    Stop-Service -Name $name
+    (Get-Service -Name $name).WaitForStatus("Stopped", [TimeSpan]::FromSeconds(30))
+    Start-Service -Name $name
+    (Get-Service -Name $name).WaitForStatus("Running", [TimeSpan]::FromSeconds(30))
+    python scripts/smoke_service_removal.py --check
+    if ($LASTEXITCODE -ne 0) { throw "Service network removal did not persist" }
     Stop-Service -Name $name
     (Get-Service -Name $name).WaitForStatus("Stopped", [TimeSpan]::FromSeconds(30))
     if ((Get-FileHash -LiteralPath $stateFile -Algorithm SHA256).Hash -ne $profileHash) { throw "Legacy profile changed" }

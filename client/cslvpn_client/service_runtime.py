@@ -370,6 +370,34 @@ class ServiceApplication:
                 raise RuntimeError('network setting unavailable') from None
             return profile.protocol
 
+    def remove_inactive_network(self, slug: object) -> None:
+        """Forget a local inactive profile; never deregister it on the server.
+
+        Do not remove the only copy while an enrollment intent is unresolved.
+        Tunnel management is not enabled in this experimental runtime.
+        """
+        if not valid_network_id(slug):
+            raise ValueError('invalid network identifier')
+        with self._lock:
+            self._require_healthy()
+            profile = self._core.state.networks.get(slug)
+            session = self._core.sessions.get(slug)
+            if profile is None:
+                raise RuntimeError('network unavailable')
+            if session and (session.busy or session.status.state not in {'idle', 'error'}):
+                raise RuntimeError('network is active')
+            if self._journal is not None:
+                pending = self._journal.pending()
+                if pending is not None and pending['network'] == slug:
+                    raise RuntimeError('network enrollment requires recovery')
+            del self._core.state.networks[slug]
+            try:
+                self._store.replace_durable(self._core.state)
+            except BaseException:
+                self._core.state.networks[slug] = profile
+                raise
+            self._core.sessions.pop(slug, None)
+
     def update_network_office(self, slug: object, changes: object) -> dict:
         if not valid_network_id(slug):
             raise ValueError('invalid network identifier')

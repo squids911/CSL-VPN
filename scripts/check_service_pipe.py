@@ -7,7 +7,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "client"))
 from cslvpn_client.service_pipe import (query_status, query_application_snapshot,
                                            get_service_preferences, set_service_preferences,
                                            get_service_app_settings, get_service_server,
-                                           set_service_server, set_service_app_settings)
+                                           set_service_server, set_service_app_settings,
+                                           remove_service_inactive_network)
 
 for attempt in range(60):
     try:
@@ -20,7 +21,7 @@ for attempt in range(60):
 isolated_core = "--core-only" in sys.argv
 capabilities = (["status", "app_snapshot", "get_app_settings", "set_app_settings", "set_network_auto_connect",
                  "start_discovery", "discovery_status", "get_server", "set_server", "set_network_office",
-                 "set_network_protocol", "start_enrollment", "enrollment_status", "enrollment_recovery",
+                 "set_network_protocol", "remove_inactive_network", "start_enrollment", "enrollment_status", "enrollment_recovery",
                  "acknowledge_saved_enrollment"]
                 if isolated_core else ["status", "app_snapshot", "get_preferences", "set_preferences"])
 assert status == {"ok": True, "version": 1, "service": "running", "capabilities": capabilities}
@@ -132,6 +133,31 @@ try:
                 pass
             else:
                 raise AssertionError('Restricted token changed service settings')
+            # A standard account must not be able to create a SYSTEM-owned
+            # pipe even when it controls the requested security descriptor.
+            import threading
+            import uuid
+            from cslvpn_client import service_pipe
+            previous_name = service_pipe.PIPE_NAME
+            service_pipe.PIPE_NAME = r'\\.\pipe\CSL-VPN-CI-Spoof-' + uuid.uuid4().hex
+            stopped = threading.Event()
+            stopped.set()
+            try:
+                try:
+                    service_pipe.run_pipe(stopped, local_readers=True)
+                except OSError as exc:
+                    if exc.errno not in (5, 1307, 1314):
+                        raise
+                else:
+                    raise AssertionError('Standard user created SYSTEM-owned pipe')
+            finally:
+                service_pipe.PIPE_NAME = previous_name
+            try:
+                remove_service_inactive_network('test')
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('Standard user removed a network')
         else:
             try:
                 query_status()

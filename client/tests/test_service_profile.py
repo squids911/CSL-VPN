@@ -347,3 +347,64 @@ def test_protocol_bit_assignments_are_stable_for_service_gui_upgrades():
     from cslvpn_client.service_runtime import PROTOCOL_BITS
     assert PROTOCOL_BITS == {'wireguard': 1, 'softether-sstp': 2, 'softether-l2tp': 4,
                              'l2tp-ipsec': 8, 'softether-openvpn': 16, 'softether-udp': 32}
+
+
+def test_remove_inactive_profile_is_durable_and_recovery_aware():
+    from cslvpn_client.service_protocol import response_for, response_for_unprivileged
+    from cslvpn_client.service_runtime import ServiceApplication
+
+    class DurableBackend(Backend):
+        def write_durable(self, value):
+            self.write(value)
+
+    class Journal:
+        record = None
+        def pending(self): return self.record
+
+    backend = DurableBackend()
+    store = ServiceProfileStore(backend, fixture)
+    journal = Journal()
+    app = ServiceApplication(store, enrollment_journal=journal)
+    def request(method, **fields):
+        return json.loads(response_for(json.dumps({'version': 1, 'method': method, **fields}).encode(),
+                                       app.snapshot, application=app))
+    try:
+        assert 'remove_inactive_network' in request('status')['capabilities']
+        raw = b'{"version":1,"method":"remove_inactive_network","slug":"office"}'
+        assert json.loads(response_for_unprivileged(raw, app.snapshot))['ok'] is False
+        assert request('remove_inactive_network', slug='../bad')['ok'] is False
+        assert request('remove_inactive_network', slug='office', path='evil')['ok'] is False
+        journal.record = {'network': 'office'}
+        assert request('remove_inactive_network', slug='office')['ok'] is False
+        assert 'office' in store.read().networks
+        journal.record = None
+        session = app._core.sessions['office']
+        session.busy = True
+        assert request('remove_inactive_network', slug='office')['ok'] is False
+        session.busy = False
+        assert request('remove_inactive_network', slug='office')['removed'] is True
+        assert 'office' not in store.read().networks and 'office' not in app._core.sessions
+        assert 'fake-token' not in backend.value.decode()
+        assert request('remove_inactive_network', slug='office')['ok'] is False
+    finally:
+        app.close()
+
+
+def test_failed_durable_removal_is_fail_closed():
+    from cslvpn_client.service_runtime import ServiceApplication
+    class DurableBackend(Backend):
+        def write_durable(self, value):
+            self.value = value  # uncertain outcome: write occurred before error
+            raise OSError('flush failed')
+    backend = DurableBackend()
+    store = ServiceProfileStore(backend, fixture)
+    app = ServiceApplication(store)
+    try:
+        with pytest.raises(OSError):
+            app.remove_inactive_network('office')
+        assert not store.healthy
+        assert 'office' in app._core.state.networks
+        with pytest.raises(RuntimeError):
+            app.snapshot()
+    finally:
+        app.close()

@@ -9,13 +9,13 @@ import time
 
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit,
-                               QPushButton, QScrollArea, QVBoxLayout, QWidget)
+                               QMessageBox, QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
 from ..service_pipe import (get_service_app_settings, query_application_snapshot,
                             set_service_app_settings, set_service_network_auto_connect,
                             start_service_discovery, service_discovery_status,
                             get_service_server, set_service_server, set_service_network_office,
-                            set_service_network_protocol, query_status,
+                            set_service_network_protocol, remove_service_inactive_network, query_status,
                             start_service_enrollment, service_enrollment_status,
                             service_enrollment_recovery, acknowledge_service_saved_enrollment)
 from ..settings import PROTOCOLS
@@ -33,6 +33,8 @@ class ServiceWindow(QWidget):
         self._protocol_controls = {}
         self._office_controls = {}
         self._office_baselines = {}
+        self._remove_controls = {}
+        self._remove_supported = False
         self._busy = False
         self._server_change_allowed = False
         self._enrollment_supported = False
@@ -130,6 +132,8 @@ class ServiceWindow(QWidget):
         for combo, button in self._protocol_controls.values():
             combo.setEnabled(enabled)
             button.setEnabled(enabled)
+        for button in self._remove_controls.values():
+            button.setEnabled(enabled)
         for mode, host, button in self._office_controls.values():
             mode.setEnabled(enabled)
             host.setEnabled(enabled and mode.isChecked())
@@ -147,13 +151,13 @@ class ServiceWindow(QWidget):
                 'start_enrollment', 'enrollment_status', 'enrollment_recovery', 'acknowledge_saved_enrollment'))
             snapshot = query_application_snapshot()
             if not all(name in capabilities for name in ('get_app_settings', 'get_server')):
-                return snapshot, None, None, False, None
+                return snapshot, None, None, False, None, False
             recovery = service_enrollment_recovery() if supported else None
-            return snapshot, get_service_app_settings(), get_service_server(), supported, recovery
+            return snapshot, get_service_app_settings(), get_service_server(), supported, recovery, 'remove_inactive_network' in capabilities
         def done(result):
             if self._closed:
                 return
-            snapshot, settings, server, supported, recovery = result
+            snapshot, settings, server, supported, recovery, self._remove_supported = result
             self._enrollment_supported = supported
             self._enrollment_clear = bool(supported and recovery.get('state') == 'clear')
             self._enrollment_saved = bool(supported and recovery.get('state') == 'saved')
@@ -380,6 +384,7 @@ class ServiceWindow(QWidget):
         self._protocol_controls.clear()
         self._office_controls.clear()
         self._office_baselines.clear()
+        self._remove_controls.clear()
         networks = snapshot.get('networks', [])
         if not isinstance(networks, list):
             return
@@ -443,6 +448,33 @@ class ServiceWindow(QWidget):
                 self._office_controls[slug] = (mode, host, apply_office)
                 self._office_baselines[slug] = {'office_mode': network['office_mode'],
                                                 'office_host': network['office_host']}
+            if self._remove_supported:
+                remove = QPushButton('Удалить сеть с устройства')
+                remove.clicked.connect(lambda _checked=False, key=slug: self.remove_network(key))
+                row_layout.addWidget(remove)
+                self._remove_controls[slug] = remove
+
+    def remove_network(self, slug):
+        if self._closed or self._busy or slug not in self._remove_controls:
+            return
+        answer = QMessageBox.question(
+            self, 'CSL-VPN',
+            'Удалить сохранённый профиль и ключи этой сети с устройства? '
+            'На сервере устройство останется зарегистрированным. '
+            'Повторное получение ключей не гарантировано.',
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self._busy = True
+        self._enable(False)
+        self.status.setText('Удаление профиля…')
+        def done(_result):
+            if not self._closed:
+                self._busy = False
+                self.refresh()
+        run_async(remove_service_inactive_network, slug, invoker=self.invoker,
+                  on_done=done, on_error=self._failed)
 
     def save_network(self, slug):
         if self._closed or self._busy or slug not in self._network_controls:

@@ -444,6 +444,14 @@ def set_service_server(server: str, timeout: float = 3.0) -> str:
     return validate_server_url(_query("set_server", timeout, server=checked).get("server"))
 
 
+def remove_service_inactive_network(slug: str, timeout: float = 3.0) -> None:
+    from .service_runtime import valid_network_id
+    if not valid_network_id(slug):
+        raise ValueError('invalid network identifier')
+    if _query('remove_inactive_network', timeout, slug=slug).get('removed') is not True:
+        raise ValueError('invalid service network response')
+
+
 def set_service_network_office(slug: str, changes: dict, timeout: float = 3.0) -> dict:
     from .service_runtime import valid_network_id, validate_office_changes
     if not valid_network_id(slug):
