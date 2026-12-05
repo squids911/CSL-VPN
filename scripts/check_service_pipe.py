@@ -7,7 +7,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "client"))
 from cslvpn_client.service_pipe import (query_status, query_application_snapshot,
                                            get_service_preferences, set_service_preferences,
                                            get_service_app_settings, get_service_server,
-                                           set_service_server)
+                                           set_service_server, set_service_app_settings)
 
 for attempt in range(60):
     try:
@@ -87,13 +87,26 @@ try:
     if not advapi.ImpersonateLoggedOnUser(restricted):
         raise OSError(c.get_last_error(), "ImpersonateLoggedOnUser")
     try:
-        try:
-            query_status()
-        except OSError as exc:
-            if exc.errno != 5:
-                raise AssertionError(f"Expected access denied, got {exc.errno}") from exc
+        if isolated_core:
+            limited = query_status()
+            assert limited['capabilities'] == ['status', 'app_snapshot']
+            limited_snapshot = query_application_snapshot()
+            assert limited_snapshot['networks'][0]['slug'] == 'test'
+            assert 'fake-service-secret' not in str(limited_snapshot)
+            try:
+                set_service_app_settings({'auto_connect': False})
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('Restricted token changed service settings')
         else:
-            raise AssertionError("Restricted non-admin token could access the service pipe")
+            try:
+                query_status()
+            except OSError as exc:
+                if exc.errno != 5:
+                    raise AssertionError(f"Expected access denied, got {exc.errno}") from exc
+            else:
+                raise AssertionError("Restricted non-admin token could access the default service pipe")
         import winreg
         from cslvpn_client.service_preferences import REG_PATH
         paths = ([r"SOFTWARE\CSL\VPN-Service\CoreCIOnly",
@@ -109,7 +122,8 @@ try:
     finally:
         if not advapi.RevertToSelf():
             raise OSError(c.get_last_error(), "RevertToSelf")
-    print("Non-admin token denied by pipe DACL: OK")
+    print("Non-admin token read-only in isolated core; protected keys and writes denied: OK" if isolated_core
+          else "Non-admin token denied by default pipe DACL: OK")
 finally:
     if restricted:
         kernel.CloseHandle(restricted)

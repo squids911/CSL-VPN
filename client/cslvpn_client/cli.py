@@ -270,7 +270,7 @@ def _run_service(args) -> int:
     try:
         status = query_status()
         if (status.get("service") != "running"
-                or "get_app_settings" not in status.get("capabilities", [])):
+                or "app_snapshot" not in status.get("capabilities", [])):
             raise ValueError("application service unavailable")
         snapshot = query_application_snapshot()
         networks = snapshot.get("networks")

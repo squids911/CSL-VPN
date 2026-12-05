@@ -34,7 +34,13 @@ def managed_core_worker(stop, ready, registry_path, enrollment_path=None):
                     journal = None
                 application = ServiceApplication(store, enrollment_journal=journal) if journal is not None else ServiceApplication(store)
                 try:
-                    run_pipe(stop, snapshot_provider=application.snapshot, ready=ready, application=application)
+                    # Broader local read-only access is enabled in isolated CI
+                    # only; deployment policy and GUI control are unfinished.
+                    if enrollment_path is not None:
+                        run_pipe(stop, snapshot_provider=application.snapshot, ready=ready,
+                                 application=application, local_readers=True)
+                    else:
+                        run_pipe(stop, snapshot_provider=application.snapshot, ready=ready, application=application)
                 finally:
                     application.close()
             finally:

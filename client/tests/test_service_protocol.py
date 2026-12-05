@@ -205,3 +205,23 @@ def test_pipe_readiness_after_creation_and_cleanup(monkeypatch):
     with pytest.raises(OSError):
         pipe.run_pipe(stop, ready=ready)
     assert calls == ['create']
+
+
+def test_unprivileged_pipe_dispatch_is_strictly_read_only():
+    from cslvpn_client.service_protocol import response_for_unprivileged
+    calls = []
+    def snapshot():
+        calls.append('snapshot')
+        return {'networks': []}
+    assert json.loads(response_for_unprivileged(b'{"version":1,"method":"status"}', snapshot)) == {
+        'ok': True, 'version': 1, 'service': 'running', 'capabilities': ['status', 'app_snapshot']}
+    assert json.loads(response_for_unprivileged(b'{"version":1,"method":"app_snapshot"}', snapshot))['app'] == {'networks': []}
+    for raw in (b'{"version":1,"method":"set_server","server":"https://bad.test"}',
+                b'{"version":1,"method":"start_enrollment"}',
+                b'{"version":1,"method":"set_app_settings"}',
+                b'{"version":1,"method":"status","method":"app_snapshot"}',
+                b'{"version":true,"method":"status"}',
+                b'{"version":1,"method":"status","extra":"x"}',
+                b'{"version":1,"method":[]}', b'\xff'):
+        assert json.loads(response_for_unprivileged(raw, snapshot)) == {'ok': False, 'error': 'invalid request'}
+    assert calls == ['snapshot']

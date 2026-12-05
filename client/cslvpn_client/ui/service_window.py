@@ -145,8 +145,11 @@ class ServiceWindow(QWidget):
             capabilities = query_status().get('capabilities', [])
             supported = isinstance(capabilities, list) and all(name in capabilities for name in (
                 'start_enrollment', 'enrollment_status', 'enrollment_recovery', 'acknowledge_saved_enrollment'))
+            snapshot = query_application_snapshot()
+            if not all(name in capabilities for name in ('get_app_settings', 'get_server')):
+                return snapshot, None, None, False, None
             recovery = service_enrollment_recovery() if supported else None
-            return query_application_snapshot(), get_service_app_settings(), get_service_server(), supported, recovery
+            return snapshot, get_service_app_settings(), get_service_server(), supported, recovery
         def done(result):
             if self._closed:
                 return
@@ -171,6 +174,18 @@ class ServiceWindow(QWidget):
                                            and type(total) is int and total == len(networks)
                                            and all(isinstance(item, dict) and item.get('enrolled') is False
                                                    for item in networks))
+            if settings is None:
+                self.server_input.clear()
+                self._server_change_allowed = False
+                self._baseline = None
+                self._render_networks(snapshot)
+                self.auto_connect.setChecked(snapshot.get('auto_connect') is True)
+                self.auto_reconnect.setChecked(False)
+                self.status.setText(f"Служба доступна: только просмотр. Сетей: {snapshot.get('total_networks', 0)}")
+                self._busy = False
+                self._enable(False)
+                self.refresh_button.setEnabled(True)
+                return
             self.server_input.setText(server)
             self._baseline = dict(settings)
             self._render_networks(snapshot)

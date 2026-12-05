@@ -12,13 +12,20 @@ import threading
 import time
 from ctypes import wintypes as w
 
-from .service_protocol import MAX_MESSAGE, PROTOCOL_VERSION, response_for
+from .service_protocol import MAX_MESSAGE, PROTOCOL_VERSION, response_for, response_for_unprivileged
 
 PIPE_NAME = r"\\.\pipe\CSL-VPN-Service-v1"
 # Protected DACL; no inherited permissions. Ordinary/non-elevated users cannot
 # talk to the LocalSystem process. FILE_FLAG_FIRST_PIPE_INSTANCE prevents a
 # different process from squatting on the name before the service starts.
 PIPE_SDDL = "D:P(A;;GA;;;SY)(A;;GA;;;BA)"
+# CI-only opt-in: authenticated local users may connect, but an impersonated
+# token check enforces a strict, read-only method allowlist in the server.
+# PIPE_REJECT_REMOTE_CLIENTS is mandatory even with this DACL.
+PIPE_SDDL_LOCAL_READERS = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x00100103;;;AU)"
+# Read/write data, write pipe mode and SYNCHRONIZE; deliberately exclude
+# FILE_CREATE_PIPE_INSTANCE (0x4), included in the generic-write mapping.
+PIPE_CLIENT_ACCESS = 0x00100103
 
 
 class SecurityAttributes(c.Structure):
@@ -79,12 +86,12 @@ def _win():
 
 
 def run_pipe(stop: threading.Event, snapshot_provider=None, preferences=None, ready=None,
-             application=None) -> None:
+             application=None, local_readers=False) -> None:
     """Serve serial queries until stopped; no unbounded blocking calls."""
     kernel, advapi = _win()
     descriptor = c.c_void_p()
     if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(
-        PIPE_SDDL, 1, c.byref(descriptor), None
+        PIPE_SDDL_LOCAL_READERS if local_readers else PIPE_SDDL, 1, c.byref(descriptor), None
     ):
         raise OSError(c.get_last_error(), "cannot create pipe security descriptor")
     try:
@@ -112,7 +119,8 @@ def run_pipe(stop: threading.Event, snapshot_provider=None, preferences=None, re
                     continue
                 raise OSError(error, "named pipe connection failed")
             try:
-                _serve_one(kernel, handle, stop, snapshot_provider, preferences, application)
+                _serve_one(kernel, handle, stop, snapshot_provider, preferences, application,
+                           advapi if local_readers else None)
             finally:
                 kernel.DisconnectNamedPipe(handle)
     finally:
@@ -120,7 +128,7 @@ def run_pipe(stop: threading.Event, snapshot_provider=None, preferences=None, re
 
 
 def _serve_one(kernel, handle, stop: threading.Event, snapshot_provider=None, preferences=None,
-               application=None) -> None:
+               application=None, authorize_advapi=None) -> None:
     buffer = c.create_string_buffer(MAX_MESSAGE)
     read = w.DWORD()
     deadline = time.monotonic() + 3.0
@@ -134,7 +142,12 @@ def _serve_one(kernel, handle, stop: threading.Event, snapshot_provider=None, pr
             return
         if not ok and error != 234:  # ERROR_MORE_DATA means oversized message
             raise OSError(error, "pipe read failed")
-        response = response_for(buffer.raw[:read.value] if ok else b"", snapshot_provider, preferences, application)
+        request = buffer.raw[:read.value] if ok else b""
+        privileged = authorize_advapi is None or _privileged_pipe_client(handle, kernel, authorize_advapi)
+        if privileged:
+            response = response_for(request, snapshot_provider, preferences, application)
+        else:
+            response = response_for_unprivileged(request, snapshot_provider)
         written = w.DWORD()
         out = c.create_string_buffer(response)
         if not kernel.WriteFile(handle, out, len(response), c.byref(written), None):
@@ -151,6 +164,58 @@ def _serve_one(kernel, handle, stop: threading.Event, snapshot_provider=None, pr
             stop.wait(0.02)
         return
 
+
+
+def _privileged_pipe_client(pipe, kernel, advapi) -> bool:
+    """Check the actual sender token, reverting before any request dispatch.
+
+    On all API errors treat the caller as unprivileged. Failure to revert is
+    fatal: never run service operations under an impersonated client token.
+    """
+    advapi.ImpersonateNamedPipeClient.argtypes = [w.HANDLE]
+    advapi.ImpersonateNamedPipeClient.restype = w.BOOL
+    advapi.RevertToSelf.argtypes = []
+    advapi.RevertToSelf.restype = w.BOOL
+    advapi.OpenThreadToken.argtypes = [w.HANDLE, w.DWORD, w.BOOL, c.POINTER(w.HANDLE)]
+    advapi.OpenThreadToken.restype = w.BOOL
+    advapi.CheckTokenMembership.argtypes = [w.HANDLE, c.c_void_p, c.POINTER(w.BOOL)]
+    advapi.CheckTokenMembership.restype = w.BOOL
+    kernel.GetCurrentThread.argtypes = []
+    kernel.GetCurrentThread.restype = w.HANDLE
+    if not advapi.ImpersonateNamedPipeClient(pipe):
+        return False
+    token = w.HANDLE()
+    admins, system = c.c_void_p(), c.c_void_p()
+    try:
+        if not advapi.OpenThreadToken(kernel.GetCurrentThread(), 0x8, True, c.byref(token)):
+            return False
+        if not advapi.ConvertStringSidToSidW('S-1-5-32-544', c.byref(admins)):
+            return False
+        if not advapi.ConvertStringSidToSidW('S-1-5-18', c.byref(system)):
+            return False
+        member = w.BOOL()
+        if not advapi.CheckTokenMembership(token, admins, c.byref(member)):
+            return False
+        if member.value:
+            return True
+        # SYSTEM is a privileged user even if it is not an Administrators SID.
+        size = w.DWORD()
+        advapi.GetTokenInformation(token, 1, None, 0, c.byref(size))
+        if not size.value or size.value > 65536:
+            return False
+        buf = c.create_string_buffer(size.value)
+        if not advapi.GetTokenInformation(token, 1, buf, size.value, c.byref(size)):
+            return False
+        return bool(advapi.EqualSid(c.cast(buf, c.POINTER(TokenUser)).contents.user.sid, system))
+    finally:
+        if token:
+            kernel.CloseHandle(token)
+        if admins:
+            kernel.LocalFree(admins)
+        if system:
+            kernel.LocalFree(system)
+        if not advapi.RevertToSelf():
+            raise OSError(c.get_last_error(), 'cannot end pipe client impersonation')
 
 
 class ServiceStatusProcess(c.Structure):
@@ -226,7 +291,7 @@ def _query(method: str, timeout: float = 3.0, changes=None, *, slug=None, enable
     deadline = time.monotonic() + max(0.1, min(timeout, 10.0))
     invalid = c.c_void_p(-1).value
     while True:
-        handle = kernel.CreateFileW(PIPE_NAME, 0x80000000 | 0x40000000, 0, None, 3, 0, None)
+        handle = kernel.CreateFileW(PIPE_NAME, PIPE_CLIENT_ACCESS, 0, None, 3, 0, None)
         if handle != invalid:
             break
         error = c.get_last_error()

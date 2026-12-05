@@ -178,3 +178,18 @@ def response_for(data: bytes, snapshot_provider=None, preferences=None, applicat
         return encoded
     except (ValueError, UnicodeError, RecursionError):
         return b'{"ok":false,"error":"invalid request"}'
+
+
+def response_for_unprivileged(data: bytes, snapshot_provider=None) -> bytes:
+    """Strict local-user read-only view; never dispatch with an application."""
+    try:
+        if not data or len(data) > MAX_MESSAGE:
+            raise ValueError('bad request')
+        value = json.loads(data.decode('utf-8'), object_pairs_hook=_unique_object)
+        if (type(value) is not dict or set(value) != {'version', 'method'}
+                or type(value['version']) is not int or value['version'] != PROTOCOL_VERSION
+                or value['method'] not in {'status', 'app_snapshot'}):
+            raise ValueError('bad request')
+        return response_for(data, snapshot_provider)
+    except (ValueError, UnicodeError, RecursionError, TypeError):
+        return b'{"ok":false,"error":"invalid request"}'

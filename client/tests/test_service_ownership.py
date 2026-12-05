@@ -42,7 +42,7 @@ def test_service_cli_status_uses_redacted_snapshot_and_never_creates_core(monkey
     monkeypatch.setattr(cli, 'is_windows', lambda: True)
     monkeypatch.setattr(service_presence, 'service_registered', lambda: True)
     monkeypatch.setattr(service_pipe, 'query_status', lambda: {
-        'service': 'running', 'capabilities': ['get_app_settings']})
+        'service': 'running', 'capabilities': ['status', 'app_snapshot']})
     monkeypatch.setattr(service_pipe, 'query_application_snapshot', lambda: {
         'networks': [{'slug': 'office', 'name': 'Office', 'vpn_ip': '10.93.0.4',
                       'protocol': 'wireguard', 'agent_token': 'fake-secret'}],
