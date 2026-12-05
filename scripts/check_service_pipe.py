@@ -76,97 +76,42 @@ advapi.ImpersonateLoggedOnUser.restype = w.BOOL
 advapi.RevertToSelf.restype = w.BOOL
 advapi.CheckTokenMembership.argtypes = [H, c.c_void_p, c.POINTER(w.BOOL)]
 advapi.CheckTokenMembership.restype = w.BOOL
-if isolated_core:
-    from cslvpn_client.service_pipe import _win, PIPE_NAME
-    k, a = _win()
-    for _ in range(50):
-        handle = k.CreateFileW(PIPE_NAME, 0x20000, 0, None, 3, 0, None)  # READ_CONTROL
-        if handle != c.c_void_p(-1).value or c.get_last_error() != 231:
-            break
-        k.WaitNamedPipeW(PIPE_NAME, 100)
-    if handle == c.c_void_p(-1).value:
-        print('Pipe ACL diagnostic open error', c.get_last_error())
-    else:
-        descriptor, dacl, text = c.c_void_p(), c.c_void_p(), w.LPWSTR()
-        a.GetSecurityInfo.argtypes = [H, D, D, c.c_void_p, c.c_void_p, c.POINTER(c.c_void_p), c.c_void_p, c.POINTER(c.c_void_p)]
-        a.GetSecurityInfo.restype = D
-        a.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [c.c_void_p, D, D, c.POINTER(w.LPWSTR), c.POINTER(D)]
-        a.ConvertSecurityDescriptorToStringSecurityDescriptorW.restype = w.BOOL
-        err = a.GetSecurityInfo(handle, 6, 4, None, None, c.byref(dacl), None, c.byref(descriptor))
-        if err:
-            print('Pipe ACL diagnostic error', err)
-        elif a.ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor, 1, 4, c.byref(text), None):
-            print('Pipe actual DACL:', text.value)
-            k.LocalFree(c.cast(text, c.c_void_p))
-        if descriptor:
-            k.LocalFree(descriptor)
-        k.CloseHandle(handle)
-        time.sleep(.15)
 original, restricted, admins = H(), H(), c.c_void_p()
 try:
-    if not advapi.OpenProcessToken(kernel.GetCurrentProcess(), 0x0002 | 0x0008, c.byref(original)):
-        raise OSError(c.get_last_error(), "OpenProcessToken")
-    if not advapi.ConvertStringSidToSidW("S-1-5-32-544", c.byref(admins)):
-        raise OSError(c.get_last_error(), "ConvertStringSidToSidW")
-    disabled = SidAndAttributes(admins, 0)
-    if not advapi.CreateRestrictedToken(original, 1, 1, c.byref(disabled), 0, None, 0, None,
-                                         c.byref(restricted)):
-        raise OSError(c.get_last_error(), "CreateRestrictedToken")
     if isolated_core:
-        advapi.IsTokenRestricted.argtypes = [H]
-        advapi.IsTokenRestricted.restype = w.BOOL
-        print('Token has restricting SIDs:', bool(advapi.IsTokenRestricted(restricted)))
-        advapi.DuplicateToken.argtypes = [H, D, c.POINTER(H)]
-        advapi.DuplicateToken.restype = w.BOOL
-        advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [w.LPCWSTR, D, c.POINTER(c.c_void_p), c.POINTER(D)]
-        advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = w.BOOL
-        class GenericMapping(c.Structure):
-            _fields_ = [(x, D) for x in ('read', 'write', 'execute', 'all')]
-        advapi.AccessCheck.argtypes = [c.c_void_p, H, D, c.POINTER(GenericMapping), c.c_void_p, c.POINTER(D), c.POINTER(D), c.POINTER(w.BOOL)]
-        advapi.AccessCheck.restype = w.BOOL
-        token, sd = H(), c.c_void_p()
-        if not advapi.DuplicateToken(restricted, 2, c.byref(token)):
-            raise OSError(c.get_last_error(), 'DuplicateToken')
-        try:
-            acl = 'O:SYG:SYD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x00100103;;;AU)'
-            if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(acl, 1, c.byref(sd), None):
-                raise OSError(c.get_last_error(), 'diagnostic descriptor')
-            mapping = GenericMapping(0x120089, 0x120116, 0x1200a0, 0x1f01ff)
-            privilege = c.create_string_buffer(4096)
-            size, granted, allowed = D(len(privilege)), D(), w.BOOL()
-            if not advapi.AccessCheck(sd, token, 0x100103, c.byref(mapping), privilege,
-                                      c.byref(size), c.byref(granted), c.byref(allowed)):
-                print('Synthetic AccessCheck API error:', c.get_last_error())
-            else:
-                print('Synthetic AccessCheck:', bool(allowed.value), hex(granted.value))
-        finally:
-            if sd:
-                kernel.LocalFree(sd)
-            kernel.CloseHandle(token)
+        # Real standard account, not a filtered administrative token. The
+        # latter is useful for negative tests but can differ from a real login.
+        import os
+        name, password = os.environ.get('CSLVPN_CI_USER'), os.environ.get('CSLVPN_CI_PASSWORD')
+        if not name or not password:
+            raise RuntimeError('CI standard-account credentials are missing')
+        advapi.LogonUserW.argtypes = [w.LPCWSTR, w.LPCWSTR, w.LPCWSTR, D, D, c.POINTER(H)]
+        advapi.LogonUserW.restype = w.BOOL
+        if not advapi.LogonUserW(name, '.', password, 2, 0, c.byref(restricted)):
+            raise OSError(c.get_last_error(), 'CI standard-account login')
+        del password
+    else:
+        if not advapi.OpenProcessToken(kernel.GetCurrentProcess(), 0x0002 | 0x0008, c.byref(original)):
+            raise OSError(c.get_last_error(), "OpenProcessToken")
+        if not advapi.ConvertStringSidToSidW("S-1-5-32-544", c.byref(admins)):
+            raise OSError(c.get_last_error(), "ConvertStringSidToSidW")
+        disabled = SidAndAttributes(admins, 0)
+        if not advapi.CreateRestrictedToken(original, 1, 1, c.byref(disabled), 0, None, 0, None,
+                                             c.byref(restricted)):
+            raise OSError(c.get_last_error(), "CreateRestrictedToken")
     if not advapi.ImpersonateLoggedOnUser(restricted):
         raise OSError(c.get_last_error(), "ImpersonateLoggedOnUser")
     try:
         if isolated_core:
-            for text, label in [('S-1-5-11', 'authenticated'), ('S-1-1-0', 'everyone'),
-                                ('S-1-5-32-545', 'users'), ('S-1-5-4', 'interactive')]:
-                sid, present = c.c_void_p(), w.BOOL()
-                if not advapi.ConvertStringSidToSidW(text, c.byref(sid)):
-                    raise OSError(c.get_last_error(), 'test SID conversion')
-                try:
-                    if not advapi.CheckTokenMembership(None, sid, c.byref(present)):
-                        raise OSError(c.get_last_error(), 'test group membership')
-                    print('Restricted token group', label, bool(present.value))
-                finally:
-                    kernel.LocalFree(sid)
-            from cslvpn_client.service_pipe import _win, PIPE_NAME
-            k, _ = _win()
-            for access in (1, 2, 0x100, 0x100000, 0x100103):
-                h = k.CreateFileW(PIPE_NAME, access, 0, None, 3, 0, None)
-                if h == c.c_void_p(-1).value:
-                    print('Restricted pipe open', hex(access), 'error', c.get_last_error())
-                else:
-                    print('Restricted pipe open', hex(access), 'success')
-                    k.CloseHandle(h)
+            admin_sid, is_admin = c.c_void_p(), w.BOOL()
+            if not advapi.ConvertStringSidToSidW('S-1-5-32-544', c.byref(admin_sid)):
+                raise OSError(c.get_last_error(), 'CI admin SID conversion')
+            try:
+                if not advapi.CheckTokenMembership(None, admin_sid, c.byref(is_admin)):
+                    raise OSError(c.get_last_error(), 'CI standard-account group membership')
+                assert not is_admin.value, 'CI test account unexpectedly has administrative rights'
+            finally:
+                kernel.LocalFree(admin_sid)
             limited = query_status()
             assert limited['capabilities'] == ['status', 'app_snapshot']
             limited_snapshot = query_application_snapshot()
@@ -201,7 +146,7 @@ try:
     finally:
         if not advapi.RevertToSelf():
             raise OSError(c.get_last_error(), "RevertToSelf")
-    print("Non-admin token read-only in isolated core; protected keys and writes denied: OK" if isolated_core
+    print("Real standard user read-only in isolated core; protected keys and writes denied: OK" if isolated_core
           else "Non-admin token denied by default pipe DACL: OK")
 finally:
     if restricted:

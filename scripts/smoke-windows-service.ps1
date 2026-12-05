@@ -14,6 +14,8 @@ New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
 $fixture = '{"server":"http://127.0.0.1:1","auto_connect":true,"notifications":true,"minimize_to_tray":false,"networks":{"test":{"slug":"test","name":"Test","member_id":1,"agent_token":"fake-service-secret","vpn_ip":"10.93.0.4","protocol":"wireguard","network_cidr":"10.93.0.0/24","configs":{"wireguard":{"config":"private-fake"},"l2tp-ipsec":{"config":"fake-l2tp"}},"auto_connect":true}}}'
 Set-Content -LiteralPath $stateFile -Value $fixture -Encoding utf8NoBOM
 $serverProc = $null
+$ciUser = $null
+$ciUserCreated = $false
 $leaseHolder = $null
 $leaseFile = Join-Path ([IO.Path]::GetTempPath()) ("cslvpn-core-lease-" + [guid]::NewGuid().ToString() + ".txt")
 $portFile = Join-Path ([IO.Path]::GetTempPath()) ("cslvpn-service-fixture-" + [guid]::NewGuid().ToString() + ".txt")
@@ -99,6 +101,18 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Core owner lock was not released" }
     python scripts/smoke_service_core_gui.py --unavailable
     if ($LASTEXITCODE -ne 0) { throw "Service-only GUI did not fail closed" }
+    # A genuine standard local account is a more representative test than a
+    # restricted copy of the runner's elevated administrative token. It is
+    # created only on the disposable runner and removed in the finally block.
+    $ciUser = 'CSLci_' + [guid]::NewGuid().ToString('N').Substring(0, 10)
+    $ciPassword = 'Aa1!' + [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
+    $securePassword = ConvertTo-SecureString $ciPassword -AsPlainText -Force
+    New-LocalUser -Name $ciUser -Password $securePassword -ErrorAction Stop | Out-Null
+    $ciUserCreated = $true
+    $env:CSLVPN_CI_USER = $ciUser
+    $env:CSLVPN_CI_PASSWORD = $ciPassword
+    $ciPassword = $null
+    $securePassword = $null
     foreach ($iteration in 1..2) {
         Start-Service -Name $name
         (Get-Service -Name $name).WaitForStatus("Running", [TimeSpan]::FromSeconds(30))
@@ -132,6 +146,8 @@ try {
     if ((Get-FileHash -LiteralPath $stateFile -Algorithm SHA256).Hash -ne $profileHash) { throw "Legacy profile changed" }
     Write-Host "Isolated service-owned core and GUI persistence across service restart: OK"
 } finally {
+    Remove-Item Env:CSLVPN_CI_USER, Env:CSLVPN_CI_PASSWORD -ErrorAction SilentlyContinue
+    if ($ciUserCreated) { Remove-LocalUser -Name $ciUser -ErrorAction SilentlyContinue }
     if ($leaseHolder -and -not $leaseHolder.HasExited) { Stop-Process -Id $leaseHolder.Id -Force -ErrorAction SilentlyContinue }
     Remove-Item -LiteralPath $leaseFile -Force -ErrorAction SilentlyContinue
     if ($serverProc -and -not $serverProc.HasExited) { Stop-Process -Id $serverProc.Id -Force -ErrorAction SilentlyContinue }
