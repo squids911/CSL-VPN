@@ -43,6 +43,26 @@ try {
     $hash = (Get-FileHash -LiteralPath $profileFile -Algorithm SHA256).Hash
     $args = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-',
               '/TASKS=!wireguard,!softether,!autostart,!desktopicon', ('/DIR="' + $installDir + '"'), ('/LOG="' + $log + '"'))
+    # Deny an unsafe legacy profile rather than importing attacker-writable
+    # configuration into a LocalSystem-owned service.
+    & icacls.exe $profileFile /grant:r '*S-1-5-32-545:M' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not make insecure fixture' }
+    $p = Start-Process -FilePath $setup[0].FullName -ArgumentList $args -Wait -PassThru
+    if ($p.ExitCode -eq 0 -or (Get-Service -Name $name -ErrorAction SilentlyContinue)) { throw 'Unsafe profile was accepted' }
+    & icacls.exe $profileFile /remove:g '*S-1-5-32-545' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not restore CI profile protection' }
+    if ((Get-FileHash -LiteralPath $profileFile -Algorithm SHA256).Hash -ne $hash) { throw 'Unsafe profile test changed data' }
+    # A foreign SCM registration with the same name must never be touched.
+    New-Service -Name $name -BinaryPathName ('"' + (Join-Path $env:SystemRoot 'System32\svchost.exe') + '" -k netsvcs') -StartupType Manual | Out-Null
+    $before = (Get-CimInstance Win32_Service -Filter "Name='$name'").PathName
+    $p = Start-Process -FilePath $setup[0].FullName -ArgumentList $args -Wait -PassThru
+    $after = (Get-CimInstance Win32_Service -Filter "Name='$name'").PathName
+    if ($p.ExitCode -eq 0 -or $before -ne $after) { throw 'Foreign service was modified' }
+    & sc.exe delete $name | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not remove foreign service fixture' }
+    for ($i = 0; $i -lt 100 -and (Get-Service -Name $name -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 100 }
+    if (Get-Service -Name $name -ErrorAction SilentlyContinue) { throw 'Foreign service fixture still deleting' }
+    Write-Host 'Unsafe legacy profile and foreign SCM service rejected without modification: OK'
     $p = Start-Process -FilePath $setup[0].FullName -ArgumentList $args -Wait -PassThru
     if ($p.ExitCode -ne 0) {
         if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 80 | Out-Host }
