@@ -67,3 +67,40 @@ def test_service_cli_unavailable_never_falls_back(monkeypatch, capsys):
     assert cli.main(['status']) == 2
     out = capsys.readouterr().err
     assert 'локальное ядро не запускается' in out and 'fake-secret' not in out
+
+
+def test_managed_service_core_releases_resources_on_pipe_failure(monkeypatch):
+    import importlib.util
+    from pathlib import Path
+    import pytest
+    from cslvpn_client import core_lease, service_profile, service_runtime
+
+    path = Path(__file__).resolve().parents[2] / 'packaging' / 'windows' / 'service_launcher.py'
+    spec = importlib.util.spec_from_file_location('test_service_launcher', path)
+    launcher = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(launcher)
+    events = []
+    class Lease:
+        def __enter__(self): events.append('lock'); return self
+        def __exit__(self, *_args): events.append('unlock')
+    class Backend:
+        def __init__(self, path): events.append(('backend', path))
+        def close(self): events.append('backend-close')
+    class Store:
+        def __init__(self, backend, initial): events.append('store')
+    class App:
+        def __init__(self, store): events.append('core')
+        def snapshot(self): return {}
+        def close(self): events.append('core-close')
+    def broken_pipe(*_args, **_kwargs):
+        events.append('pipe')
+        raise OSError('failed')
+    monkeypatch.setattr(core_lease, 'WindowsCoreLease', Lease)
+    monkeypatch.setattr(service_profile, 'WindowsProfileBackend', Backend)
+    monkeypatch.setattr(service_profile, 'ServiceProfileStore', Store)
+    monkeypatch.setattr(service_runtime, 'ServiceApplication', App)
+    monkeypatch.setattr(launcher, 'run_pipe', broken_pipe)
+    with pytest.raises(OSError):
+        launcher.managed_core_worker(None, None, 'test-path')
+    assert events == ['lock', ('backend', 'test-path'), 'store', 'core', 'pipe',
+                      'core-close', 'backend-close', 'unlock']

@@ -14,14 +14,14 @@ def worker(stop, ready):
     finally:
         backend.close()
 
-def isolated_ci_worker(stop, ready):
-    # Separate, disposable key and no tunnel operations. Never enabled in Setup.
+def managed_core_worker(stop, ready, registry_path):
+    # No tunnel or automatic network operation is enabled yet.
     from cslvpn_client.core_lease import WindowsCoreLease
     from cslvpn_client.service_profile import ServiceProfileStore, WindowsProfileBackend
     from cslvpn_client.service_runtime import ServiceApplication
 
     with WindowsCoreLease():
-        profile = WindowsProfileBackend(path=r"SOFTWARE\CSL\VPN\ProfileCoreCIOnly")
+        profile = WindowsProfileBackend(path=registry_path)
         try:
             store = ServiceProfileStore(profile, load_client_state)
             application = ServiceApplication(store)
@@ -33,6 +33,23 @@ def isolated_ci_worker(stop, ready):
             profile.close()
 
 
+def isolated_ci_worker(stop, ready):
+    # Never use the real profile key in CI.
+    managed_core_worker(stop, ready, r"SOFTWARE\CSL\VPN\ProfileCoreCIOnly")
+
+
+def experimental_managed_worker(stop, ready):
+    # Explicit developer-only opt-in; not registered by Setup and not ready for
+    # deployment. Older client versions must be stopped before migration.
+    from cslvpn_client.service_profile import PROFILE_REG_PATH
+    managed_core_worker(stop, ready, PROFILE_REG_PATH)
+
+
 if __name__ == "__main__":
-    selected = isolated_ci_worker if "--ci-isolated-core" in sys.argv[1:] else worker
+    if "--ci-isolated-core" in sys.argv[1:]:
+        selected = isolated_ci_worker
+    elif "--experimental-managed-core" in sys.argv[1:]:
+        selected = experimental_managed_worker
+    else:
+        selected = worker
     raise SystemExit(dispatch(selected))
