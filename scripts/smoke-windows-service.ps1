@@ -19,6 +19,18 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "GUI failed to report stopped service" }
     python scripts/smoke_service_spoof.py
     if ($LASTEXITCODE -ne 0) { throw "Service spoof rejection failed" }
+    # Broken legacy state must fail initialization before SCM reports RUNNING.
+    # No preference value may be published from a partially read profile.
+    Set-Content -LiteralPath $stateFile -Value '{"invalid":' -Encoding utf8NoBOM
+    & sc.exe start $name | Out-Host
+    (Get-Service -Name $name).WaitForStatus("Stopped", [TimeSpan]::FromSeconds(30))
+    $failed = Get-CimInstance Win32_Service -Filter "Name='$name'"
+    if ($failed.Win32ExitCode -ne 1064) { throw "Invalid profile did not produce initialization failure: $($failed.Win32ExitCode)" }
+    $reg = 'HKLM:\SOFTWARE\CSL\VPN\ServicePreferences'
+    $stored = Get-ItemProperty -LiteralPath $reg -Name PreferencesV1 -ErrorAction SilentlyContinue
+    if ($null -ne $stored) { throw "Failed migration published preferences" }
+    Set-Content -LiteralPath $stateFile -Value $fixture -Encoding utf8NoBOM
+    Write-Host "Invalid startup profile fails closed without publishing preferences: OK"
     foreach ($iteration in 1..2) {
         Start-Service -Name $name
         (Get-Service -Name $name).WaitForStatus("Running", [TimeSpan]::FromSeconds(30))

@@ -5,11 +5,11 @@ from cslvpn_client.service_app import application_snapshot, load_client_state
 from cslvpn_client.service_preferences import Preferences, WindowsRegistryBackend, initial_preferences
 
 
-def worker(stop):
+def worker(stop, ready):
     backend = WindowsRegistryBackend()
     try:
         prefs = Preferences(backend, initial=lambda: initial_preferences(load_client_state()))
-        run_pipe(stop, snapshot_provider=application_snapshot, preferences=prefs)
+        run_pipe(stop, snapshot_provider=application_snapshot, preferences=prefs, ready=ready)
     finally:
         backend.close()
 

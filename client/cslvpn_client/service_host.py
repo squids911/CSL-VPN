@@ -1,7 +1,8 @@
 """Windows SCM service host. Does not manage tunnels until service integration.
 
 The small platform-independent worker contract keeps SCM callbacks responsive:
-``run(stop_event)`` must return after the event is set. The executable remains
+``run(stop_event, ready)`` must call ready() only after successful initialization
+and must return after the event is set. The executable remains
 an internal development artifact until the UI, protected IPC and core are
 integrated. Never register this host as the production client service yet.
 """
@@ -13,8 +14,9 @@ import threading
 SERVICE_NAME = "CslVpnClient"
 
 
-def idle_worker(stop_event: threading.Event) -> None:
+def idle_worker(stop_event: threading.Event, ready) -> None:
     """Lifecycle-only worker for validating SCM integration in CI."""
+    ready()
     stop_event.wait()
 
 
@@ -89,9 +91,10 @@ def dispatch(worker=idle_worker) -> int:
         set_status(2)  # START_PENDING
         code = 0
         try:
-            set_status(4)  # RUNNING
             if not stop.is_set():
-                worker(stop)
+                # The worker signals readiness only after all startup resources
+                # exist. An initialization failure must not report RUNNING.
+                worker(stop, lambda: set_status(4))
         except Exception:
             logging.exception("Service worker failed")
             code = 1064  # ERROR_EXCEPTION_IN_SERVICE

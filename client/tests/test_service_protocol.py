@@ -169,3 +169,37 @@ def test_preference_initialization_is_lazy_and_fail_closed():
     with pytest.raises(ValueError, match='broken profile'):
         Preferences(fresh, initial=broken_profile)
     assert fresh.value is None
+
+
+def test_pipe_readiness_after_creation_and_cleanup(monkeypatch):
+    import ctypes as c
+    import threading
+    from types import SimpleNamespace
+    from cslvpn_client import service_pipe as pipe
+
+    calls = []
+    stop = threading.Event()
+    kernel = SimpleNamespace(
+        CreateNamedPipeW=lambda *args: calls.append('create') or 123,
+        LocalFree=lambda *args: None,
+        CloseHandle=lambda handle: calls.append(('close', handle)),
+    )
+    advapi = SimpleNamespace(
+        ConvertStringSecurityDescriptorToSecurityDescriptorW=lambda *args: True,
+    )
+    monkeypatch.setattr(pipe, '_win', lambda: (kernel, advapi))
+
+    def ready():
+        calls.append('ready')
+        stop.set()
+    pipe.run_pipe(stop, ready=ready)
+    assert calls == ['create', 'ready', ('close', 123)]
+
+    calls.clear()
+    stop.clear()
+    kernel.CreateNamedPipeW = lambda *args: calls.append('create') or c.c_void_p(-1).value
+    monkeypatch.setattr(c, 'get_last_error', lambda: 5, raising=False)
+    import pytest
+    with pytest.raises(OSError):
+        pipe.run_pipe(stop, ready=ready)
+    assert calls == ['create']

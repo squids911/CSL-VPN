@@ -77,7 +77,7 @@ def _win():
     return kernel, advapi
 
 
-def run_pipe(stop: threading.Event, snapshot_provider=None, preferences=None) -> None:
+def run_pipe(stop: threading.Event, snapshot_provider=None, preferences=None, ready=None) -> None:
     """Serve serial queries until stopped; no unbounded blocking calls."""
     kernel, advapi = _win()
     descriptor = c.c_void_p()
@@ -96,6 +96,8 @@ def run_pipe(stop: threading.Event, snapshot_provider=None, preferences=None) ->
     if handle == c.c_void_p(-1).value:
         raise OSError(c.get_last_error(), "cannot create restricted named pipe")
     try:
+        if ready is not None and not stop.is_set():
+            ready()
         while not stop.is_set():
             connected = kernel.ConnectNamedPipe(handle, None)
             error = 0 if connected else c.get_last_error()
