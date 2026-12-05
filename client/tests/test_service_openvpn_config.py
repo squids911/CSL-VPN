@@ -69,9 +69,11 @@ def test_render_has_no_untrusted_directives_and_has_only_split_routes():
     from cslvpn_client.service_openvpn_config import render_openvpn_config
     rendered = render_openvpn_config(parse_openvpn_config(profile()))
     assert 'route-nopull\n' in rendered and 'script-security 0\n' in rendered
+    assert 'data-ciphers AES-128-CBC\n' in rendered
     assert 'route 10.93.0.0 255.255.255.0 vpn_gateway\n' in rendered
     assert 'route 10.254.100.0 255.255.255.0 vpn_gateway\n' in rendered
     assert 'remote-cert-tls server\n' in rendered and 'redirect-gateway' not in rendered
+    assert 'peer-fingerprint E1:2E:11:5A:CF:45:52:B2:56:8B:55:E9:3C:BD:39:39:4C:4E:F8:1C:82:44:7F:AF:C9:97:88:2A:02:D2:36:77\n' in rendered
     assert '<auth-user-pass>\nci-user@HUB\nfake-password\n</auth-user-pass>' in rendered
     assert 'Username=' not in rendered and 'Password=' not in rendered
 

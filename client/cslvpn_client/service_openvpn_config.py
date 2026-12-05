@@ -5,8 +5,8 @@ The eventual platform must secure credential storage and own process cleanup.
 """
 from __future__ import annotations
 
-import ssl
 from dataclasses import dataclass, field
+from .service_certificate import certificate_der, certificate_fingerprint
 from .service_l2tp_config import validated_routes
 from .service_wireguard import _endpoint
 
@@ -88,7 +88,7 @@ def parse_openvpn_config(profile):
         raise ValueError('missing OpenVPN CA certificate')
     pem = '\n'.join(ca) + '\n'
     try:
-        if not ssl.PEM_cert_to_DER_cert(pem): raise ValueError()
+        certificate_der(pem)
     except (ValueError, TypeError): raise ValueError('invalid OpenVPN CA certificate') from None
     return OpenVpnConfig(endpoint, credentials[0], credentials[1], pem, validated_routes(profile))
 
@@ -117,7 +117,7 @@ def render_openvpn_config(config):
             or any(len(line) > 100 or '<' in line or '>' in line for line in ca_lines)):
         raise ValueError('invalid OpenVPN CA certificate')
     try:
-        if not ssl.PEM_cert_to_DER_cert(config.ca_pem): raise ValueError()
+        certificate_der(config.ca_pem)
     except (ValueError, TypeError): raise ValueError('invalid OpenVPN CA certificate') from None
     if type(config.routes) is not tuple or not 1 <= len(config.routes) <= 64:
         raise ValueError('invalid OpenVPN routes')
@@ -132,10 +132,13 @@ def render_openvpn_config(config):
     return '\n'.join([
         'client', 'dev tun', 'proto udp', f'remote {host} {port}', 'nobind',
         'persist-key', 'persist-tun', 'resolv-retry infinite', 'auth-user-pass',
-        'cipher AES-128-CBC', 'auth SHA1', 'remote-cert-tls server',
+        'cipher AES-128-CBC', 'data-ciphers AES-128-CBC', 'auth SHA1', 'remote-cert-tls server',
+        # ServerCertGet supplies the leaf, not its issuing CA. A signed leaf
+        # used as --ca may fail chain verification. OpenVPN 2.6+ pins the leaf.
+        # Certificate renewal requires a refreshed authenticated profile.
+        'peer-fingerprint ' + certificate_fingerprint(config.ca_pem),
         # Drop server-pushed routes/DNS and reject external scripts; service
         # generates only explicit split routes from the enrolled profile.
         'route-nopull', 'script-security 0', 'auth-nocache', *route_lines,
-        '<ca>', config.ca_pem.rstrip('\n'), '</ca>',
         '<auth-user-pass>', config.login, config.password, '</auth-user-pass>', '',
     ])

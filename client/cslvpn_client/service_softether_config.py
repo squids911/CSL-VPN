@@ -5,6 +5,7 @@ ownership, credential isolation and certificate-pinning work before integration.
 """
 from dataclasses import dataclass, field
 import re
+from .service_certificate import certificate_der
 from .service_l2tp_config import validated_routes
 from .service_wireguard import _endpoint
 
@@ -16,6 +17,7 @@ class SoftEtherConfig:
     username: str = field(repr=False)
     password: str = field(repr=False)
     routes: tuple[str, ...]
+    server_certificate: str = field(repr=False)
 
 
 def parse_softether_config(profile):
@@ -26,9 +28,13 @@ def parse_softether_config(profile):
     if type(text) is not str or not text or len(text) > 65536 or '\x00' in text:
         raise ValueError('invalid SoftEther profile')
     values = {}
+    cert_lines = []
     keys = {'accountname', 'hostname', 'port', 'hub', 'username', 'password', 'encrypt', 'cipher'}
     for raw in text.splitlines():
         line = raw.strip()
+        if line.startswith('# CSL-Server-Cert: '):
+            cert_lines.append(line[len('# CSL-Server-Cert: '):])
+            continue
         if not line or line.startswith(('#', ';')): continue
         if '=' not in line: raise ValueError('invalid SoftEther directive')
         key, value = (part.strip() for part in line.split('=', 1))
@@ -49,4 +55,9 @@ def parse_softether_config(profile):
     endpoint = values['hostname'] + ':' + values['port']
     if ':' in values['hostname'] or _endpoint(endpoint) != endpoint:
         raise ValueError('invalid SoftEther endpoint')
-    return SoftEtherConfig(endpoint, values['hub'], values['username'], values['password'], validated_routes(profile))
+    cert = '\n'.join(cert_lines) + '\n'
+    # A missing/invalid certificate cannot fall back to anonymous verification.
+    # VPN Client must separately parse it and pin the exact server certificate.
+    certificate_der(cert)
+    return SoftEtherConfig(endpoint, values['hub'], values['username'], values['password'],
+                           validated_routes(profile), cert)

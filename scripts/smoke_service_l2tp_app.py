@@ -37,7 +37,20 @@ wait(lambda: attempted('sstp'))
 def sstp_tcp_reached():
     with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, KEY, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
         return winreg.QueryValueEx(key, 'SstpTcpReached')[0] == 1
-wait(sstp_tcp_reached)
+try:
+    wait(sstp_tcp_reached)
+except AssertionError:
+    # Only report finite states, never profile data or exception messages.
+    # A timeout may mean RAS failed before TCP or is still connecting.
+    try:
+        current = statuses()
+        allowed = {'idle', 'connecting', 'connected', 'disconnecting', 'blocked', 'error', 'retrying'}
+        for slug in ('native', 'soft', 'sstp'):
+            value = current.get(slug, {}).get('state')
+            print('CI tunnel state:', slug, value if value in allowed else 'unknown', flush=True)
+    except Exception:
+        print('CI tunnel state: unavailable', flush=True)
+    raise
 for slug in ('native', 'soft', 'sstp'):
     assert set_service_tunnel_desired(slug, False)['desired'] is False
 wait(lambda: all(statuses()[slug] == {'state': 'idle', 'desired': False} for slug in ('native', 'soft', 'sstp')))

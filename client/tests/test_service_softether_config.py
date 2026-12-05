@@ -11,6 +11,9 @@ Username=u12345678
 Password=fake_secret-value
 Encrypt=1
 Cipher=AES128-SHA
+# CSL-Server-Cert: -----BEGIN CERTIFICATE-----
+# CSL-Server-Cert: QUJDRA==
+# CSL-Server-Cert: -----END CERTIFICATE-----
 '''
 
 def profile(text=TEXT, **kwargs):
@@ -42,3 +45,13 @@ def test_reject_unsafe_softether_values(text):
     dict(vpn_ip='10.94.0.1'), dict(network_cidr='0.0.0.0/0'), dict(protocol='wireguard')])
 def test_reject_non_split_routes_and_unavailable_profile(changes):
     with pytest.raises(ValueError): parse_softether_config(profile(**changes))
+
+
+@pytest.mark.parametrize('text', [
+    TEXT.split('# CSL-Server-Cert:', 1)[0],
+    TEXT.replace('QUJDRA==', '!!!!'),
+    TEXT.replace('-----END CERTIFICATE-----', '-----END PRIVATE KEY-----'),
+    TEXT + '# CSL-Server-Cert: -----END CERTIFICATE-----\n',
+])
+def test_no_softether_server_trust_downgrade(text):
+    with pytest.raises(ValueError): parse_softether_config(profile(text))
