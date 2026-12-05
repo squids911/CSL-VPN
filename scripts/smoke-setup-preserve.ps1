@@ -31,7 +31,15 @@ try {
     New-Item -Path $profileKey -Force | Out-Null
     New-ItemProperty -Path $profileKey -Name 'RetentionCanary' -Value $canary -PropertyType String | Out-Null
     New-Item -ItemType Directory -Path $programData | Out-Null
+    # The SYSTEM service must not trust a profile writable by ordinary users.
+    # This CI fixture is not a real profile and can be locked down explicitly.
+    & icacls.exe $programData /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not protect CI profile directory' }
+    & icacls.exe $programData /setowner '*S-1-5-32-544' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not set CI profile owner' }
     Set-Content -LiteralPath $profileFile -Value '{"server":"https://example.test","networks":{}}' -Encoding utf8NoBOM
+    & icacls.exe $profileFile /setowner '*S-1-5-32-544' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not set CI profile file owner' }
     $hash = (Get-FileHash -LiteralPath $profileFile -Algorithm SHA256).Hash
     $args = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-',
               '/TASKS=!wireguard,!softether,!autostart,!desktopicon', ('/DIR="' + $installDir + '"'), ('/LOG="' + $log + '"'))
