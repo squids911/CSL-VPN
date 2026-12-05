@@ -221,6 +221,10 @@ jobs:
         shell: pwsh
         run: ./scripts/smoke-windows-service.ps1
 
+      - name: Системный L2TP-профиль без входа пользователя (CI)
+        shell: pwsh
+        run: ./scripts/smoke-real-l2tp-profile.ps1
+
       - name: Реальная служба WireGuard (изолированная CI VM)
         shell: pwsh
         run: ./scripts/smoke-real-wireguard.ps1

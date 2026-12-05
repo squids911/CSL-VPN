@@ -42,3 +42,14 @@ def test_reject_untrusted_config_without_secret_in_error(text):
     dict(vpn_ip='10.94.0.1'), dict(network_cidr='0.0.0.0/0'), dict(protocol='wireguard')])
 def test_reject_invalid_profile_or_routes(changes):
     with pytest.raises(ValueError): parse_l2tp_config(profile(**changes))
+
+
+def test_platform_revalidates_command_arguments_before_running_anything():
+    from cslvpn_client.service_l2tp_config import L2tpConfig
+    from cslvpn_client.service_l2tp_windows import _validate_config
+    _validate_config(L2tpConfig('host.example', 'u', 'p', 'key', ('10.93.0.0/24',)))
+    for host, routes in [("host'; whoami; #", ('10.93.0.0/24',)),
+                         ('host.example', ("10.93.0.0/24';whoami;#",)),
+                         ('host.example', ('0.0.0.0/0',))]:
+        with pytest.raises(ValueError):
+            _validate_config(L2tpConfig(host, 'u', 'p', 'key', routes))

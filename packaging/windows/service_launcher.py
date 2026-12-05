@@ -106,6 +106,45 @@ def experimental_wireguard_worker(stop, ready):
             backend.close()
 
 
+def ci_real_l2tp_profile_worker(stop, ready):
+    """CI-only: verify an all-user RAS profile and PSK under LocalSystem."""
+    import ctypes as c
+    import winreg
+    from cslvpn_client.service_l2tp_config import L2tpConfig
+    from cslvpn_client.service_l2tp_windows import WindowsL2tpProfiles, _Credentials, _ras
+    path = r'SOFTWARE\CSL\VPN-Service\L2tpProfileCIOnly'
+    key = winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, path, 0, winreg.KEY_WRITE | winreg.KEY_WOW64_64KEY)
+    name = 'cslv-' + 'c2' * 10
+    platform, reserved = None, False
+    try:
+        platform = WindowsL2tpProfiles()
+        if not platform.available(name): raise RuntimeError('CI profile already exists')
+        reserved = True
+        config = L2tpConfig('127.0.0.1', 'CI-fake-user', 'CI-fake-password',
+                            'CI-fake-psk', ('198.18.81.0/24',))
+        platform.create(name, config)
+        credentials = _Credentials(); credentials.size = c.sizeof(credentials); credentials.mask = 0x10
+        result = _ras().RasGetCredentialsW(str(platform.phonebook), name, c.byref(credentials))
+        if result or not credentials.mask & 0x10 or not credentials.password:
+            raise OSError(result, 'RAS PSK was not stored')
+        if credentials.password == config.psk:
+            raise AssertionError('RAS unexpectedly returned plaintext PSK')
+        c.memset(c.byref(credentials), 0, c.sizeof(credentials))
+        platform.remove(name)
+        reserved = False
+        winreg.SetValueEx(key, 'Result', 0, winreg.REG_SZ, 'ok')
+        ready()
+        stop.wait()
+    except Exception as exc:
+        winreg.SetValueEx(key, 'Result', 0, winreg.REG_SZ, type(exc).__name__ + ': ' + str(exc)[:200])
+        raise
+    finally:
+        if reserved and platform is not None:
+            try: platform.remove(name)
+            except Exception: pass
+        key.Close()
+
+
 def ci_real_wireguard_application_worker(stop, ready):
     """CI only: service runtime/IPC plus a real loopback test adapter."""
     import base64
@@ -286,7 +325,9 @@ if __name__ == "__main__":
             # Setup reports a generic failure. Never print secrets or paths.
             raise SystemExit(1)
         raise SystemExit(0)
-    if "--ci-real-wireguard-app" in sys.argv[1:]:
+    if "--ci-l2tp-profile" in sys.argv[1:]:
+        selected = ci_real_l2tp_profile_worker
+    elif "--ci-real-wireguard-app" in sys.argv[1:]:
         selected = ci_real_wireguard_application_worker
     elif "--ci-real-wireguard" in sys.argv[1:]:
         selected = ci_real_wireguard_worker

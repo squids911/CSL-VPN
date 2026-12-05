@@ -1,0 +1,31 @@
+﻿# Disposable Windows CI only; creates and deletes one all-user RAS profile.
+$ErrorActionPreference = 'Stop'
+$name = 'CslVpnClient'
+$key = 'HKLM:\SOFTWARE\CSL\VPN-Service\L2tpProfileCIOnly'
+$profile = 'cslv-' + ('c2' * 10)
+if ((Get-Service $name -ErrorAction SilentlyContinue) -or (Test-Path $key)) { throw 'Refusing to touch existing service or data' }
+if (Get-VpnConnection -Name $profile -AllUserConnection -ErrorAction SilentlyContinue) { throw 'Refusing to touch existing VPN profile' }
+$exe = (Resolve-Path 'packaging/windows/CSL-VPN-Service.exe').Path
+try {
+    New-Service -Name $name -BinaryPathName ('"' + $exe + '" --ci-l2tp-profile') -StartupType Manual | Out-Null
+    try { Start-Service -Name $name -ErrorAction Stop } catch {
+        $result = Get-ItemProperty -LiteralPath $key -Name Result -ErrorAction SilentlyContinue
+        throw ('L2TP all-user profile test failed: ' + $result.Result)
+    }
+    (Get-Service $name).WaitForStatus('Running', [TimeSpan]::FromSeconds(120))
+    $result = Get-ItemProperty -LiteralPath $key -Name Result
+    if ($result.Result -ne 'ok') { throw ('L2TP profile test failed: ' + $result.Result) }
+    if (Get-VpnConnection -Name $profile -AllUserConnection -ErrorAction SilentlyContinue) { throw 'L2TP profile not cleaned up' }
+    Stop-Service $name
+    (Get-Service $name).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
+    Write-Host 'LocalSystem all-user L2TP profile and PSK storage/cleanup: OK (no connection tested)'
+} finally {
+    $svc = Get-Service $name -ErrorAction SilentlyContinue
+    if ($svc) {
+        if ($svc.Status -ne 'Stopped') { Stop-Service $name -Force -ErrorAction SilentlyContinue }
+        & sc.exe delete $name | Out-Null
+    }
+    $entry = Get-VpnConnection -Name $profile -AllUserConnection -ErrorAction SilentlyContinue
+    if ($entry) { Remove-VpnConnection -Name $profile -AllUserConnection -Force -ErrorAction SilentlyContinue }
+    Remove-Item -LiteralPath $key -Recurse -Force -ErrorAction SilentlyContinue
+}
