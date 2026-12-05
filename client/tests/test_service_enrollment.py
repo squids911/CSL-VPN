@@ -379,3 +379,26 @@ def test_service_enrollment_against_local_demo_server(monkeypatch):
         assert password not in str(status) + str(app.snapshot())
     finally:
         app.close()
+
+
+def test_unsupported_protocol_is_rejected_before_enrollment_intent_or_api(monkeypatch):
+    from cslvpn_client.service_profile import ServiceProfileStore
+    from cslvpn_client.service_runtime import ServiceApplication
+    from cslvpn_client.settings import ClientState
+    class Driver:
+        supported_protocols = frozenset(('wireguard', 'softether-sstp'))
+        def connect(self, *_): pytest.fail('unexpected connect')
+        def disconnect(self, *_): pytest.fail('unexpected disconnect')
+        def alive(self, *_): pytest.fail('unexpected health query')
+    class Api:
+        def enroll(self, **kwargs): pytest.fail('unexpected enrollment request')
+    monkeypatch.setattr('cslvpn_client.service_runtime._service_api', lambda *a, **kw: Api())
+    journal_backend = Backend()
+    app = ServiceApplication(ServiceProfileStore(ProfileBackend(), lambda: ClientState(server='https://example.test')),
+                             EnrollmentJournal(journal_backend), tunnel_driver=Driver())
+    try:
+        with pytest.raises(RuntimeError, match='protocol unavailable'):
+            app.start_enrollment('office', 'softether-openvpn', '', '', 'secret')
+        assert journal_backend.value is None and not app._core.state.networks
+    finally:
+        app.close()

@@ -153,6 +153,17 @@ class ServiceApplication:
             # Recovery must finish before any workers can start or IPC opens.
             tunnel_driver = tunnel_driver_factory(self._tunnel_profile)
             tunnel_driver.recover()
+        # Explicit protocol capabilities prevent enrolling a device for a
+        # protocol this runtime cannot start. Existing legacy/test drivers with
+        # no declaration retain their previous all-protocol behavior.
+        supported = getattr(tunnel_driver, 'supported_protocols', None)
+        known = frozenset(PROTOCOL_BITS)
+        if supported is None:
+            self._supported_protocols = known
+        elif not isinstance(supported, (set, frozenset)) or not supported or not supported <= known:
+            raise ValueError('invalid tunnel protocol capabilities')
+        else:
+            self._supported_protocols = frozenset(supported)
         if tunnel_driver is not None:
             from .service_tunnels import TunnelController
             state = self._core.state
@@ -185,7 +196,8 @@ class ServiceApplication:
         with self._lock:
             self._require_healthy()
             profile = self._core.state.networks.get(slug)
-            if self._tunnels is None or profile is None or (enabled and not profile.enrolled):
+            if (self._tunnels is None or profile is None or
+                    (enabled and (not profile.enrolled or profile.protocol not in self._supported_protocols))):
                 raise RuntimeError('network unavailable')
             return self._tunnels.set_desired(slug, enabled)
 
@@ -233,6 +245,8 @@ class ServiceApplication:
             self._require_healthy()
             if self._journal is None or self._enrollment_jobs is None:
                 raise RuntimeError('enrollment unavailable')
+            if protocol not in self._supported_protocols:
+                raise RuntimeError('protocol unavailable')
             if slug in self._core.state.networks or len(self._core.state.networks) >= 8:
                 raise RuntimeError('network unavailable')
             server = validate_server_url(self._core.state.server)
@@ -293,7 +307,10 @@ class ServiceApplication:
         # Capture the server when starting the job, not when the thread happens
         # to run. Network IO never holds the core lock.
         server = validate_server_url(server)
-        return _public_networks(_service_api(server, timeout=5).networks())
+        result = _public_networks(_service_api(server, timeout=5).networks())
+        for item in result['networks']:
+            item['protocols'] = [p for p in item['protocols'] if p in self._supported_protocols]
+        return result
 
     def start_discovery(self):
         with self._lock:
@@ -351,7 +368,7 @@ class ServiceApplication:
             snapshot = snapshot_for_state(state)
             for item, (slug, profile) in zip(snapshot['networks'], state.networks.items()):
                 item['auto_connect_editable'] = valid_network_id(slug)
-                available = set(available_protocols(profile))
+                available = set(available_protocols(profile)) & self._supported_protocols
                 item['protocol_mask'] = sum(PROTOCOL_BITS.get(key, 0) for key in available)
                 item['network_cidr'] = _display_network_cidr(profile.network_cidr)
                 item['office_mode'] = profile.office_mode is True
@@ -411,7 +428,7 @@ class ServiceApplication:
             session = self._core.sessions.get(slug)
             if profile is None or not profile.enrolled:
                 raise RuntimeError('network unavailable')
-            if protocol not in available_protocols(profile):
+            if protocol not in self._supported_protocols or protocol not in available_protocols(profile):
                 raise RuntimeError('protocol unavailable')
             if session and (session.busy or session.status.state not in {'idle', 'error'}):
                 raise RuntimeError('network is active')

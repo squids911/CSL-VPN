@@ -440,3 +440,31 @@ def test_complete_single_network_legacy_profile_still_migrates(tmp_path):
     store = ServiceProfileStore(Backend(), lambda: load_client_state(source))
     assert store.read().networks['old'].agent_token == 'secret'
     assert store.read().networks['old'].configs['wireguard']['config'] == 'key'
+
+
+def test_runtime_protocol_capabilities_do_not_advertise_unimplemented_drivers(monkeypatch):
+    from cslvpn_client.service_runtime import ServiceApplication
+    state = fixture()
+    state.auto_connect = False
+    state.networks['office'].configs = {p: {'config': 'test'} for p in (
+        'wireguard', 'softether-sstp', 'l2tp-ipsec', 'softether-openvpn', 'softether-udp')}
+    class Driver:
+        supported_protocols = frozenset(('wireguard', 'softether-sstp', 'l2tp-ipsec'))
+        def connect(self, *_): pytest.fail('unexpected connect')
+        def disconnect(self, *_): pytest.fail('unexpected disconnect')
+        def alive(self, *_): pytest.fail('unexpected health query')
+    class Api:
+        def networks(self): return [{'slug': 'other', 'name': 'Other', 'cidr': '10.94.0.0/24',
+            'protocols': ['wireguard', 'softether-sstp', 'softether-openvpn', 'softether-udp']}]
+    monkeypatch.setattr('cslvpn_client.service_runtime._service_api', lambda *a, **kw: Api())
+    app = ServiceApplication(ServiceProfileStore(Backend(), lambda: state), tunnel_driver=Driver())
+    try:
+        assert app.snapshot()['networks'][0]['protocol_mask'] == 1 + 2 + 8
+        assert app._discover_networks('https://example.test')['networks'][0]['protocols'] == ['wireguard', 'softether-sstp']
+        with pytest.raises(RuntimeError, match='protocol unavailable'):
+            app.update_network_protocol('office', 'softether-openvpn')
+        assert app.update_network_protocol('office', 'softether-sstp') == 'softether-sstp'
+        app._core.state.networks['office'].protocol = 'softether-udp'
+        with pytest.raises(RuntimeError): app.set_tunnel_desired('office', True)
+    finally:
+        app.close()

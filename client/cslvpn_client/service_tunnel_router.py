@@ -15,6 +15,7 @@ class ProtocolTunnelRouter:
         if type(drivers) is not dict or not drivers:
             raise ValueError('invalid tunnel drivers')
         self._profile, self._drivers = profile, dict(drivers)
+        self.supported_protocols = frozenset(self._drivers)
 
     def recover(self):
         # Different protocols may share one driver/journal. Recover each once.

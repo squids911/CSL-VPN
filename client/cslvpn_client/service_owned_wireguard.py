@@ -18,6 +18,8 @@ class OwnedTunnel:
 
 
 class OwnedWireGuardDriver:
+    supported_protocols = frozenset(('wireguard',))
+
     def __init__(self, journal, platform, profile, *, check_access=None, heartbeat=None):
         self._journal = journal
         self._platform = platform
