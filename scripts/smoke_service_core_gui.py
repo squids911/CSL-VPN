@@ -57,7 +57,7 @@ else:
         assert not window.auto_connect.isChecked() and not window.auto_reconnect.isChecked()
     else:
         assert settings == {'auto_connect': True, 'auto_reconnect': True}
-        # CI fixture serves one valid response, then a failure. Neither path
+        # CI fixture serves two valid responses (including CLI), then a failure. Neither path
         # may leak fields outside the allowlist or fall back to a local core.
         window.discover()
         wait_for(lambda: 'загружен' in window.status.text(), 'discovery success not reported')

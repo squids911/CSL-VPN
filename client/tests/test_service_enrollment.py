@@ -345,3 +345,37 @@ def test_enrollment_ipc_is_strict_and_redacts_secrets(monkeypatch):
         assert request('enrollment_status', job_id='../bad')['ok'] is False
     finally:
         app.close()
+
+
+def test_service_enrollment_against_local_demo_server(monkeypatch):
+    """Exercise actual server bundle, but refuse to mutate any non-loopback server."""
+    import ipaddress
+    import os
+    import urllib.parse
+    import uuid
+    from cslvpn_client.service_profile import ServiceProfileStore
+    from cslvpn_client.service_runtime import ServiceApplication
+    from cslvpn_client.settings import ClientState
+    server = os.getenv('CSLVPN_TEST_SERVER', 'http://127.0.0.1:8000').rstrip('/')
+    parsed = urllib.parse.urlsplit(server)
+    try:
+        loopback = ipaddress.ip_address(parsed.hostname).is_loopback
+    except (ValueError, TypeError):
+        loopback = False
+    if not loopback:
+        pytest.skip('refusing to register a device on a non-loopback server')
+    profile_backend, journal_backend = ProfileBackend(), Backend()
+    store = ServiceProfileStore(profile_backend, lambda: ClientState(server=server))
+    app = ServiceApplication(store, EnrollmentJournal(journal_backend))
+    monkeypatch.setattr('cslvpn_client.settings.device_id', lambda: str(uuid.uuid4()))
+    try:
+        password = os.getenv('CSLVPN_TEST_PASSWORD', 'CSL-OFFICE-2026')
+        job = app.start_enrollment('ofis-minsk', 'wireguard', '', '', password)
+        status = wait_enrollment(app, job)
+        assert status == {'state': 'complete', 'result': {'outcome': 'complete'}}
+        profile = store.read().networks['ofis-minsk']
+        assert profile.enrolled and profile.vpn_ip in profile.configs['wireguard']['config']
+        assert app.enrollment_recovery() == {'state': 'clear'}
+        assert password not in str(status) + str(app.snapshot())
+    finally:
+        app.close()

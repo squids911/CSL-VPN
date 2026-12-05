@@ -21,10 +21,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         type(self).calls += 1
-        if type(self).calls == 2:
+        if type(self).calls == 3:
             self.send_error(503, 'test-only failure')
             return
-        if type(self).calls > 2:
+        if type(self).calls > 3:
             self.send_response(302)
             self.send_header('Location', f'http://127.0.0.1:{self.server.server_port}/redirect-target')
             self.end_headers()
@@ -47,14 +47,16 @@ class Handler(BaseHTTPRequestHandler):
             if not 1 <= length <= 4096:
                 raise ValueError('bad length')
             request = json.loads(self.rfile.read(length))
-            if (request.get('network_slug') != 'office' or request.get('protocol') != 'wireguard'
+            if (request.get('network_slug') not in {'office', 'cli-office'} or request.get('protocol') != 'wireguard'
                     or request.get('token') != 'ci-invite' or request.get('master_password') != 'ci-password'):
                 raise ValueError('bad fixture request')
         except Exception:
             self.send_error(400)
             return
-        body = json.dumps({'network': {'slug': 'office', 'name': 'Office', 'cidr': '10.93.0.0/24'},
-                           'member_id': 42, 'agent_token': 'ci-agent-secret', 'vpn_ip': '10.93.0.42',
+        slug = request['network_slug']
+        body = json.dumps({'network': {'slug': slug, 'name': 'Office' if slug == 'office' else 'CLI Office', 'cidr': '10.93.0.0/24'},
+                           'member_id': 42 if slug == 'office' else 43, 'agent_token': 'ci-agent-secret',
+                           'vpn_ip': '10.93.0.42' if slug == 'office' else '10.93.0.43',
                            'active_protocol': 'wireguard',
                            'configs': {'wireguard': {'protocol': 'wireguard', 'filename': 'office.conf',
                                                      'config': '[Interface]\nPrivateKey = ci-private-secret\n',

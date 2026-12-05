@@ -18,7 +18,7 @@ $leaseHolder = $null
 $leaseFile = Join-Path ([IO.Path]::GetTempPath()) ("cslvpn-core-lease-" + [guid]::NewGuid().ToString() + ".txt")
 $portFile = Join-Path ([IO.Path]::GetTempPath()) ("cslvpn-service-fixture-" + [guid]::NewGuid().ToString() + ".txt")
 try {
-    # Real HTTP on loopback, never the public server. One success then one
+    # Real HTTP on loopback, never the public server. Two successes then one
     # failure exercises both paths through the LocalSystem service.
     $python = (Get-Command python).Source
     $serverProc = Start-Process -FilePath $python -ArgumentList @('scripts/smoke_service_http_fixture.py', $portFile) -NoNewWindow -PassThru
@@ -108,6 +108,10 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "GUI or CLI did not route to service" }
         python scripts/check_service_pipe.py --core-only
         if ($LASTEXITCODE -ne 0) { throw "Isolated service core access control check failed" }
+        if ($iteration -eq 1) {
+            python scripts/smoke_service_cli_discovery.py
+            if ($LASTEXITCODE -ne 0) { throw "Service CLI discovery failed" }
+        }
         if ($iteration -eq 1) { python scripts/smoke_service_core_gui.py }
         else { python scripts/smoke_service_core_gui.py --restarted }
         if ($LASTEXITCODE -ne 0) { throw "Service-owned core GUI test failed" }

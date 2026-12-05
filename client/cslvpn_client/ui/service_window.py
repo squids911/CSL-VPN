@@ -49,7 +49,7 @@ class ServiceWindow(QWidget):
         layout = QVBoxLayout(body)
         scroll.setWidget(body)
         outer.addWidget(scroll)
-        notice = QLabel('Тестовый интерфейс: только настройки приложения. VPN пока не управляется службой.')
+        notice = QLabel('Тестовый интерфейс службы: настройки и регистрация. VPN пока не управляется службой.')
         notice.setWordWrap(True)
         layout.addWidget(notice)
         self.status = QLabel('Проверка службы…')

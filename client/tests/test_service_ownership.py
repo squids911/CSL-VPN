@@ -104,3 +104,51 @@ def test_managed_service_core_releases_resources_on_pipe_failure(monkeypatch):
         launcher.managed_core_worker(None, None, 'test-path')
     assert events == ['lock', ('backend', 'test-path'), 'store', 'core', 'pipe',
                       'core-close', 'backend-close', 'unlock']
+
+
+def test_service_cli_discovers_through_pipe_with_no_local_core_or_extra_fields(monkeypatch, capsys):
+    from cslvpn_client import service_pipe, service_presence
+    monkeypatch.setattr(cli, 'is_windows', lambda: True)
+    monkeypatch.setattr(service_presence, 'service_registered', lambda: True)
+    monkeypatch.setattr(service_pipe, 'query_status', lambda: {'capabilities': ['start_discovery', 'discovery_status']})
+    monkeypatch.setattr(service_pipe, 'start_service_discovery', lambda: 'a' * 32)
+    monkeypatch.setattr(service_pipe, 'service_discovery_status', lambda _id: {'state': 'complete', 'result': {
+        'networks': [{'slug': 'office', 'name': 'Office', 'cidr': '10.93.0.0/24',
+                      'protocols': ['wireguard'], 'agent_token': 'fake-secret'}], 'truncated': False}})
+    def forbidden(*_args, **_kwargs): raise AssertionError('local core accessed')
+    monkeypatch.setattr(cli.ClientState, 'load', forbidden)
+    monkeypatch.setattr(cli, 'ClientCore', forbidden)
+    assert cli.main(['--json', 'networks']) == 0
+    out = capsys.readouterr().out
+    assert 'Office' in out and 'fake-secret' not in out
+
+
+def test_service_cli_enrollment_success_and_uncertainty_never_fallback(monkeypatch, capsys):
+    from cslvpn_client import service_pipe, service_presence
+    monkeypatch.setattr(cli, 'is_windows', lambda: True)
+    monkeypatch.setattr(service_presence, 'service_registered', lambda: True)
+    monkeypatch.setattr(service_pipe, 'query_status', lambda: {'capabilities': [
+        'start_enrollment', 'enrollment_status', 'enrollment_recovery']})
+    monkeypatch.setattr(service_pipe, 'service_enrollment_recovery', lambda: {'state': 'clear'})
+    monkeypatch.setattr(service_pipe, 'start_service_enrollment', lambda *_args: 'a' * 32)
+    monkeypatch.setattr(service_pipe, 'service_enrollment_status', lambda _id: {'state': 'complete',
+                        'result': {'outcome': 'complete'}})
+    monkeypatch.setattr(service_pipe, 'query_application_snapshot', lambda: {'networks': [
+        {'slug': 'office', 'name': 'Office', 'vpn_ip': '10.93.0.4', 'protocol': 'wireguard',
+         'agent_token': 'fake-secret'}]})
+    def forbidden(*_args, **_kwargs): raise AssertionError('local core accessed')
+    monkeypatch.setattr(cli.ClientState, 'load', forbidden)
+    monkeypatch.setattr(cli, 'ClientCore', forbidden)
+    args = ['--json', 'enroll', '--network', 'office', '--password', 'fake-password']
+    assert cli.main(args) == 0
+    out = capsys.readouterr().out
+    assert '10.93.0.4' in out and 'fake-secret' not in out and 'fake-password' not in out
+    monkeypatch.setattr(service_pipe, 'service_enrollment_status', lambda _id: {'state': 'complete',
+                        'result': {'outcome': 'recovery_required'}})
+    assert cli.main(args) == 2
+    err = capsys.readouterr().err
+    assert 'Не повторяйте' in err and 'fake-password' not in err
+    monkeypatch.setattr(service_pipe, 'service_enrollment_recovery', lambda: {'state': 'recovery_required'})
+    assert cli.main(args) == 2
+    assert 'заблокирован' in capsys.readouterr().err
+    assert cli.main(['enroll', '--network', 'office', '--android']) == 2

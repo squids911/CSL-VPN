@@ -258,10 +258,14 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _run_service(args) -> int:
-    """Read-only CLI subset; never construct ClientCore or touch client.json."""
-    if args.cmd != "status" or args.server or args.debug:
+    """Supported service commands never construct ClientCore or touch client.json."""
+    if args.cmd not in {"status", "networks", "enroll"} or args.server or args.debug:
         print("Эта команда пока не поддерживается службой; локальное ядро не запускается.", file=sys.stderr)
         return 2
+    if args.cmd == 'networks':
+        return _service_networks(args)
+    if args.cmd == 'enroll':
+        return _service_enroll(args)
     from .service_pipe import query_application_snapshot, query_status
     try:
         status = query_status()
@@ -286,7 +290,7 @@ def _run_service(args) -> int:
             _print_json(rows)
         elif rows:
             for row in rows:
-                print(f"{row['name']} · {row['vpn_ip']} · {row['text']}")
+                print(f"{_safe_terminal(row['name'])} · {_safe_terminal(row['vpn_ip'])} · {row['text']}")
         else:
             print("В профиле нет сетей")
         if snapshot.get("truncated") is True:
@@ -295,6 +299,100 @@ def _run_service(args) -> int:
     except (OSError, RuntimeError, ValueError, TypeError):
         print("Служба недоступна или отказала в доступе; локальное ядро не запускается.", file=sys.stderr)
         return 2
+
+
+def _safe_terminal(value: str) -> str:
+    return ''.join(ch for ch in value if ord(ch) >= 32 and not 127 <= ord(ch) <= 159)
+
+
+def _service_networks(args) -> int:
+    from .service_pipe import query_status, start_service_discovery, service_discovery_status
+    from .service_runtime import _public_networks
+    try:
+        capabilities = query_status().get('capabilities', [])
+        if not all(item in capabilities for item in ('start_discovery', 'discovery_status')):
+            raise ValueError('discovery unavailable')
+        job_id = start_service_discovery()
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            job = service_discovery_status(job_id)
+            if job['state'] == 'error':
+                raise RuntimeError('discovery failed')
+            if job['state'] == 'complete':
+                result = job.get('result')
+                if type(result) is not dict:
+                    raise ValueError('invalid discovery result')
+                public = _public_networks(result.get('networks'))
+                rows = public['networks']
+                if args.json:
+                    _print_json(rows)
+                else:
+                    for row in rows:
+                        mark = '🔒' if row['requires_password'] else '  '
+                        print(f"{mark} {row['slug']} · {_safe_terminal(row['name'])} · {row['cidr']}")
+                if public['truncated'] or result.get('truncated') is True:
+                    print('Показана только часть сетей.', file=sys.stderr)
+                return 0
+            time.sleep(.2)
+        raise TimeoutError('discovery timed out')
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError):
+        print('Служба не смогла получить список сетей; локальное ядро не запускается.', file=sys.stderr)
+        return 2
+
+
+def _service_enroll(args) -> int:
+    from .service_pipe import (query_status, query_application_snapshot, service_enrollment_recovery,
+                               start_service_enrollment, service_enrollment_status)
+    if args.android or (args.device_os and args.device_os != 'windows'):
+        print('Регистрация Android пока не поддерживается службой.', file=sys.stderr)
+        return 2
+    try:
+        caps = query_status().get('capabilities', [])
+        if not all(name in caps for name in ('start_enrollment', 'enrollment_status', 'enrollment_recovery')):
+            raise ValueError('enrollment unavailable')
+        if service_enrollment_recovery()['state'] != 'clear':
+            print('Предыдущая регистрация требует восстановления; повторный запрос заблокирован.', file=sys.stderr)
+            return 2
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError):
+        print('Служба недоступна; локальное ядро не запускается.', file=sys.stderr)
+        return 2
+    password = args.password
+    if not password and not args.token:
+        try:
+            password = getpass.getpass('Мастер-пароль сети: ')
+        except (EOFError, OSError):
+            password = ''
+    try:
+        job_id = start_service_enrollment(args.network, args.protocol, args.token, args.email, password)
+        deadline = time.monotonic() + 35
+        while time.monotonic() < deadline:
+            job = service_enrollment_status(job_id)
+            if job['state'] == 'complete':
+                if job['result']['outcome'] != 'complete':
+                    raise RuntimeError('unknown enrollment outcome')
+                # The result is durable, even if the following display query fails.
+                try:
+                    snapshot = query_application_snapshot()
+                    item = next(row for row in snapshot['networks'] if row['slug'] == args.network)
+                    fields = {key: item.get(key, '') for key in ('name', 'vpn_ip', 'protocol')}
+                    if any(type(v) is not str or len(v) > 64 for v in fields.values()):
+                        raise ValueError('invalid snapshot')
+                    result = {'network': args.network, **fields}
+                except (OSError, RuntimeError, ValueError, KeyError, TypeError, StopIteration):
+                    result = {'network': args.network}
+                if args.json:
+                    _print_json(result)
+                else:
+                    print('Устройство зарегистрировано службой:', _safe_terminal(result['network']))
+                return 0
+            if job['state'] == 'error':
+                break
+            time.sleep(.2)
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError):
+        pass
+    print('Результат регистрации неизвестен: устройство могло быть создано на сервере. '
+          'Не повторяйте запрос; требуется восстановление.', file=sys.stderr)
+    return 2
 
 
 def _run_local(args) -> int:

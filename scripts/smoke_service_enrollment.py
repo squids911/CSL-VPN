@@ -41,8 +41,19 @@ if '--check' not in sys.argv:
     assert service_enrollment_recovery() == {'state': 'clear'}
     window.close()
     app.processEvents()
+    # Exercise the normal Windows CLI route against the same service, with no
+    # in-process core and no credentials in its output.
+    import contextlib
+    import io
+    from cslvpn_client import cli
+    output, errors = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+        rc = cli.main(['--json', 'enroll', '--network', 'cli-office', '--token', 'ci-invite', '--password', 'ci-password'])
+    assert rc == 0, errors.getvalue()
+    assert '10.93.0.43' in output.getvalue()
+    assert all(secret not in output.getvalue() + errors.getvalue() for secret in ('ci-invite', 'ci-password', 'ci-agent-secret', 'ci-private-secret'))
 snapshot = query_application_snapshot()
-assert snapshot['total_networks'] == 2
+assert snapshot['total_networks'] == 3
 network = next(item for item in snapshot['networks'] if item['slug'] == 'office')
 assert network['enrolled'] is True and network['vpn_ip'] == '10.93.0.42'
 assert network['protocol'] == 'wireguard' and network['protocol_mask'] == 1
