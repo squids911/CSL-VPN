@@ -19,6 +19,10 @@ from .service_app import snapshot_for_state
 from .settings import PROTOCOLS
 
 APP_SETTINGS = frozenset({'auto_connect', 'auto_reconnect'})
+# Protocol v1 wire-format assignments: append new bits only, never reorder or
+# reuse. GUI and service can be on different versions during an upgrade.
+PROTOCOL_BITS = {'wireguard': 1, 'softether-sstp': 2, 'softether-l2tp': 4,
+                 'l2tp-ipsec': 8, 'softether-openvpn': 16, 'softether-udp': 32}
 _NETWORK_ID = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?\Z')
 
 
@@ -188,7 +192,7 @@ class ServiceApplication:
             for item, (slug, profile) in zip(snapshot['networks'], state.networks.items()):
                 item['auto_connect_editable'] = valid_network_id(slug)
                 available = set(available_protocols(profile))
-                item['protocol_mask'] = sum(1 << i for i, (key, _label) in enumerate(PROTOCOLS) if key in available)
+                item['protocol_mask'] = sum(PROTOCOL_BITS.get(key, 0) for key in available)
                 item['network_cidr'] = _display_network_cidr(profile.network_cidr)
                 item['office_mode'] = profile.office_mode is True
                 item['office_host'] = _display_office_host(profile.office_host)

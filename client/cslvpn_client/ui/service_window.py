@@ -210,7 +210,7 @@ class ServiceWindow(QWidget):
         run_async(query, invoker=self.invoker, on_done=done, on_error=failed)
 
     def _render_networks(self, snapshot):
-        from ..service_runtime import valid_network_id
+        from ..service_runtime import PROTOCOL_BITS, valid_network_id
         while self.network_layout.count():
             item = self.network_layout.takeAt(0)
             widget = item.widget()
@@ -248,17 +248,18 @@ class ServiceWindow(QWidget):
                 info.setTextFormat(Qt.TextFormat.PlainText)
                 row_layout.addWidget(info)
             mask = network.get('protocol_mask')
-            supported = [key for i, (key, _label) in enumerate(PROTOCOLS)
-                         if type(mask) is int and 0 <= mask < (1 << len(PROTOCOLS)) and mask & (1 << i)]
+            supported = [key for key, _label in PROTOCOLS
+                         if type(mask) is int and mask >= 0 and mask & PROTOCOL_BITS.get(key, 0)]
             current = network.get('protocol')
-            if (network.get('enrolled') is True
-                    and type(current) is str and current in supported):
+            if network.get('enrolled') is True and supported:
                 protocol_row = QHBoxLayout()
                 combo = QComboBox()
                 for key, label in PROTOCOLS:
                     if key in supported:
                         combo.addItem(label, key)
-                combo.setCurrentIndex(combo.findData(current))
+                selected = combo.findData(current)
+                if selected >= 0:
+                    combo.setCurrentIndex(selected)
                 apply_protocol = QPushButton('Применить протокол')
                 apply_protocol.clicked.connect(lambda _checked=False, key=slug: self.save_protocol(key))
                 protocol_row.addWidget(combo, 1)

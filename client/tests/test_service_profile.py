@@ -341,3 +341,9 @@ def test_available_protocols_match_stored_configs_and_never_disclose_fields():
         assert app.snapshot()['networks'][0]['network_cidr'] == ''
     finally:
         app.close()
+
+
+def test_protocol_bit_assignments_are_stable_for_service_gui_upgrades():
+    from cslvpn_client.service_runtime import PROTOCOL_BITS
+    assert PROTOCOL_BITS == {'wireguard': 1, 'softether-sstp': 2, 'softether-l2tp': 4,
+                             'l2tp-ipsec': 8, 'softether-openvpn': 16, 'softether-udp': 32}
