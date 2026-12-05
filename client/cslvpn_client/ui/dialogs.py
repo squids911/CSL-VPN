@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDia
 from ..api import ApiError
 from ..settings import APP_NAME, CLIENT_VERSION, PROTOCOLS, data_dir, is_windows
 from ..office import office_address
-from ..service_pipe import set_service_preferences
+from ..service_pipe import get_service_preferences, set_service_preferences
 from ..logs import LEVEL_NAMES
 from ..tunnel import (SOFTETHER_WINDOWS_URL, WIREGUARD_WINDOWS_URL, dry_run, hidden_subprocess_kwargs,
                       is_admin, platform_banner,
@@ -463,6 +463,8 @@ class SettingsDialog(QDialog):
         self.tray.setChecked(state.minimize_to_tray)
         self.notify = QCheckBox("Показывать уведомления в трее")
         self.notify.setChecked(state.notifications)
+        self._initial_service_preferences = {"minimize_to_tray": state.minimize_to_tray,
+                                             "notifications": state.notifications}
         self.speedtest = QCheckBox("Принимать тесты скорости от участников сети")
         self.speedtest.setChecked(state.speedtest_enabled)
         for box in (self.auto_connect, self.auto_reconnect, self.tray, self.notify, self.speedtest):
@@ -545,12 +547,17 @@ class SettingsDialog(QDialog):
 
     def accept(self) -> None:
         if os.getenv("CSLVPN_EXPERIMENTAL_SERVICE") == "1":
-            changes = {"notifications": self.notify.isChecked(),
+            current = {"notifications": self.notify.isChecked(),
                        "minimize_to_tray": self.tray.isChecked()}
+            changes = {key: value for key, value in current.items()
+                       if self._initial_service_preferences.get(key) != value}
             self.setEnabled(False)
 
             def done(saved):
                 self.setEnabled(True)
+                parent = self.parent()
+                if parent is not None and hasattr(parent, "_service_preferences_changed"):
+                    parent._service_preferences_changed(saved)
                 self._accept_settings(saved)
 
             def failed(_exc):
@@ -559,8 +566,12 @@ class SettingsDialog(QDialog):
                                     "Служба недоступна: настройки не сохранены. "
                                     "Проверьте службу и права администратора.")
 
-            run_async(set_service_preferences, changes, invoker=self.invoker,
-                      on_done=done, on_error=failed)
+            if changes:
+                run_async(set_service_preferences, changes, invoker=self.invoker,
+                          on_done=done, on_error=failed)
+            else:
+                run_async(get_service_preferences, invoker=self.invoker,
+                          on_done=done, on_error=failed)
             return
         self._accept_settings()
 

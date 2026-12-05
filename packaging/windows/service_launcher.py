@@ -1,14 +1,15 @@
 """Experimental SCM lifecycle binary. Not included in the installer yet."""
 from cslvpn_client.service_host import dispatch
 from cslvpn_client.service_pipe import run_pipe
-from cslvpn_client.service_app import application_snapshot
-from cslvpn_client.service_preferences import Preferences, WindowsRegistryBackend
+from cslvpn_client.service_app import application_snapshot, load_client_state
+from cslvpn_client.service_preferences import Preferences, WindowsRegistryBackend, initial_preferences
 
 
 def worker(stop):
     backend = WindowsRegistryBackend()
     try:
-        run_pipe(stop, snapshot_provider=application_snapshot, preferences=Preferences(backend))
+        prefs = Preferences(backend, initial=lambda: initial_preferences(load_client_state()))
+        run_pipe(stop, snapshot_provider=application_snapshot, preferences=prefs)
     finally:
         backend.close()
 

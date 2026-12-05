@@ -24,11 +24,18 @@ def validate(preferences: object, *, partial: bool = False) -> dict[str, bool]:
 
 
 class Preferences:
-    def __init__(self, backend):
+    def __init__(self, backend, initial=None):
         self._backend = backend
         self._lock = threading.RLock()
         stored = backend.read()
-        self._values = validate(stored) if stored is not None else dict(DEFAULTS)
+        if stored is None:
+            # One-time migration; durable write precedes exposing the settings.
+            seed = initial() if callable(initial) else initial
+            values = validate(seed) if seed is not None else dict(DEFAULTS)
+            backend.write(values)
+            self._values = values
+        else:
+            self._values = validate(stored)
 
     def get(self) -> dict[str, bool]:
         with self._lock:
@@ -41,6 +48,12 @@ class Preferences:
             self._backend.write(updated)  # only publish after durable write succeeds
             self._values = updated
             return dict(updated)
+
+
+def initial_preferences(state) -> dict[str, bool]:
+    """Migrate only validated, non-secret UI flags from the old profile."""
+    return {name: getattr(state, name) if type(getattr(state, name, None)) is bool else default
+            for name, default in DEFAULTS.items()}
 
 
 class WindowsRegistryBackend:

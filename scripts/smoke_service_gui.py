@@ -36,6 +36,10 @@ if "--unavailable" not in sys.argv:
     original = get_service_preferences()
     assert window.state.minimize_to_tray == original["minimize_to_tray"]
     dialog = SettingsDialog(window.core, window)
+    # Another client changes notifications while this dialog is open. Saving
+    # only the changed tray flag must not undo that independent update.
+    concurrent_notification = not original["notifications"]
+    set_service_preferences({"notifications": concurrent_notification})
     dialog.tray.setChecked(not original["minimize_to_tray"])
     dialog.show()
     dialog.accept()
@@ -45,6 +49,8 @@ if "--unavailable" not in sys.argv:
         time.sleep(0.05)
     assert not dialog.isVisible(), "GUI did not save service preferences"
     assert get_service_preferences()["minimize_to_tray"] is (not original["minimize_to_tray"])
+    assert get_service_preferences()["notifications"] is concurrent_notification
+    assert window.state.notifications is concurrent_notification
     assert window.state.minimize_to_tray is (not original["minimize_to_tray"])
     set_service_preferences(original)
 window.close()

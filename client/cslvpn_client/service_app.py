@@ -20,20 +20,24 @@ def _short(value: object, maxlen: int = 64) -> str:
     return value[:maxlen] if isinstance(value, str) else ""
 
 
-def application_snapshot(path: Path | None = None) -> dict:
+def load_client_state(path: Path | None = None) -> ClientState:
+    """Read the current profile without changing it; fail closed on bad JSON."""
     path = path or data_dir() / "client.json"
     try:
         with path.open("rb") as source:
             raw = source.read(MAX_STATE_BYTES + 1)
     except FileNotFoundError:
-        state = ClientState()
-    else:
-        if len(raw) > MAX_STATE_BYTES:
-            raise ValueError("client state too large")
-        value = json.loads(raw.decode("utf-8"))
-        if not isinstance(value, dict):
-            raise ValueError("invalid client state")
-        state = ClientState.from_dict(value)
+        return ClientState()
+    if len(raw) > MAX_STATE_BYTES:
+        raise ValueError("client state too large")
+    value = json.loads(raw.decode("utf-8"))
+    if not isinstance(value, dict):
+        raise ValueError("invalid client state")
+    return ClientState.from_dict(value)
+
+
+def application_snapshot(path: Path | None = None) -> dict:
+    state = load_client_state(path)
     networks = []
     for slug, p in list(state.networks.items())[:MAX_NETWORKS]:
         protocol = p.protocol if isinstance(p.protocol, str) and p.protocol in {x[0] for x in PROTOCOLS} else ""

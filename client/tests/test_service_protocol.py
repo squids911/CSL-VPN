@@ -135,3 +135,17 @@ def test_preference_protocol_is_strict_and_returns_no_exceptions():
         result = request('set_preferences', changes=bad)
         assert result == {'ok': False, 'error': 'invalid request'}
     assert request('get_preferences', extra='secret')['ok'] is False
+
+
+def test_preferences_migrate_old_flags_once_and_remain_durable():
+    from cslvpn_client.service_preferences import Preferences, initial_preferences
+    from cslvpn_client.settings import ClientState
+    class Backend:
+        value = None
+        def read(self): return self.value
+        def write(self, value): self.value = dict(value)
+    backend = Backend()
+    old = ClientState(notifications=False, minimize_to_tray=True)
+    assert Preferences(backend, initial=initial_preferences(old)).get()['notifications'] is False
+    old.notifications = True
+    assert Preferences(backend, initial=initial_preferences(old)).get()['notifications'] is False

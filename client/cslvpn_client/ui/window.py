@@ -95,6 +95,7 @@ class MainWindow(QMainWindow):
         self._wire_core()
         self._build_ui()
         self._service_probe_running = False
+        self._service_prefs_epoch = 0
         self.service_timer = None
         if self.service_label is not None:
             self.service_timer = QTimer(self)
@@ -134,12 +135,13 @@ class MainWindow(QMainWindow):
         if self.service_label is None or self._service_probe_running or self._really_quit:
             return
         self._service_probe_running = True
+        epoch = self._service_prefs_epoch
 
         def done(result):
             self._service_probe_running = False
             if not self._really_quit:
                 prefs = result.get("preferences", {})
-                if isinstance(prefs, dict):
+                if isinstance(prefs, dict) and epoch == self._service_prefs_epoch:
                     for name in ("notifications", "minimize_to_tray"):
                         if type(prefs.get(name)) is bool:
                             setattr(self.state, name, prefs[name])
@@ -155,6 +157,13 @@ class MainWindow(QMainWindow):
                 self.service_label.setText("Экспериментальная служба: недоступна")
 
         run_async(query_service_status, invoker=self.invoker, on_done=done, on_error=failed)
+
+    def _service_preferences_changed(self, prefs: dict) -> None:
+        # Ignore older snapshots still in flight after a successful write.
+        self._service_prefs_epoch += 1
+        for name in ("notifications", "minimize_to_tray"):
+            if type(prefs.get(name)) is bool:
+                setattr(self.state, name, prefs[name])
 
     def _wire_core(self) -> None:
         events = self.core.events
