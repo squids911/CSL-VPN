@@ -16,19 +16,21 @@ def worker(stop, ready):
 
 def isolated_ci_worker(stop, ready):
     # Separate, disposable key and no tunnel operations. Never enabled in Setup.
+    from cslvpn_client.core_lease import WindowsCoreLease
     from cslvpn_client.service_profile import ServiceProfileStore, WindowsProfileBackend
     from cslvpn_client.service_runtime import ServiceApplication
 
-    profile = WindowsProfileBackend(path=r"SOFTWARE\CSL\VPN\ProfileCoreCIOnly")
-    try:
-        store = ServiceProfileStore(profile, load_client_state)
-        application = ServiceApplication(store)
+    with WindowsCoreLease():
+        profile = WindowsProfileBackend(path=r"SOFTWARE\CSL\VPN\ProfileCoreCIOnly")
         try:
-            run_pipe(stop, snapshot_provider=application.snapshot, ready=ready, application=application)
+            store = ServiceProfileStore(profile, load_client_state)
+            application = ServiceApplication(store)
+            try:
+                run_pipe(stop, snapshot_provider=application.snapshot, ready=ready, application=application)
+            finally:
+                application.close()
         finally:
-            application.close()
-    finally:
-        profile.close()
+            profile.close()
 
 
 if __name__ == "__main__":

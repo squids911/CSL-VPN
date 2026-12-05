@@ -21,7 +21,7 @@ from pathlib import Path
 
 from .api import ApiError
 from .core import ClientCore
-from .settings import APP_NAME, PROTOCOLS, ClientState, data_dir
+from .settings import APP_NAME, PROTOCOLS, ClientState, data_dir, is_windows
 from .tunnel import WIREGUARD_WINDOWS_URL, platform_banner, protocol_label
 
 WIREGUARD_HINT = f"скачайте {WIREGUARD_WINDOWS_URL} (wireguard-amd64.msi)"
@@ -240,6 +240,25 @@ def _print_speedtest(result) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if not is_windows():
+        return _run_local(args)
+    from .core_lease import CoreInUse, WindowsCoreLease
+    from .service_presence import service_registered
+    try:
+        if service_registered():
+            print("Командный режим службы ещё не реализован; локальное ядро не запускается.", file=sys.stderr)
+            return 2
+        lease = WindowsCoreLease()
+    except (CoreInUse, OSError, RuntimeError):
+        print("Не удалось проверить единственного владельца ядра CSL-VPN.", file=sys.stderr)
+        return 2
+    try:
+        return _run_local(args)
+    finally:
+        lease.close()
+
+
+def _run_local(args) -> int:
     state = ClientState.load()
     if args.server:
         state.server = args.server

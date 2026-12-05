@@ -868,15 +868,31 @@ def run(setup_only: bool = False) -> None:
     app.setStyleSheet(STYLESHEET)
     if is_windows():
         app.setFont(QFont("Segoe UI", 10))
-    if "--experimental-service-ui" in sys.argv[1:]:
-        # CI/developer-only, fail closed rather than creating a second core.
+    from ..service_presence import use_service_ui
+    if use_service_ui(is_windows(), "--experimental-service-ui" in sys.argv[1:]):
+        # A registered or inaccessible service never falls back to a local core.
+        # This interface is deliberately limited until full parity is available.
         from .service_window import ServiceWindow
         window = ServiceWindow()
         window.show()
         sys.exit(app.exec())
-    window = MainWindow(setup_only=setup_only, tray_only=tray_only)
-    if not (tray_only and window.tray is not None):
-        window.show()
-    if setup_only:
-        window.raise_()
-    sys.exit(app.exec())
+    lease = None
+    if is_windows():
+        from ..core_lease import CoreInUse, WindowsCoreLease
+        try:
+            lease = WindowsCoreLease()
+        except (CoreInUse, OSError, RuntimeError):
+            QMessageBox.warning(None, APP_NAME,
+                                "Не удалось запустить ядро: другой экземпляр работает "
+                                "или защита единственного владельца недоступна.")
+            return
+    try:
+        window = MainWindow(setup_only=setup_only, tray_only=tray_only)
+        if not (tray_only and window.tray is not None):
+            window.show()
+        if setup_only:
+            window.raise_()
+        sys.exit(app.exec())
+    finally:
+        if lease is not None:
+            lease.close()

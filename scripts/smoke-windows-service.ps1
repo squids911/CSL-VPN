@@ -13,6 +13,8 @@ New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
 $fixture = '{"server":"http://127.0.0.1:1","auto_connect":true,"notifications":true,"minimize_to_tray":false,"networks":{"test":{"slug":"test","name":"Test","member_id":1,"agent_token":"fake-service-secret","vpn_ip":"10.93.0.4","protocol":"wireguard","auto_connect":true}}}'
 Set-Content -LiteralPath $stateFile -Value $fixture -Encoding utf8NoBOM
 $serverProc = $null
+$leaseHolder = $null
+$leaseFile = Join-Path ([IO.Path]::GetTempPath()) ("cslvpn-core-lease-" + [guid]::NewGuid().ToString() + ".txt")
 $portFile = Join-Path ([IO.Path]::GetTempPath()) ("cslvpn-service-fixture-" + [guid]::NewGuid().ToString() + ".txt")
 try {
     # Real HTTP on loopback, never the public server. One success then one
@@ -33,6 +35,8 @@ try {
     New-Service -Name $name -DisplayName "CSL-VPN CI service" -BinaryPathName ('"' + $exe + '"') -StartupType Automatic | Out-Null
     $entry = Get-CimInstance Win32_Service -Filter "Name='$name'"
     if ($entry.StartMode -ne "Auto" -or $entry.StartName -notin @("LocalSystem", ".\LocalSystem")) { throw "Wrong service startup or account" }
+    python scripts/smoke_service_routing.py
+    if ($LASTEXITCODE -ne 0) { throw "GUI or CLI failed closed while registered service stopped" }
     python scripts/smoke_service_gui.py --unavailable
     if ($LASTEXITCODE -ne 0) { throw "GUI failed to report stopped service" }
     python scripts/smoke_service_spoof.py
@@ -72,11 +76,33 @@ try {
     $coreBinaryPath = '"' + $exe + '" --ci-isolated-core'
     & sc.exe config $name binPath= $coreBinaryPath | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "Could not configure isolated core test service" }
+    # Existing core blocks service startup; service must never start a second one.
+    $leaseHolder = Start-Process -FilePath $python -ArgumentList @('scripts/smoke_core_lease.py', '--hold', $leaseFile) -NoNewWindow -PassThru
+    for ($i = 0; $i -lt 100 -and -not (Test-Path -LiteralPath $leaseFile); $i++) {
+        if ($leaseHolder.HasExited) { throw "Core owner holder exited unexpectedly" }
+        Start-Sleep -Milliseconds 100
+    }
+    if (-not (Test-Path -LiteralPath $leaseFile)) { throw "Core owner holder did not start" }
+    python scripts/smoke_core_lease.py --blocked
+    if ($LASTEXITCODE -ne 0) { throw "Second owner was not blocked" }
+    & sc.exe start $name | Out-Host
+    (Get-Service -Name $name).WaitForStatus("Stopped", [TimeSpan]::FromSeconds(30))
+    $blocked = Get-CimInstance Win32_Service -Filter "Name='$name'"
+    if ($blocked.ExitCode -ne 1064) { throw "Service did not fail closed when core already owned" }
+    Stop-Process -Id $leaseHolder.Id -Force
+    $leaseHolder.WaitForExit()
+    $leaseHolder = $null
+    python scripts/smoke_core_lease.py --free
+    if ($LASTEXITCODE -ne 0) { throw "Core owner lock was not released" }
     python scripts/smoke_service_core_gui.py --unavailable
     if ($LASTEXITCODE -ne 0) { throw "Service-only GUI did not fail closed" }
     foreach ($iteration in 1..2) {
         Start-Service -Name $name
         (Get-Service -Name $name).WaitForStatus("Running", [TimeSpan]::FromSeconds(30))
+        python scripts/smoke_core_lease.py --blocked
+        if ($LASTEXITCODE -ne 0) { throw "Service did not hold core owner lock" }
+        python scripts/smoke_service_routing.py --available
+        if ($LASTEXITCODE -ne 0) { throw "GUI or CLI did not route to service" }
         python scripts/check_service_pipe.py --core-only
         if ($LASTEXITCODE -ne 0) { throw "Isolated service core access control check failed" }
         if ($iteration -eq 1) { python scripts/smoke_service_core_gui.py }
@@ -89,6 +115,8 @@ try {
     if ((Get-FileHash -LiteralPath $stateFile -Algorithm SHA256).Hash -ne $profileHash) { throw "Legacy profile changed" }
     Write-Host "Isolated service-owned core and GUI persistence across service restart: OK"
 } finally {
+    if ($leaseHolder -and -not $leaseHolder.HasExited) { Stop-Process -Id $leaseHolder.Id -Force -ErrorAction SilentlyContinue }
+    Remove-Item -LiteralPath $leaseFile -Force -ErrorAction SilentlyContinue
     if ($serverProc -and -not $serverProc.HasExited) { Stop-Process -Id $serverProc.Id -Force -ErrorAction SilentlyContinue }
     Remove-Item -LiteralPath $portFile -Force -ErrorAction SilentlyContinue
     $s = Get-Service -Name $name -ErrorAction SilentlyContinue
