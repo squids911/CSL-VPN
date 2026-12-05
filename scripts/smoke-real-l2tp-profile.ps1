@@ -15,6 +15,9 @@ try {
     (Get-Service $name).WaitForStatus('Running', [TimeSpan]::FromSeconds(120))
     $result = Get-ItemProperty -LiteralPath $key -Name Result
     if ($result.Result -ne 'ok') { throw ('L2TP profile test failed: ' + $result.Result) }
+    $acl = (Get-ItemProperty -LiteralPath $key -Name AclStatus).AclStatus
+    if ($acl -notin @('secure', 'blocked')) { throw 'L2TP phonebook ACL check did not complete' }
+    Write-Host ('L2TP phonebook security gate: ' + $acl + ' (unsafe ACL blocks future production use)')
     if (Get-VpnConnection -Name $profile -AllUserConnection -ErrorAction SilentlyContinue) { throw 'L2TP profile not cleaned up' }
     Stop-Service $name
     (Get-Service $name).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))

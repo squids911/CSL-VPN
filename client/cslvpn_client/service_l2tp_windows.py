@@ -69,6 +69,19 @@ class WindowsL2tpProfiles:
         from pathlib import Path
         self.powershell = Path(buf.value) / 'WindowsPowerShell' / 'v1.0' / 'powershell.exe'
 
+    def require_secure_phonebook(self):
+        """Conservative admission gate; never repairs the shared phonebook.
+
+        Network Configuration Operators may have write access on default
+        installations. Treat them as untrusted until an access policy explicitly
+        says otherwise. This is necessary but not sufficient for production:
+        operations still require race-free ownership and crash recovery.
+        """
+        from .service_setup_windows import _safe_object
+        _safe_object(self.phonebook, directory=False)
+        for path in list(self.phonebook.parents)[:4]:
+            _safe_object(path, directory=True)
+
     def available(self, name):
         _check_name(name)
         if not os.path.exists(self.phonebook): return True

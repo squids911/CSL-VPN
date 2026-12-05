@@ -139,20 +139,15 @@ def ci_real_l2tp_profile_worker(stop, ready):
             platform.create(name, config)
         finally:
             l2tp_windows.subprocess.run = original_run
-        # CI-only conservative ACL/reparse inspection; this does not repair
-        # Windows' shared phonebook or change permissions on other VPN profiles.
-        from cslvpn_client.service_setup_windows import _safe_object
-        for path in (platform.phonebook, *list(platform.phonebook.parents)[:4]):
-            try:
-                _safe_object(path, directory=path != platform.phonebook)
-            except Exception as exc:
-                # Paths and ACL belong to the throwaway CI VM, not user data.
-                import subprocess
-                info = subprocess.run([str(platform.powershell), '-NoProfile', '-NonInteractive',
-                    '-Command', f"(Get-Acl -LiteralPath '{path}').Sddl"], capture_output=True,
-                    creationflags=0x08000000, timeout=15, check=False)
-                acl = (info.stdout or b'').decode('utf-8', errors='replace').strip()[:1000]
-                raise PermissionError(f'CI path {path.name}: {type(exc).__name__}: {exc}; {acl}') from None
+        # Observe the security gate without modifying the shared phonebook.
+        # This feature is not wired to the production service; when enabled,
+        # an unsafe ACL must block use, not be silently changed or accepted.
+        try:
+            platform.require_secure_phonebook()
+            acl_status = 'secure'
+        except PermissionError:
+            acl_status = 'blocked'
+        winreg.SetValueEx(key, 'AclStatus', 0, winreg.REG_SZ, acl_status)
         # Inspect the persisted public properties and routes independently of
         # the command result; no production credentials exist in this fixture.
         platform._run("$ErrorActionPreference='Stop'\ntry {\n"

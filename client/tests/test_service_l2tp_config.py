@@ -85,3 +85,18 @@ def test_l2tp_profile_script_excludes_all_real_credentials(monkeypatch, tmp_path
         assert secret not in script
         assert all(secret not in str(arg) for arg in cmd)
     assert observed['kwargs']['creationflags'] == 0x08000000
+
+
+def test_security_gate_refuses_writable_shared_phonebook_without_repair(monkeypatch, tmp_path):
+    from cslvpn_client.service_l2tp_windows import WindowsL2tpProfiles
+    from cslvpn_client import service_setup_windows
+    platform = WindowsL2tpProfiles.__new__(WindowsL2tpProfiles)
+    platform.phonebook = tmp_path / 'unsafe' / 'rasphone.pbk'
+    checked = []
+    def inspect(path, *, directory):
+        checked.append((path, directory))
+        raise PermissionError('untrusted writable setup path')
+    monkeypatch.setattr(service_setup_windows, '_safe_object', inspect)
+    with pytest.raises(PermissionError): platform.require_secure_phonebook()
+    assert checked == [(platform.phonebook, False)]
+    assert not platform.phonebook.exists()
