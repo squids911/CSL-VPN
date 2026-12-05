@@ -370,6 +370,29 @@ def ci_real_l2tp_application_worker(stop, ready):
                     original_start(session, name, config)
                     slugs = [slug for slug, record in journal.entries().items() if record['name'] == name]
                     if len(slugs) != 1: raise RuntimeError('CI RAS attempt ownership mismatch')
+                    if slugs[0] == 'sstp':
+                        # CI-only numeric diagnosis: no server, username, password,
+                        # or exception text. Retrying isn't evidence of TCP reach.
+                        original_wait = session.wait_connected
+                        def traced_wait(cancel, timeout=60.0):
+                            try:
+                                return original_wait(cancel, timeout=timeout)
+                            except Exception:
+                                try:
+                                    with session._state_lock:
+                                        terminal = session._terminal
+                                    state = session._status()
+                                    fields = {'SstpRasDialError': int(session._dial_error),
+                                              'SstpRasCallbackState': int(terminal[0]) if terminal else 0xffffffff,
+                                              'SstpRasCallbackError': int(terminal[1]) if terminal else 0xffffffff,
+                                              'SstpRasStatusState': int(state[0]) if state else 0xffffffff,
+                                              'SstpRasStatusError': int(state[1]) if state else 0xffffffff}
+                                    for field, value in fields.items():
+                                        winreg.SetValueEx(key, field, 0, winreg.REG_DWORD, value)
+                                except Exception:
+                                    pass  # diagnostics cannot change cleanup behavior
+                                raise
+                        session.wait_connected = traced_wait
                     winreg.SetValueEx(key, 'Attempt-' + slugs[0], 0, winreg.REG_DWORD, 1)
                 platform.start = start
                 def factory(get_profile):

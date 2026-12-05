@@ -50,6 +50,14 @@ except AssertionError:
             print('CI tunnel state:', slug, value if value in allowed else 'unknown', flush=True)
     except Exception:
         print('CI tunnel state: unavailable', flush=True)
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, KEY, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+            for field in ('SstpRasDialError', 'SstpRasCallbackState', 'SstpRasCallbackError',
+                          'SstpRasStatusState', 'SstpRasStatusError'):
+                try: print('CI RAS:', field, winreg.QueryValueEx(key, field)[0], flush=True)
+                except FileNotFoundError: pass
+    except OSError:
+        print('CI RAS: unavailable', flush=True)
     raise
 for slug in ('native', 'soft', 'sstp'):
     assert set_service_tunnel_desired(slug, False)['desired'] is False
