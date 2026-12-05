@@ -64,6 +64,11 @@ try:
 finally:
     kernel.CloseHandle(token)
 assert status() == {'state': 'connected', 'desired': True}
+# Diagnose the service command independently of CLI translation.
+assert set_service_tunnel_desired('test', False)['desired'] is False
+wait_for(lambda: status() == {'state': 'idle', 'desired': False})
+assert set_service_tunnel_desired('test', True)['desired'] is True
+wait_for(lambda: status() == {'state': 'connected', 'desired': True})
 # Real CLI routes through the service without constructing its own core.
 from cslvpn_client import cli, core
 core.ClientCore.__init__ = lambda *a, **kw: (_ for _ in ()).throw(AssertionError('local core opened'))
