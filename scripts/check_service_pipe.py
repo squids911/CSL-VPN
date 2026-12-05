@@ -112,6 +112,37 @@ try:
     if not advapi.CreateRestrictedToken(original, 1, 1, c.byref(disabled), 0, None, 0, None,
                                          c.byref(restricted)):
         raise OSError(c.get_last_error(), "CreateRestrictedToken")
+    if isolated_core:
+        advapi.IsTokenRestricted.argtypes = [H]
+        advapi.IsTokenRestricted.restype = w.BOOL
+        print('Token has restricting SIDs:', bool(advapi.IsTokenRestricted(restricted)))
+        advapi.DuplicateToken.argtypes = [H, D, c.POINTER(H)]
+        advapi.DuplicateToken.restype = w.BOOL
+        advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [w.LPCWSTR, D, c.POINTER(c.c_void_p), c.POINTER(D)]
+        advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = w.BOOL
+        class GenericMapping(c.Structure):
+            _fields_ = [(x, D) for x in ('read', 'write', 'execute', 'all')]
+        advapi.AccessCheck.argtypes = [c.c_void_p, H, D, c.POINTER(GenericMapping), c.c_void_p, c.POINTER(D), c.POINTER(D), c.POINTER(w.BOOL)]
+        advapi.AccessCheck.restype = w.BOOL
+        token, sd = H(), c.c_void_p()
+        if not advapi.DuplicateToken(restricted, 2, c.byref(token)):
+            raise OSError(c.get_last_error(), 'DuplicateToken')
+        try:
+            acl = 'O:SYG:SYD:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x00100103;;;AU)'
+            if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(acl, 1, c.byref(sd), None):
+                raise OSError(c.get_last_error(), 'diagnostic descriptor')
+            mapping = GenericMapping(0x120089, 0x120116, 0x1200a0, 0x1f01ff)
+            privilege = c.create_string_buffer(4096)
+            size, granted, allowed = D(len(privilege)), D(), w.BOOL()
+            if not advapi.AccessCheck(sd, token, 0x100103, c.byref(mapping), privilege,
+                                      c.byref(size), c.byref(granted), c.byref(allowed)):
+                print('Synthetic AccessCheck API error:', c.get_last_error())
+            else:
+                print('Synthetic AccessCheck:', bool(allowed.value), hex(granted.value))
+        finally:
+            if sd:
+                kernel.LocalFree(sd)
+            kernel.CloseHandle(token)
     if not advapi.ImpersonateLoggedOnUser(restricted):
         raise OSError(c.get_last_error(), "ImpersonateLoggedOnUser")
     try:
