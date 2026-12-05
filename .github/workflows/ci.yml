@@ -225,6 +225,10 @@ jobs:
         shell: pwsh
         run: ./scripts/smoke-real-l2tp-profile.ps1
 
+      - name: Журнал и отмена L2TP-драйвера от SYSTEM (CI)
+        shell: pwsh
+        run: ./scripts/smoke-real-l2tp-driver.ps1
+
       - name: Реальная служба WireGuard (изолированная CI VM)
         shell: pwsh
         run: ./scripts/smoke-real-wireguard.ps1

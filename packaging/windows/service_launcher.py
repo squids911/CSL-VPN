@@ -245,6 +245,70 @@ def ci_real_l2tp_profile_worker(stop, ready):
         key.Close()
 
 
+def ci_real_l2tp_driver_worker(stop, ready):
+    """CI-only LocalSystem journal + actual RAS create/cancel/cleanup."""
+    import threading
+    import winreg
+    from types import SimpleNamespace
+    from cslvpn_client.core_lease import WindowsCoreLease
+    from cslvpn_client.service_ras_journal import RasOwnershipJournal, WindowsRasJournalBackend
+    from cslvpn_client.service_l2tp_windows import WindowsSystemL2tpProfiles
+    from cslvpn_client.service_owned_l2tp import OwnedL2tpDriver
+    from cslvpn_client.service_tunnels import TemporaryTunnelError, TunnelCleanupRequired
+    keypath = r'SOFTWARE\CSL\VPN-Service\L2tpDriverCIOnly'
+    key = winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, keypath, 0,
+                             winreg.KEY_READ | winreg.KEY_WRITE | winreg.KEY_WOW64_64KEY)
+    try:
+        with WindowsCoreLease():
+            backend = WindowsRasJournalBackend(path=keypath + r'\Journal')
+            try:
+                journal = RasOwnershipJournal(backend)
+                platform = WindowsSystemL2tpProfiles()
+                profile = SimpleNamespace(enrolled=True, protocol='l2tp-ipsec', office_mode=False,
+                    configs={'l2tp-ipsec': {'config': '[L2TP]\nServer=127.0.0.1\nUsername=CI-user\n'
+                       'Password=CI-password\nPreSharedKey=CI-psk\nAuthType=MSCHAPv2\n'}},
+                    vpn_ip='198.18.81.2', network_cidr='198.18.81.0/24', extra_routes='')
+                driver = OwnedL2tpDriver(journal, platform, lambda _: profile)
+                driver.recover()
+                cancel = threading.Event()
+                old_create, old_start = platform.create, platform.start
+                seen = []
+                def create(name, config):
+                    record = journal.entries()['ci']
+                    if record['name'] != name or record['phase'] != 'creating':
+                        raise AssertionError('create did not have durable intent')
+                    seen.append(name)
+                    old_create(name, config)
+                def start(session, name, config):
+                    record = journal.entries()['ci']
+                    if record['name'] != name or record['phase'] != 'dialing' or not record['guid']:
+                        raise AssertionError('dial did not have durable intent and identity')
+                    old_start(session, name, config)
+                    cancel.set()
+                platform.create, platform.start = create, start
+                ready()
+                try:
+                    driver.connect('ci', cancel)
+                    raise AssertionError('cancelled RAS call returned success')
+                except TemporaryTunnelError:
+                    pass
+                except TunnelCleanupRequired as exc:
+                    try: driver.disconnect('ci', exc.handle)
+                    except Exception: pass
+                    raise
+                if len(seen) != 1 or journal.entries() or platform.identity(seen[0]) is not None:
+                    raise AssertionError('RAS ownership cleanup incomplete')
+                winreg.SetValueEx(key, 'Result', 0, winreg.REG_SZ, 'ok')
+                stop.wait()
+            finally:
+                backend.close()
+    except Exception as exc:
+        winreg.SetValueEx(key, 'Result', 0, winreg.REG_SZ, type(exc).__name__ + ': ' + str(exc)[:1000])
+        raise
+    finally:
+        key.Close()
+
+
 def ci_real_wireguard_application_worker(stop, ready):
     """CI only: service runtime/IPC plus a real loopback test adapter."""
     import base64
@@ -425,7 +489,9 @@ if __name__ == "__main__":
             # Setup reports a generic failure. Never print secrets or paths.
             raise SystemExit(1)
         raise SystemExit(0)
-    if "--ci-l2tp-profile" in sys.argv[1:]:
+    if "--ci-l2tp-driver" in sys.argv[1:]:
+        selected = ci_real_l2tp_driver_worker
+    elif "--ci-l2tp-profile" in sys.argv[1:]:
         selected = ci_real_l2tp_profile_worker
     elif "--ci-real-wireguard-app" in sys.argv[1:]:
         selected = ci_real_wireguard_application_worker
