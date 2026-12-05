@@ -41,6 +41,23 @@ try {
     if ($r.Result -ne 'ok') { throw ("Tunnel teardown failed: " + $r.Result) }
     if (Get-Service -Name ('WireGuardTunnel$' + $r.TunnelName) -ErrorAction SilentlyContinue) { throw 'Test tunnel survived shutdown' }
     if (@(Get-ChildItem $dir -Force).Count -ne 0) { throw 'Encrypted configuration remained' }
+    # The actual runtime and IPC control the same real adapter. Reboot is not
+    # available here; restarting SCM tests the boot-time auto-connect path.
+    & sc.exe config $name binPath= ('"' + $exe + '" --ci-real-wireguard-app') | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw 'Could not configure real service application test' }
+    Start-Service $name
+    (Get-Service $name).WaitForStatus('Running', [TimeSpan]::FromSeconds(60))
+    python scripts/smoke_service_real_wireguard.py --disconnect
+    if ($LASTEXITCODE -ne 0) { throw 'Real tunnel IPC test failed' }
+    Stop-Service $name
+    (Get-Service $name).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(90))
+    Start-Service $name
+    (Get-Service $name).WaitForStatus('Running', [TimeSpan]::FromSeconds(60))
+    python scripts/smoke_service_real_wireguard.py
+    if ($LASTEXITCODE -ne 0) { throw 'Real tunnel did not autoconnect on service restart' }
+    Stop-Service $name
+    (Get-Service $name).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(90))
+    if (@(Get-ChildItem $dir -Force).Count -ne 0) { throw 'Encrypted app config remained' }
     Write-Host 'Real WireGuard tunnel start, crash recovery and shutdown: OK (no peer/handshake tested)'
 } finally {
     $service = Get-Service $name -ErrorAction SilentlyContinue

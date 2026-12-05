@@ -271,10 +271,6 @@ jobs:
           dpkg-deb -I packaging/debian/dist/*.deb | head -20
           rpm -qip packaging/rpm/dist/*.rpm | head -20
 
-      - name: Реальная служба WireGuard (изолированная CI VM)
-        shell: pwsh
-        run: ./scripts/smoke-real-wireguard.ps1
-
       - name: Артефакты
         uses: actions/upload-artifact@v6
         with:

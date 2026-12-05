@@ -101,6 +101,48 @@ def experimental_wireguard_worker(stop, ready):
         backend.close()
 
 
+def ci_real_wireguard_application_worker(stop, ready):
+    """CI only: service runtime/IPC plus a real loopback test adapter."""
+    import base64
+    from cslvpn_client.core_lease import WindowsCoreLease
+    from cslvpn_client.settings import ClientState, NetworkProfile
+    from cslvpn_client.service_profile import ServiceProfileStore
+    from cslvpn_client.service_runtime import ServiceApplication
+    from cslvpn_client.service_tunnel_journal import TunnelOwnershipJournal, WindowsTunnelJournalBackend
+    from cslvpn_client.service_owned_wireguard import OwnedWireGuardDriver
+    from cslvpn_client.service_wireguard_windows import WindowsWireGuardPlatform
+
+    class MemoryBackend:
+        def __init__(self): self.raw = None
+        def read(self): return self.raw
+        def write(self, raw): self.raw = raw
+        def write_durable(self, raw): self.raw = raw
+
+    private = base64.b64encode(bytes(range(1, 33))).decode()
+    public = base64.b64encode(bytes(range(33, 65))).decode()
+    config = (f'[Interface]\nPrivateKey = {private}\nAddress = 198.18.81.2/32\n'
+              f'[Peer]\nPublicKey = {public}\nAllowedIPs = 198.18.81.0/24\n'
+              'Endpoint = 127.0.0.1:51821\nPersistentKeepalive = 25\n')
+    state = ClientState(server='http://127.0.0.1:1', auto_connect=True)
+    state.networks['ci'] = NetworkProfile(slug='ci', member_id=1, agent_token='CI-fake-token',
+        vpn_ip='198.18.81.2', network_cidr='198.18.81.0/24', auto_connect=True,
+        configs={'wireguard': {'config': config}})
+    with WindowsCoreLease():
+        backend = WindowsTunnelJournalBackend(path=r'SOFTWARE\CSL\VPN-Service\WireGuardRealJournalCIOnly')
+        try:
+            journal, platform = TunnelOwnershipJournal(backend), WindowsWireGuardPlatform()
+            def factory(profile):
+                return OwnedWireGuardDriver(journal, platform, lambda slug: profile(slug)[1])
+            app = ServiceApplication(ServiceProfileStore(MemoryBackend(), lambda: state),
+                                     tunnel_driver_factory=factory)
+            try:
+                run_pipe(stop, snapshot_provider=app.snapshot, ready=ready, application=app)
+            finally:
+                app.close()
+        finally:
+            backend.close()
+
+
 def ci_real_wireguard_worker(stop, ready):
     """Disposable CI VM only: create an isolated real WireGuard adapter."""
     import base64
@@ -215,7 +257,9 @@ def ci_wireguard_storage_worker(stop, ready):
 
 
 if __name__ == "__main__":
-    if "--ci-real-wireguard" in sys.argv[1:]:
+    if "--ci-real-wireguard-app" in sys.argv[1:]:
+        selected = ci_real_wireguard_application_worker
+    elif "--ci-real-wireguard" in sys.argv[1:]:
         selected = ci_real_wireguard_worker
     elif "--ci-wireguard-storage" in sys.argv[1:]:
         selected = ci_wireguard_storage_worker
