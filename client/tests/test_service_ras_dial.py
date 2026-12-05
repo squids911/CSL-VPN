@@ -137,3 +137,10 @@ def test_668_requires_invalid_status_and_successful_absence_check():
     api.listed = False
     session.close()
     assert api.hangs == 4
+
+
+def test_literal_ras_saved_password_placeholder_is_not_used_as_a_secret():
+    api = FakeRas()
+    with pytest.raises(ValueError):
+        ras.RasDialSession(api).start('common.pbk', NAME, 'user', '*' * 16)
+    assert api.seen is None

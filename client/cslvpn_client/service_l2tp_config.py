@@ -55,8 +55,18 @@ def parse_l2tp_config(profile):
     if values.get('encryption', 'yes').lower() != 'yes':
         raise ValueError('invalid L2TP encryption')
     host = values['server']
-    if ':' in host or _endpoint(host + ':1') != host + ':1':
+    if len(host) > 128 or ':' in host or _endpoint(host + ':1') != host + ':1':
         raise ValueError('invalid L2TP server')
+    # Windows RAS field lengths count UTF-16 units, not Unicode characters.
+    # Sixteen asterisks are the documented saved-password handle, not a
+    # literal password or PSK, so accepting them could reuse stale secrets.
+    for key in ('username', 'password', 'presharedkey'):
+        try:
+            too_long = len(values[key].encode('utf-16-le', errors='strict')) // 2 > 256
+        except UnicodeError:
+            raise ValueError('invalid L2TP credential') from None
+        if too_long or (key != 'username' and values[key] == '*' * 16):
+            raise ValueError('invalid L2TP credential')
     try:
         network = ipaddress.ip_network(profile.network_cidr, strict=False)
         vpn_ip = ipaddress.ip_address(profile.vpn_ip)

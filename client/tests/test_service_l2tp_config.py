@@ -100,3 +100,45 @@ def test_security_gate_refuses_writable_shared_phonebook_without_repair(monkeypa
     with pytest.raises(PermissionError): platform.require_secure_phonebook()
     assert checked == [(platform.phonebook, False)]
     assert not platform.phonebook.exists()
+
+
+@pytest.mark.parametrize('field,value', [
+    ('Password', '*' * 16), ('PreSharedKey', '*' * 16),
+    ('Password', '😀' * 129), ('PreSharedKey', '😀' * 129),
+    ('Username', '😀' * 129), ('Server', 'a' * 60 + '.' + 'b' * 60 + '.' + 'c' * 10),
+])
+def test_ras_credential_and_address_limits_checked_before_creating_profile(field, value):
+    source = {'Password': 'fake secret', 'PreSharedKey': 'fake-key',
+              'Username': 'ci@hub', 'Server': 'v.csl.by'}[field]
+    text = TEXT.replace(field + '=' + source, field + '=' + value)
+    with pytest.raises(ValueError) as e: parse_l2tp_config(profile(text))
+    assert value not in str(e.value)
+
+
+def test_platform_rejects_ras_saved_password_sentinel_before_command(monkeypatch, tmp_path):
+    from cslvpn_client.service_l2tp_config import L2tpConfig
+    from cslvpn_client.service_l2tp_windows import WindowsL2tpProfiles
+    platform = WindowsL2tpProfiles.__new__(WindowsL2tpProfiles)
+    monkeypatch.setattr(platform, 'available', lambda _: pytest.fail('called before credential validation'))
+    for password, psk in [('*' * 16, 'valid'), ('valid', '*' * 16), ('😀' * 129, 'valid')]:
+        config = L2tpConfig('vpn.example', 'user', password, psk, ('10.93.0.0/24',))
+        with pytest.raises(ValueError): platform.create('cslv-' + 'f' * 20, config)
+
+
+def test_system_phonebook_script_has_no_all_user_switch(monkeypatch, tmp_path):
+    import base64
+    from types import SimpleNamespace
+    from cslvpn_client.service_l2tp_config import L2tpConfig
+    from cslvpn_client import service_l2tp_windows as win
+    platform = win.WindowsSystemL2tpProfiles.__new__(win.WindowsSystemL2tpProfiles)
+    platform.powershell = tmp_path / 'powershell.exe'
+    platform.phonebook = tmp_path / 'rasphone.pbk'
+    states = iter([True, False])
+    monkeypatch.setattr(platform, 'available', lambda _: next(states))
+    seen = []
+    monkeypatch.setattr(win.subprocess, 'run', lambda args, **kw: (seen.append(args) or SimpleNamespace(returncode=0)))
+    monkeypatch.setattr(win, '_ras', lambda: SimpleNamespace(RasSetCredentialsW=lambda *a: 0))
+    platform.create('cslv-' + 'f' * 20, L2tpConfig('vpn.example', 'u', 'p', 'key', ('10.93.0.0/24',)))
+    script = base64.b64decode(seen[0][-1]).decode('utf-16-le')
+    assert '-AllUserConnection' not in script
+    assert 'Add-VpnConnectionRoute' in script and '10.93.0.0/24' in script

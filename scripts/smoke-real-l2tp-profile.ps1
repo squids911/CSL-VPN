@@ -18,10 +18,11 @@ try {
     $acl = (Get-ItemProperty -LiteralPath $key -Name AclStatus).AclStatus
     if ($acl -notin @('secure', 'blocked')) { throw 'L2TP phonebook ACL check did not complete' }
     Write-Host ('L2TP phonebook security gate: ' + $acl + ' (unsafe ACL blocks future production use)')
+    if ((Get-ItemProperty -LiteralPath $key -Name SystemPhonebook).SystemPhonebook -ne 'ok') { throw 'SYSTEM phonebook test did not complete' }
     if (Get-VpnConnection -Name $profile -AllUserConnection -ErrorAction SilentlyContinue) { throw 'L2TP profile not cleaned up' }
     Stop-Service $name
     (Get-Service $name).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
-    Write-Host 'LocalSystem all-user L2TP profile and PSK storage/cleanup: OK (no connection tested)'
+    Write-Host 'LocalSystem common and private L2TP profile, routes, PSK and cancelled dial: OK (no handshake tested)'
 } finally {
     $svc = Get-Service $name -ErrorAction SilentlyContinue
     if ($svc) {

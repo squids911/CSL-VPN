@@ -63,10 +63,11 @@ def _api():
     return api
 
 
-def _credential(value):
+def _credential(value, *, password=False):
     # RAS limits strings in UTF-16 code units, not Unicode code points.
     if (type(value) is not str or not value or '\x00' in value
-            or len(value.encode('utf-16-le', errors='strict')) // 2 > 256):
+            or len(value.encode('utf-16-le', errors='strict')) // 2 > 256
+            or (password and value == '*' * 16)):
         raise ValueError('invalid RAS credential')
     return value
 
@@ -99,7 +100,7 @@ class RasDialSession:
         _check_name(name)
         if type(phonebook) is not str or not phonebook or '\x00' in phonebook:
             raise ValueError('invalid phonebook')
-        username, password = _credential(username), _credential(password)
+        username, password = _credential(username), _credential(password, password=True)
         params = _DialParams(); params.size = c.sizeof(params)
         params.entry, params.username, params.password = name, username, password
         self._started = True

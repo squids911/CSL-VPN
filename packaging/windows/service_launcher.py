@@ -184,6 +184,51 @@ def ci_real_l2tp_profile_worker(stop, ready):
             session.close(timeout=15)
         platform.remove(name)
         reserved = False
+        # Separate SYSTEM-user phonebook is evaluated only with fake secrets;
+        # unlike the common all-user PBK it is not visible to interactive users.
+        from cslvpn_client.service_l2tp_windows import WindowsSystemL2tpProfiles
+        private = WindowsSystemL2tpProfiles()
+        private_name = 'cslv-' + 'c3' * 10
+        private_owned = False
+        l2tp_windows.subprocess.run = diagnostic_run
+        try:
+            if not private.available(private_name): raise RuntimeError('CI SYSTEM VPN profile already exists')
+            private_owned = True
+            private.create(private_name, config)
+            private.require_secure_phonebook()
+            private._run("$ErrorActionPreference='Stop'\ntry {\n"
+                f"$p=Get-VpnConnection -Name '{private_name}' -ErrorAction Stop\n"
+                "if ($p.AllUserConnection -or !$p.SplitTunneling -or $p.TunnelType -ne 'L2tp' "
+                "-or $p.EncryptionLevel -ne 'Required' -or $p.AuthenticationMethod -notcontains 'MSChapv2' "
+                "-or $p.L2tpIPsecAuth -ne 'Psk' -or $p.RememberCredential) { throw 'invalid private VPN properties' }\n"
+                "if (@($p.Routes | Where-Object DestinationPrefix -eq '198.18.81.0/24').Count -ne 1) "
+                "{ throw 'missing private split route' }\nexit 0\n"
+                "} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }")
+            credentials = _Credentials(); credentials.size = c.sizeof(credentials); credentials.mask = 0x10
+            try:
+                result = _ras().RasGetCredentialsW(str(private.phonebook), private_name, c.byref(credentials))
+                if result or not credentials.mask & 0x10 or not credentials.password or credentials.password == config.psk:
+                    raise OSError(result, 'SYSTEM RAS PSK was not stored safely')
+            finally:
+                c.memset(c.byref(credentials), 0, c.sizeof(credentials))
+            private_session = RasDialSession().start(str(private.phonebook), private_name, config.username, config.password)
+            try:
+                cancel = threading.Event(); cancel.set()
+                try:
+                    private_session.wait_connected(cancel, timeout=10)
+                    raise AssertionError('cancelled SYSTEM RAS dial unexpectedly connected')
+                except TemporaryTunnelError:
+                    pass
+            finally:
+                private_session.close(timeout=15)
+            private.remove(private_name)
+            private_owned = False
+            winreg.SetValueEx(key, 'SystemPhonebook', 0, winreg.REG_SZ, 'ok')
+        finally:
+            l2tp_windows.subprocess.run = original_run
+            if private_owned:
+                try: private.remove(private_name)
+                except Exception: pass
         winreg.SetValueEx(key, 'Result', 0, winreg.REG_SZ, 'ok')
         ready()
         stop.wait()
