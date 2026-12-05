@@ -74,6 +74,25 @@ try {
     if (-not (Test-Path -LiteralPath (Join-Path $installDir 'CSL-VPN.exe'))) { throw 'Client not installed' }
     $svc = Get-CimInstance Win32_Service -Filter "Name='$name'"
     if (-not $svc -or $svc.State -ne 'Running' -or $svc.StartMode -ne 'Auto' -or $svc.StartName -notin @('LocalSystem', '.\LocalSystem')) { throw 'Setup did not install an automatic LocalSystem service' }
+    # A previous experimental RAS process may have crashed after RasDial.
+    # A WireGuard-only service must not silently bypass that ownership intent,
+    # and the elevated Setup helper must not delete a still-owned service.
+    Stop-Service -Name $name
+    (Get-Service -Name $name).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(90))
+    $rasKey = Join-Path $serviceBase 'RasOwnership'
+    if (-not (Test-Path -LiteralPath $rasKey)) { throw 'RAS safety gate did not initialize its journal' }
+    $fakeJournal = '{"version":1,"entries":{"ci":{"name":"cslv-11111111111111111111","phase":"dialing","guid":"a57c3e29-c48a-4cdc-b371-86749d2f1b10"}}}'
+    New-ItemProperty -LiteralPath $rasKey -Name 'RasOwnershipV1' -PropertyType Binary -Value ([Text.Encoding]::ASCII.GetBytes($fakeJournal)) -Force | Out-Null
+    $unexpectedStart = $false
+    try { Start-Service -Name $name -ErrorAction Stop; $unexpectedStart = $true } catch { }
+    if ($unexpectedStart) { throw 'WireGuard-only service ignored unresolved RAS ownership' }
+    $helper = Join-Path $installDir 'CSL-VPN-Service.exe'
+    $p = Start-Process -FilePath $helper -ArgumentList '--setup-uninstall' -Wait -PassThru
+    if ($p.ExitCode -eq 0 -or -not (Get-Service -Name $name -ErrorAction SilentlyContinue)) { throw 'Unresolved RAS ownership did not block uninstall' }
+    Remove-ItemProperty -LiteralPath $rasKey -Name 'RasOwnershipV1'
+    Start-Service -Name $name
+    (Get-Service -Name $name).WaitForStatus('Running', [TimeSpan]::FromSeconds(60))
+    Write-Host 'WireGuard startup and Setup cleanup reject unresolved RAS ownership: OK'
     $uninstaller = Join-Path $installDir 'unins000.exe'
     if (-not (Test-Path -LiteralPath $uninstaller)) { throw 'Uninstaller not found' }
     $p = Start-Process -FilePath $uninstaller -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -Wait -PassThru

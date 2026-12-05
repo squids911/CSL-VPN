@@ -180,3 +180,17 @@ class WindowsRasJournalBackend(WindowsRegistryBackend):
         _decode(raw)
         self._winreg.SetValueEx(self._key, VALUE, 0, self._winreg.REG_BINARY, raw)
         self._winreg.FlushKey(self._key)
+
+
+def require_no_ras_ownership(backend_factory=WindowsRasJournalBackend):
+    """Prevent a different runtime from ignoring unresolved RAS resources.
+
+    Caller holds the core lease. Unknown/corrupt journal state raises; this is
+    not a proof that an unjournaled, third-party VPN is absent.
+    """
+    backend = backend_factory()
+    try:
+        if RasOwnershipJournal(backend).entries():
+            raise RuntimeError('RAS ownership requires recovery')
+    finally:
+        backend.close()

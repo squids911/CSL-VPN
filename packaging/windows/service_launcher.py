@@ -86,6 +86,7 @@ def experimental_wireguard_worker(stop, ready):
     from cslvpn_client.service_owned_wireguard import OwnedWireGuardDriver
     from cslvpn_client.service_wireguard_windows import WindowsWireGuardPlatform
     from cslvpn_client.service_wireguard_api import WireGuardAccess
+    from cslvpn_client.service_ras_journal import require_no_ras_ownership
 
     backend = None
     try:
@@ -93,6 +94,9 @@ def experimental_wireguard_worker(stop, ready):
             nonlocal backend
             # The managed worker has already acquired the machine-wide lease.
             # Reading the journal before that point can observe stale intents.
+            # An earlier experimental multi-protocol run may have left an
+            # in-flight RAS call: never silently bypass its recovery policy.
+            require_no_ras_ownership()
             backend = WindowsTunnelJournalBackend()
             journal = TunnelOwnershipJournal(backend)
             platform = WindowsWireGuardPlatform()

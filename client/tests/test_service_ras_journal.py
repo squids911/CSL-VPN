@@ -76,3 +76,21 @@ def test_name_collision_and_duplicate_network_never_overwrite():
     b'{"version":1,"entries":{"x":{"name":"cslv-00000000000000000000","phase":"dialing","guid":null}}}'])
 def test_corrupt_journal_is_never_silently_discarded(raw):
     with pytest.raises(ValueError): _decode(raw)
+
+
+def test_other_runtime_must_not_bypass_ras_journal():
+    from cslvpn_client.service_ras_journal import require_no_ras_ownership, _encode
+    class Probe(Backend):
+        def __init__(self, raw): self.raw = raw; self.closed = False
+        def close(self): self.closed = True
+    empty = Probe(None)
+    require_no_ras_ownership(lambda: empty)
+    assert empty.closed
+    filled = Probe(_encode({'office': {'name': 'cslv-' + '1' * 20,
+                                      'phase': 'dialing', 'guid': GUID}}))
+    with pytest.raises(RuntimeError, match='requires recovery'):
+        require_no_ras_ownership(lambda: filled)
+    assert filled.closed
+    corrupt = Probe(b'{')
+    with pytest.raises(ValueError): require_no_ras_ownership(lambda: corrupt)
+    assert corrupt.closed

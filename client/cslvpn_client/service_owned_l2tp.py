@@ -49,7 +49,7 @@ class OwnedL2tpDriver:
         try:
             config = self._parser(self._profile(slug))
         except (KeyError, TypeError, ValueError):
-            raise PermanentTunnelError('invalid L2TP profile') from None
+            raise PermanentTunnelError('invalid RAS profile') from None
         if cancel.is_set(): raise TemporaryTunnelError('connection cancelled')
         if self._check_access is not None: self._check_access(slug)
         if cancel.is_set(): raise TemporaryTunnelError('connection cancelled')
@@ -75,7 +75,7 @@ class OwnedL2tpDriver:
             except Exception:
                 raise TunnelCleanupRequired(handle, retry=isinstance(exc, TemporaryTunnelError)) from None
             if isinstance(exc, (TemporaryTunnelError, AuthorizationRejected)): raise
-            raise PermanentTunnelError('L2TP connection failed') from None
+            raise PermanentTunnelError('RAS connection failed') from None
 
     def disconnect(self, slug, handle): self._cleanup(slug, handle)
 
