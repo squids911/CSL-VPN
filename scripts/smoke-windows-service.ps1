@@ -12,7 +12,22 @@ $madeDir = -not (Test-Path -LiteralPath $stateDir)
 New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
 $fixture = '{"server":"http://127.0.0.1:1","auto_connect":true,"notifications":true,"minimize_to_tray":false,"networks":{"test":{"slug":"test","name":"Test","member_id":1,"agent_token":"fake-service-secret","vpn_ip":"10.93.0.4","protocol":"wireguard","auto_connect":true}}}'
 Set-Content -LiteralPath $stateFile -Value $fixture -Encoding utf8NoBOM
+$serverProc = $null
+$portFile = Join-Path ([IO.Path]::GetTempPath()) ("cslvpn-service-fixture-" + [guid]::NewGuid().ToString() + ".txt")
 try {
+    # Real HTTP on loopback, never the public server. One success then one
+    # failure exercises both paths through the LocalSystem service.
+    $python = (Get-Command python).Source
+    $serverProc = Start-Process -FilePath $python -ArgumentList @('scripts/smoke_service_http_fixture.py', $portFile) -NoNewWindow -PassThru
+    for ($i = 0; $i -lt 100 -and -not (Test-Path -LiteralPath $portFile); $i++) {
+        if ($serverProc.HasExited) { throw "Loopback fixture exited unexpectedly" }
+        Start-Sleep -Milliseconds 100
+    }
+    if (-not (Test-Path -LiteralPath $portFile)) { throw "Loopback fixture did not start" }
+    $port = [int](Get-Content -LiteralPath $portFile -Raw)
+    if ($port -lt 1 -or $port -gt 65535) { throw "Invalid loopback fixture port" }
+    $fixture = $fixture.Replace('"server":"http://127.0.0.1:1"', ('"server":"http://127.0.0.1:' + $port + '"'))
+    Set-Content -LiteralPath $stateFile -Value $fixture -Encoding utf8NoBOM
     python scripts/smoke_profile_store.py
     if ($LASTEXITCODE -ne 0) { throw "Protected profile storage check failed" }
     New-Service -Name $name -DisplayName "CSL-VPN CI service" -BinaryPathName ('"' + $exe + '"') -StartupType Automatic | Out-Null
@@ -74,6 +89,8 @@ try {
     if ((Get-FileHash -LiteralPath $stateFile -Algorithm SHA256).Hash -ne $profileHash) { throw "Legacy profile changed" }
     Write-Host "Isolated service-owned core and GUI persistence across service restart: OK"
 } finally {
+    if ($serverProc -and -not $serverProc.HasExited) { Stop-Process -Id $serverProc.Id -Force -ErrorAction SilentlyContinue }
+    Remove-Item -LiteralPath $portFile -Force -ErrorAction SilentlyContinue
     $s = Get-Service -Name $name -ErrorAction SilentlyContinue
     if ($s) {
         if ($s.Status -ne "Stopped") { Stop-Service -Name $name -Force -ErrorAction SilentlyContinue }

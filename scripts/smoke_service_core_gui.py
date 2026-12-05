@@ -45,8 +45,12 @@ else:
         assert not window.auto_connect.isChecked() and not window.auto_reconnect.isChecked()
     else:
         assert settings == {'auto_connect': True, 'auto_reconnect': True}
-        # The CI server points to a closed loopback port. Failure must not hang
-        # the pipe or fall back to an in-process core.
+        # CI fixture serves one valid response, then a failure. Neither path
+        # may leak fields outside the allowlist or fall back to a local core.
+        window.discover()
+        wait_for(lambda: 'загружен' in window.status.text(), 'discovery success not reported')
+        assert 'Office' in window.discovery_result.text()
+        assert 'fixture-secret-must-not-leak' not in window.discovery_result.text()
         window.discover()
         wait_for(lambda: 'Не удалось загрузить' in window.status.text(), 'discovery failure not reported')
         assert query_status()['service'] == 'running'
