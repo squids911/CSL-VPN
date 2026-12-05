@@ -25,7 +25,7 @@ try {
     & sc.exe start $name | Out-Host
     (Get-Service -Name $name).WaitForStatus("Stopped", [TimeSpan]::FromSeconds(30))
     $failed = Get-CimInstance Win32_Service -Filter "Name='$name'"
-    if ($failed.Win32ExitCode -ne 1064) { throw "Invalid profile did not produce initialization failure: $($failed.Win32ExitCode)" }
+    if ($failed.ExitCode -ne 1064) { throw "Invalid profile did not produce initialization failure: $($failed.ExitCode)" }
     $reg = 'HKLM:\SOFTWARE\CSL\VPN\ServicePreferences'
     $stored = Get-ItemProperty -LiteralPath $reg -Name PreferencesV1 -ErrorAction SilentlyContinue
     if ($null -ne $stored) { throw "Failed migration published preferences" }
