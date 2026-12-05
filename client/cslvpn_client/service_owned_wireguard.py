@@ -18,10 +18,12 @@ class OwnedTunnel:
 
 
 class OwnedWireGuardDriver:
-    def __init__(self, journal, platform, profile):
+    def __init__(self, journal, platform, profile, *, check_access=None, heartbeat=None):
         self._journal = journal
         self._platform = platform
         self._profile = profile
+        self._check_access = check_access
+        self._heartbeat = heartbeat
 
     def recover(self):
         """Before starting any workers, remove only durably journaled objects.
@@ -53,6 +55,10 @@ class OwnedWireGuardDriver:
             raise PermanentTunnelError('invalid WireGuard profile') from None
         if cancel.is_set():
             raise TemporaryTunnelError('connection cancelled')
+        if self._check_access is not None:
+            self._check_access(slug)
+        if cancel.is_set():
+            raise TemporaryTunnelError('connection cancelled')
         # Availability must be an actual SCM query, not a name-prefix check.
         name = self._journal.reserve(slug, available=self._platform.available)
         handle = OwnedTunnel(name)
@@ -78,4 +84,7 @@ class OwnedWireGuardDriver:
     def alive(self, slug, handle):
         if not isinstance(handle, OwnedTunnel) or self._journal.entries().get(slug) != handle.name:
             raise RuntimeError('tunnel ownership mismatch')
-        return self._platform.alive(handle.name)
+        running = self._platform.alive(handle.name)
+        if running and self._heartbeat is not None:
+            self._heartbeat(slug)
+        return running

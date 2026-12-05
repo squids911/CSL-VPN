@@ -6,6 +6,7 @@ against the same profile: production single-owner migration is not done yet.
 """
 from __future__ import annotations
 
+import copy
 import ipaddress
 import re
 import threading
@@ -137,7 +138,7 @@ def _service_api(server: str, **kwargs) -> ServerApi:
 class ServiceApplication:
     """Own a single core and serialize all currently exposed operations."""
 
-    def __init__(self, store, enrollment_journal=None, *, tunnel_driver=None):
+    def __init__(self, store, enrollment_journal=None, *, tunnel_driver=None, tunnel_driver_factory=None):
         self._lock = threading.RLock()
         self._store = store
         self._closed = False
@@ -146,6 +147,12 @@ class ServiceApplication:
         self._jobs = DiscoveryJobs(self._discover_networks)
         self._enrollment_jobs = DiscoveryJobs(self._enroll) if enrollment_journal else None
         self._tunnels = None
+        if tunnel_driver is not None and tunnel_driver_factory is not None:
+            raise ValueError('multiple tunnel drivers')
+        if tunnel_driver_factory is not None:
+            # Recovery must finish before any workers can start or IPC opens.
+            tunnel_driver = tunnel_driver_factory(self._tunnel_profile)
+            tunnel_driver.recover()
         if tunnel_driver is not None:
             from .service_tunnels import TunnelController
             state = self._core.state
@@ -153,6 +160,16 @@ class ServiceApplication:
                         for slug, profile in state.networks.items()}
             self._tunnels = TunnelController(networks, tunnel_driver, global_auto=state.auto_connect,
                                              auto_reconnect=state.auto_reconnect)
+
+    def _tunnel_profile(self, slug):
+        # A worker operates on an immutable private copy and never holds the
+        # app lock across network, filesystem or SCM operations.
+        with self._lock:
+            self._require_healthy()
+            profile = self._core.state.networks.get(slug)
+            if profile is None:
+                raise RuntimeError('network unavailable')
+            return validate_server_url(self._core.state.server), copy.deepcopy(profile)
 
     def _require_healthy(self):
         if self._closed or not self._store.healthy:

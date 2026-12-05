@@ -16,7 +16,7 @@ def worker(stop, ready):
         backend.close()
 
 def managed_core_worker(stop, ready, registry_path, enrollment_path=None, *, local_readers=False,
-                        tunnel_driver=None):
+                        tunnel_driver=None, tunnel_driver_factory=None):
     # A simulated tunnel driver is supplied only by the disposable CI mode.
     from cslvpn_client.core_lease import WindowsCoreLease
     from cslvpn_client.service_profile import ServiceProfileStore, WindowsProfileBackend
@@ -39,6 +39,8 @@ def managed_core_worker(stop, ready, registry_path, enrollment_path=None, *, loc
                     options['enrollment_journal'] = journal
                 if tunnel_driver is not None:
                     options['tunnel_driver'] = tunnel_driver
+                if tunnel_driver_factory is not None:
+                    options['tunnel_driver_factory'] = tunnel_driver_factory
                 application = ServiceApplication(store, **options)
                 try:
                     # Reader policy is independent of enrollment support.
@@ -74,6 +76,85 @@ def experimental_managed_worker(stop, ready):
     from cslvpn_client.service_profile import PROFILE_REG_PATH
     from cslvpn_client.service_enrollment import JOURNAL_PATH
     managed_core_worker(stop, ready, PROFILE_REG_PATH, JOURNAL_PATH)
+
+
+def experimental_wireguard_worker(stop, ready):
+    # Explicit opt-in only until the real adapter/installer has passed CI.
+    from cslvpn_client.service_profile import PROFILE_REG_PATH
+    from cslvpn_client.service_enrollment import JOURNAL_PATH
+    from cslvpn_client.service_tunnel_journal import TunnelOwnershipJournal, WindowsTunnelJournalBackend
+    from cslvpn_client.service_owned_wireguard import OwnedWireGuardDriver
+    from cslvpn_client.service_wireguard_windows import WindowsWireGuardPlatform
+    from cslvpn_client.service_wireguard_api import WireGuardAccess
+
+    backend = WindowsTunnelJournalBackend()
+    try:
+        journal = TunnelOwnershipJournal(backend)
+        platform = WindowsWireGuardPlatform()
+        def factory(get_profile):
+            access = WireGuardAccess(get_profile)
+            return OwnedWireGuardDriver(journal, platform, lambda slug: get_profile(slug)[1],
+                                        check_access=access.check, heartbeat=access.heartbeat)
+        managed_core_worker(stop, ready, PROFILE_REG_PATH, JOURNAL_PATH,
+                            local_readers=True, tunnel_driver_factory=factory)
+    finally:
+        backend.close()
+
+
+def ci_real_wireguard_worker(stop, ready):
+    """Disposable CI VM only: create an isolated real WireGuard adapter."""
+    import base64
+    import os
+    import threading
+    import winreg
+    from types import SimpleNamespace
+    from cslvpn_client.core_lease import WindowsCoreLease
+    from cslvpn_client.service_tunnel_journal import TunnelOwnershipJournal, WindowsTunnelJournalBackend
+    from cslvpn_client.service_owned_wireguard import OwnedWireGuardDriver
+    from cslvpn_client.service_wireguard_windows import WindowsWireGuardPlatform
+
+    path = r'SOFTWARE\CSL\VPN-Service\WireGuardRealCIOnly'
+    journal_path = r'SOFTWARE\CSL\VPN-Service\WireGuardRealJournalCIOnly'
+    key = winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, path, 0,
+                             winreg.KEY_READ | winreg.KEY_WRITE | winreg.KEY_WOW64_64KEY)
+    try:
+        with WindowsCoreLease():
+            backend = WindowsTunnelJournalBackend(path=journal_path)
+            try:
+                journal = TunnelOwnershipJournal(backend)
+                platform = WindowsWireGuardPlatform()
+                private = base64.b64encode(bytes(range(1, 33))).decode()
+                public = base64.b64encode(bytes(range(33, 65))).decode()
+                config = (f'[Interface]\nPrivateKey = {private}\nAddress = 198.18.81.2/32\n'
+                          f'[Peer]\nPublicKey = {public}\nAllowedIPs = 198.18.81.0/24\n'
+                          'Endpoint = 127.0.0.1:51821\nPersistentKeepalive = 25\n')
+                profile = SimpleNamespace(enrolled=True, protocol='wireguard',
+                    configs={'wireguard': {'config': config}}, vpn_ip='198.18.81.2',
+                    network_cidr='198.18.81.0/24', office_mode=False, office_host='10.254.100.252')
+                driver = OwnedWireGuardDriver(journal, platform, lambda _: profile)
+                driver.recover()
+                handle = driver.connect('ci', threading.Event())
+                winreg.SetValueEx(key, 'TunnelName', 0, winreg.REG_SZ, handle.name)
+                winreg.SetValueEx(key, 'Result', 0, winreg.REG_SZ, 'ok')
+                try:
+                    crash = winreg.QueryValueEx(key, 'CrashOnce')[0]
+                except FileNotFoundError:
+                    crash = 0
+                ready()
+                if crash == 1:
+                    winreg.SetValueEx(key, 'CrashOnce', 0, winreg.REG_DWORD, 0)
+                    winreg.FlushKey(key)
+                    stop.wait(2)
+                    os._exit(99)  # intentional abrupt crash; CI restart must clean the intent
+                stop.wait()
+                driver.disconnect('ci', handle)
+            finally:
+                backend.close()
+    except Exception as exc:
+        winreg.SetValueEx(key, 'Result', 0, winreg.REG_SZ, type(exc).__name__ + ': ' + str(exc)[:200])
+        raise
+    finally:
+        key.Close()
 
 
 def ci_wireguard_storage_worker(stop, ready):
@@ -134,12 +215,16 @@ def ci_wireguard_storage_worker(stop, ready):
 
 
 if __name__ == "__main__":
-    if "--ci-wireguard-storage" in sys.argv[1:]:
+    if "--ci-real-wireguard" in sys.argv[1:]:
+        selected = ci_real_wireguard_worker
+    elif "--ci-wireguard-storage" in sys.argv[1:]:
         selected = ci_wireguard_storage_worker
     elif "--ci-simulated-tunnels" in sys.argv[1:]:
         selected = ci_simulated_tunnel_worker
     elif "--ci-isolated-core" in sys.argv[1:]:
         selected = isolated_ci_worker
+    elif "--experimental-wireguard" in sys.argv[1:]:
+        selected = experimental_wireguard_worker
     elif "--experimental-managed-core" in sys.argv[1:]:
         selected = experimental_managed_worker
     else:
