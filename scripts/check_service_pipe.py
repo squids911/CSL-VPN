@@ -74,6 +74,8 @@ advapi.CreateRestrictedToken.restype = w.BOOL
 advapi.ImpersonateLoggedOnUser.argtypes = [H]
 advapi.ImpersonateLoggedOnUser.restype = w.BOOL
 advapi.RevertToSelf.restype = w.BOOL
+advapi.CheckTokenMembership.argtypes = [H, c.c_void_p, c.POINTER(w.BOOL)]
+advapi.CheckTokenMembership.restype = w.BOOL
 original, restricted, admins = H(), H(), c.c_void_p()
 try:
     if not advapi.OpenProcessToken(kernel.GetCurrentProcess(), 0x0002 | 0x0008, c.byref(original)):
@@ -88,6 +90,17 @@ try:
         raise OSError(c.get_last_error(), "ImpersonateLoggedOnUser")
     try:
         if isolated_core:
+            for text, label in [('S-1-5-11', 'authenticated'), ('S-1-1-0', 'everyone'),
+                                ('S-1-5-32-545', 'users'), ('S-1-5-4', 'interactive')]:
+                sid, present = c.c_void_p(), w.BOOL()
+                if not advapi.ConvertStringSidToSidW(text, c.byref(sid)):
+                    raise OSError(c.get_last_error(), 'test SID conversion')
+                try:
+                    if not advapi.CheckTokenMembership(None, sid, c.byref(present)):
+                        raise OSError(c.get_last_error(), 'test group membership')
+                    print('Restricted token group', label, bool(present.value))
+                finally:
+                    kernel.LocalFree(sid)
             limited = query_status()
             assert limited['capabilities'] == ['status', 'app_snapshot']
             limited_snapshot = query_application_snapshot()
