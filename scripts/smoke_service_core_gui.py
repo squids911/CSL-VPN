@@ -59,6 +59,9 @@ else:
         window.discover()
         wait_for(lambda: 'Не удалось загрузить' in window.status.text(), 'discovery failure not reported')
         assert query_status()['service'] == 'running'
+        window.discover()
+        wait_for(lambda: 'Не удалось загрузить' in window.status.text(), 'redirect was unexpectedly followed')
+        assert 'RedirectEscaped' not in window.discovery_result.text()
         window.refresh()
         wait_for(lambda: 'Служба доступна' in window.status.text(), 'refresh after discovery error failed')
         checkbox, _button = window._network_controls['test']

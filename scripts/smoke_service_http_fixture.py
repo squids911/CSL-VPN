@@ -9,12 +9,25 @@ class Handler(BaseHTTPRequestHandler):
     calls = 0
 
     def do_GET(self):
+        if self.path == '/redirect-target':
+            body = json.dumps([{'slug': 'wrong', 'name': 'RedirectEscaped', 'cidr': '10.93.0.0/24',
+                                'protocols': ['wireguard']}]).encode()
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path != '/api/v1/networks':
             self.send_error(404)
             return
         type(self).calls += 1
-        if type(self).calls > 1:
+        if type(self).calls == 2:
             self.send_error(503, 'test-only failure')
+            return
+        if type(self).calls > 2:
+            self.send_response(302)
+            self.send_header('Location', f'http://127.0.0.1:{self.server.server_port}/redirect-target')
+            self.end_headers()
             return
         body = json.dumps([{'slug': 'office', 'name': 'Office', 'cidr': '10.93.0.0/24',
                             'protocols': ['wireguard'], 'requires_password': True,

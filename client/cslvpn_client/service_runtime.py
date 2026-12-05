@@ -112,19 +112,23 @@ def _public_networks(items: object) -> dict:
     return {'networks': result, 'truncated': len(items) > len(result)}
 
 
+def _service_api(server: str, **kwargs) -> ServerApi:
+    return ServerApi(server, follow_redirects=False, include_error_detail=False, **kwargs)
+
+
 class ServiceApplication:
     """Own a single core and serialize all currently exposed operations."""
 
     def __init__(self, store):
         self._lock = threading.RLock()
-        self._core = ClientCore(state_store=store)
+        self._core = ClientCore(state_store=store, api_factory=_service_api)
         self._jobs = DiscoveryJobs(self._discover_networks)
 
     def _discover_networks(self):
         # This read-only operation does not hold the core lock during network IO.
         with self._lock:
             server = validate_server_url(self._core.state.server)
-        return _public_networks(ServerApi(server, timeout=5).networks())
+        return _public_networks(_service_api(server, timeout=5).networks())
 
     def start_discovery(self):
         with self._lock:
@@ -151,7 +155,7 @@ class ServiceApplication:
                 return url
             if self._core.state.enrolled:
                 raise RuntimeError('server is fixed for registered networks')
-            api = ServerApi(url, log=self._core.log)
+            api = _service_api(url, log=self._core.log)
             self._core.state.server = url
             try:
                 self._core.save()

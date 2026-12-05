@@ -47,17 +47,31 @@ class _ProgressBody:
         return data
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Do not forward a service request or credentials to another URL."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 class ServerApi:
     def __init__(self, base_url: str, timeout: float = 15.0, allow_insecure: bool = False,
-                 log=None):
+                 log=None, *, follow_redirects: bool = True, include_error_detail: bool = True):
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self.log = log
+        self.follow_redirects = follow_redirects
+        self.include_error_detail = include_error_detail
         self._ctx = ssl.create_default_context()
         if allow_insecure:
             # Только для лабораторного домена с самоподписанным сертификатом.
             self._ctx.check_hostname = False
             self._ctx.verify_mode = ssl.CERT_NONE
+
+    def _open(self, request, timeout):
+        if self.follow_redirects:
+            return urllib.request.urlopen(request, timeout=timeout, context=self._ctx)
+        opener = urllib.request.build_opener(_NoRedirect(), urllib.request.HTTPSHandler(context=self._ctx))
+        return opener.open(request, timeout=timeout)
 
     # ----------------------------------------------------------------- #
     def _debug(self, message: str) -> None:
@@ -81,8 +95,7 @@ class ServerApi:
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         started = time.perf_counter()
         try:
-            with urllib.request.urlopen(req, timeout=timeout or self.timeout,
-                                        context=self._ctx) as resp:
+            with self._open(req, timeout or self.timeout) as resp:
                 body = resp.read(MAX_JSON_RESPONSE_BYTES + 1)
                 if len(body) > MAX_JSON_RESPONSE_BYTES:
                     raise ApiError("Ответ сервера слишком велик")
@@ -90,6 +103,10 @@ class ServerApi:
                             f"({(time.perf_counter() - started) * 1000:.0f} мс)")
                 return json.loads(body) if body else {}
         except urllib.error.HTTPError as exc:
+            if not self.include_error_detail:
+                exc.close()
+                self._debug(f"{method} {path} → HTTP {exc.code}")
+                raise ApiError(f"HTTP {exc.code}", exc.code) from None
             body = exc.read(4096)
             try:
                 parsed = json.loads(body)
@@ -194,7 +211,7 @@ class ServerApi:
             "User-Agent": f"cslvpn-client/{CLIENT_VERSION}",
         }, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=timeout, context=self._ctx) as resp:
+            with self._open(req, timeout) as resp:
                 import json as _json
 
                 return _json.loads(resp.read() or b"{}")
@@ -227,7 +244,7 @@ class ServerApi:
         total = 0
         started = time.perf_counter()
         try:
-            with urllib.request.urlopen(req, timeout=timeout, context=self._ctx) as resp:
+            with self._open(req, timeout) as resp:
                 while True:
                     chunk = resp.read(CHUNK)
                     if not chunk:
@@ -254,7 +271,7 @@ class ServerApi:
         }, method="POST")
         started = time.perf_counter()
         try:
-            with urllib.request.urlopen(req, timeout=timeout, context=self._ctx) as resp:
+            with self._open(req, timeout) as resp:
                 resp.read()
         except urllib.error.HTTPError as exc:
             raise ApiError(f"Тест скорости: HTTP {exc.code}", exc.code) from exc

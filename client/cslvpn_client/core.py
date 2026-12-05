@@ -83,7 +83,7 @@ class NetworkSession:
 class ClientCore:
     def __init__(self, state: ClientState | None = None, events: ClientEvents | None = None,
                  heartbeat_interval: int = 30, log: ClientLog | None = None,
-                 state_store=None):
+                 state_store=None, api_factory=None):
         if state is not None and state_store is not None:
             raise ValueError("state and state_store are mutually exclusive")
         self._state_store = state_store
@@ -91,7 +91,8 @@ class ClientCore:
         self.events = events or ClientEvents()
         self.log = log or ClientLog()
         self._log_sent_at: dict[str, float] = {}
-        self.api = ServerApi(self.state.server, log=self.log)
+        self._api_factory = api_factory or ServerApi
+        self.api = self._api_factory(self.state.server, log=self.log)
         self.heartbeat_interval = heartbeat_interval
         self.sessions: dict[str, NetworkSession] = {}
         for slug, profile in self.state.networks.items():
@@ -171,7 +172,7 @@ class ClientCore:
     # ------------------------------------------------------------------ #
     def set_server(self, url: str) -> None:
         self.state.server = url.rstrip("/")
-        self.api = ServerApi(self.state.server, log=self.log)
+        self.api = self._api_factory(self.state.server, log=self.log)
         self.save()
 
     def load_networks(self) -> list[dict]:

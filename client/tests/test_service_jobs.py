@@ -151,6 +151,7 @@ def test_server_url_validation_and_transactional_change():
     assert app.set_server('https://new.example/') == 'https://new.example'
     assert app.get_server() == 'https://new.example'
     assert app._core.api.base_url == 'https://new.example'
+    assert app._core.api.follow_redirects is False and app._core.api.include_error_detail is False
     assert ServiceProfileStore(backend, lambda: None).read().server == 'https://new.example'
     old = backend.value
     def fail(_raw): raise OSError('fake secret')
@@ -207,3 +208,41 @@ def test_discovery_result_fits_bounded_ipc_frame():
     result = response_for(request, application=Application())
     assert len(result) <= MAX_MESSAGE
     assert json.loads(result)['ok'] is True
+
+
+def test_service_http_does_not_forward_redirect_or_server_error_details():
+    redirected = []
+    class Target(BaseHTTPRequestHandler):
+        def do_GET(self):
+            redirected.append(self.headers.get('Authorization'))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{}')
+        def log_message(self, *_args): pass
+    target = ThreadingHTTPServer(('127.0.0.1', 0), Target)
+    target_thread = threading.Thread(target=target.serve_forever, daemon=True)
+    target_thread.start()
+    class Redirect(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header('Location', f'http://127.0.0.1:{target.server_port}/stolen')
+            self.end_headers()
+            self.wfile.write(b'{"detail":"fake-password-must-not-leak"}')
+        def log_message(self, *_args): pass
+    redirect = ThreadingHTTPServer(('127.0.0.1', 0), Redirect)
+    redirect_thread = threading.Thread(target=redirect.serve_forever, daemon=True)
+    redirect_thread.start()
+    try:
+        url = f'http://127.0.0.1:{redirect.server_port}'
+        api = ServerApi(url, follow_redirects=False, include_error_detail=False)
+        with pytest.raises(ApiError) as exc:
+            api._request('GET', '/api/v1/me', token='fake-agent-token')
+        assert exc.value.status == 302 and 'fake-password' not in str(exc.value)
+        assert redirected == []
+    finally:
+        redirect.shutdown()
+        redirect.server_close()
+        target.shutdown()
+        target.server_close()
+        redirect_thread.join(timeout=2)
+        target_thread.join(timeout=2)
