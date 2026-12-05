@@ -63,3 +63,42 @@ def test_failed_tunnel_cleanup_prevents_service_removal():
     p.cleanup_tunnels = failure
     with pytest.raises(OSError): ServiceSetup(p).uninstall()
     assert p.state == 'stopped' and 'delete' not in p.calls
+
+
+def test_windows_uninstall_guard_blocks_ras_before_wireguard_cleanup(monkeypatch):
+    from cslvpn_client import core_lease, service_ras_journal, service_tunnel_journal
+    from cslvpn_client.service_setup_windows import WindowsServiceSetup
+    calls = []
+    class Lease:
+        def __enter__(self): calls.append('lease'); return self
+        def __exit__(self, *args): calls.append('release')
+    class Backend:
+        def __init__(self): calls.append('ras-open')
+        def read(self):
+            return service_ras_journal._encode({'office': {'name': 'cslv-' + 'f' * 20,
+                'phase': 'dialing', 'guid': 'a57c3e29-c48a-4cdc-b371-86749d2f1b10'}})
+        def close(self): calls.append('ras-close')
+    monkeypatch.setattr(core_lease, 'WindowsCoreLease', Lease)
+    monkeypatch.setattr(service_ras_journal, 'WindowsRasJournalBackend', Backend)
+    monkeypatch.setattr(service_tunnel_journal, 'WindowsTunnelJournalBackend',
+                        lambda: pytest.fail('WireGuard cleanup ran before RAS safety gate'))
+    platform = WindowsServiceSetup.__new__(WindowsServiceSetup)
+    with pytest.raises(SetupError, match='LocalSystem recovery'):
+        platform.cleanup_tunnels()
+    assert calls == ['lease', 'ras-open', 'ras-close', 'release']
+
+
+def test_windows_uninstall_guard_fails_closed_on_corrupt_ras_journal(monkeypatch):
+    from cslvpn_client import core_lease, service_ras_journal, service_tunnel_journal
+    from cslvpn_client.service_setup_windows import WindowsServiceSetup
+    class Lease:
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+    class Backend:
+        def read(self): return b'bad'
+        def close(self): pass
+    monkeypatch.setattr(core_lease, 'WindowsCoreLease', Lease)
+    monkeypatch.setattr(service_ras_journal, 'WindowsRasJournalBackend', Backend)
+    monkeypatch.setattr(service_tunnel_journal, 'WindowsTunnelJournalBackend',
+                        lambda: pytest.fail('WireGuard cleanup ran despite bad RAS journal'))
+    with pytest.raises(ValueError): WindowsServiceSetup.__new__(WindowsServiceSetup).cleanup_tunnels()
