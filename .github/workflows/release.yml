@@ -59,9 +59,25 @@ jobs:
       - name: Сборка
         shell: pwsh
         run: ./scripts/build-client-windows.ps1 -Version "${{ needs.version.outputs.version }}" -ServerUrl "https://v.csl.by"
+      - name: Проверка Setup и сохранения профиля
+        shell: pwsh
+        run: ./scripts/smoke-setup-preserve.ps1
       - name: Проверка SCM-службы Windows
         shell: pwsh
         run: ./scripts/smoke-windows-service.ps1
+      - name: Проверка SYSTEM RAS и управления через IPC
+        shell: pwsh
+        run: |
+          ./scripts/smoke-real-l2tp-profile.ps1
+          ./scripts/smoke-real-l2tp-driver.ps1
+          ./scripts/smoke-real-l2tp-app.ps1
+      - name: Проверка реального адаптера WireGuard без handshake
+        shell: pwsh
+        run: ./scripts/smoke-real-wireguard.ps1
+      - name: Проверка наличия Setup.exe
+        shell: pwsh
+        run: |
+          if (@(Get-ChildItem 'packaging/windows/dist/CSL-VPN-Setup-*.exe').Count -ne 1) { throw 'Setup.exe missing or ambiguous' }
       - name: Артефакты Windows
         uses: actions/upload-artifact@v6
         with:
@@ -125,8 +141,19 @@ jobs:
             **Ubuntu 24.04/26.04** — `cslvpn-client_<версия>_amd64.deb`
             **Rocky Linux 9/10** — `cslvpn-client-<версия>-*.rpm`
 
-            Клиент подключается к `https://v.csl.by`. При первом запуске: выбор сети из
-            списка, мастер-пароль сети, протокол (WireGuard / SSTP / L2TP/IPsec / OpenVPN).
-            Нативный L2TP/IPsec работает без установки дополнительного ПО.
+            **Ограничения службы Windows:** Setup устанавливает службу для WireGuard,
+            SSTP и L2TP/IPsec. OpenVPN и SoftEther UDP в службе **ещё не поддерживаются**;
+            выбор этих протоколов отключён. Служебный интерфейс ограничен по сравнению
+            с прежним. Закройте старые экземпляры клиента перед обновлением.
+
+            Реальные VPN handshake и трафик для этой сборки, а также запуск до входа
+            после физической перезагрузки не проверены. При неопределённом состоянии
+            RAS после сбоя служба может заблокировать запуск/удаление до восстановления;
+            автоматического инструмента восстановления пока нет. Перед массовой
+            установкой проверьте обновление на отдельной машине и сохраните старый
+            установщик и резервные копии профилей.
+
+            Клиент подключается к `https://v.csl.by`. Нативные SSTP и L2TP/IPsec
+            используют Windows RAS и не требуют SoftEther VPN Client.
           files: |
             dist/*
