@@ -23,7 +23,10 @@ def isolated_ci_worker(stop, ready):
     try:
         store = ServiceProfileStore(profile, load_client_state)
         application = ServiceApplication(store)
-        run_pipe(stop, snapshot_provider=application.snapshot, ready=ready, application=application)
+        try:
+            run_pipe(stop, snapshot_provider=application.snapshot, ready=ready, application=application)
+        finally:
+            application.close()
     finally:
         profile.close()
 

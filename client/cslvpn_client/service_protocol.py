@@ -37,6 +37,8 @@ def response_for(data: bytes, snapshot_provider=None, preferences=None, applicat
             required |= {"changes"}
         elif method == "set_network_auto_connect":
             required |= {"slug", "enabled"}
+        elif method == "discovery_status":
+            required |= {"job_id"}
         if set(value) != required:
             raise ValueError("bad arguments")
         if method == "status":
@@ -44,7 +46,8 @@ def response_for(data: bytes, snapshot_provider=None, preferences=None, applicat
             if preferences:
                 capabilities += ["get_preferences", "set_preferences"]
             if application:
-                capabilities += ["get_app_settings", "set_app_settings", "set_network_auto_connect"]
+                capabilities += ["get_app_settings", "set_app_settings", "set_network_auto_connect",
+                                 "start_discovery", "discovery_status"]
             result = {"ok": True, "version": PROTOCOL_VERSION,
                       "service": "running", "capabilities": capabilities}
         elif method == "app_snapshot" and snapshot_provider:
@@ -55,6 +58,19 @@ def response_for(data: bytes, snapshot_provider=None, preferences=None, applicat
                 result = {"ok": True, "version": PROTOCOL_VERSION, "app": app}
             except Exception:
                 result = {"ok": False, "error": "application state unavailable"}
+        elif method == "start_discovery" and application:
+            try:
+                result = {"ok": True, "version": PROTOCOL_VERSION, "job_id": application.start_discovery()}
+            except Exception:
+                result = {"ok": False, "error": "discovery unavailable"}
+        elif method == "discovery_status" and application:
+            try:
+                result = {"ok": True, "version": PROTOCOL_VERSION,
+                          "job": application.discovery_status(value["job_id"])}
+            except ValueError:
+                raise
+            except Exception:
+                result = {"ok": False, "error": "discovery unavailable"}
         elif method == "set_network_auto_connect" and application:
             try:
                 network = application.update_network_auto_connect(value["slug"], value["enabled"])

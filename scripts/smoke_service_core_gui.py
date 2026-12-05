@@ -45,6 +45,14 @@ else:
         assert not window.auto_connect.isChecked() and not window.auto_reconnect.isChecked()
     else:
         assert settings == {'auto_connect': True, 'auto_reconnect': True}
+        # The CI server points to a closed loopback port. Failure must not hang
+        # the pipe or fall back to an in-process core.
+        window.discover()
+        wait_for(lambda: 'Не удалось загрузить' in window.status.text(), 'discovery failure not reported')
+        assert query_status()['service'] == 'running'
+        window.refresh()
+        wait_for(lambda: 'Служба доступна' in window.status.text(), 'refresh after discovery error failed')
+        checkbox, _button = window._network_controls['test']
         assert checkbox.isChecked()
         checkbox.setChecked(False)
         window.save_network('test')

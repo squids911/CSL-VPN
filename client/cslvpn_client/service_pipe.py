@@ -219,7 +219,8 @@ def _verify_server(handle, kernel, advapi) -> None:
         kernel.CloseHandle(process)
 
 
-def _query(method: str, timeout: float = 3.0, changes=None, *, slug=None, enabled=None) -> dict:
+def _query(method: str, timeout: float = 3.0, changes=None, *, slug=None, enabled=None,
+           job_id=None) -> dict:
     """Query an authenticated local service. Call outside the GUI thread."""
     kernel, advapi = _win()
     deadline = time.monotonic() + max(0.1, min(timeout, 10.0))
@@ -243,6 +244,8 @@ def _query(method: str, timeout: float = 3.0, changes=None, *, slug=None, enable
         if slug is not None:
             request_data["slug"] = slug
             request_data["enabled"] = enabled
+        if job_id is not None:
+            request_data["job_id"] = job_id
         request = json.dumps(request_data, separators=(",", ":")).encode("utf-8")
         if len(request) > MAX_MESSAGE:
             raise ValueError("service request too large")
@@ -320,3 +323,23 @@ def set_service_network_auto_connect(slug: str, enabled: bool, timeout: float = 
             or type(network["auto_connect"]) is not bool):
         raise ValueError("invalid service network setting")
     return network["auto_connect"]
+
+
+def start_service_discovery(timeout: float = 3.0) -> str:
+    result = _query("start_discovery", timeout)
+    job_id = result.get("job_id")
+    if (type(job_id) is not str or len(job_id) != 32
+            or any(ch not in '0123456789abcdef' for ch in job_id)):
+        raise ValueError("invalid service job identifier")
+    return job_id
+
+
+def service_discovery_status(job_id: str, timeout: float = 3.0) -> dict:
+    if (type(job_id) is not str or len(job_id) != 32
+            or any(ch not in '0123456789abcdef' for ch in job_id)):
+        raise ValueError("invalid service job identifier")
+    result = _query("discovery_status", timeout, job_id=job_id)
+    job = result.get("job")
+    if not isinstance(job, dict) or job.get("state") not in {"running", "complete", "error"}:
+        raise ValueError("invalid service job status")
+    return job

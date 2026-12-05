@@ -12,6 +12,7 @@ from typing import Any
 from .settings import CLIENT_VERSION
 
 CHUNK = 64 * 1024
+MAX_JSON_RESPONSE_BYTES = 4 * 1024 * 1024
 
 
 class ApiError(RuntimeError):
@@ -82,12 +83,14 @@ class ServerApi:
         try:
             with urllib.request.urlopen(req, timeout=timeout or self.timeout,
                                         context=self._ctx) as resp:
-                body = resp.read()
+                body = resp.read(MAX_JSON_RESPONSE_BYTES + 1)
+                if len(body) > MAX_JSON_RESPONSE_BYTES:
+                    raise ApiError("Ответ сервера слишком велик")
                 self._debug(f"{method} {path} → {resp.status} "
                             f"({(time.perf_counter() - started) * 1000:.0f} мс)")
                 return json.loads(body) if body else {}
         except urllib.error.HTTPError as exc:
-            body = exc.read()
+            body = exc.read(4096)
             try:
                 parsed = json.loads(body)
                 detail = parsed.get("detail") or parsed

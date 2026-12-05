@@ -5,11 +5,14 @@ It fails closed when the experimental service is unavailable.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QTimer
+import time
+
+from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from ..service_pipe import (get_service_app_settings, query_application_snapshot,
-                            set_service_app_settings, set_service_network_auto_connect)
+                            set_service_app_settings, set_service_network_auto_connect,
+                            start_service_discovery, service_discovery_status)
 from .dialogs import Invoker, run_async
 
 
@@ -41,6 +44,13 @@ class ServiceWindow(QWidget):
         self.refresh_button = QPushButton('Обновить')
         layout.addWidget(self.save_button)
         layout.addWidget(self.refresh_button)
+        self.discover_button = QPushButton('Найти сети на сервере')
+        self.discovery_result = QLabel('')
+        self.discovery_result.setTextFormat(Qt.TextFormat.PlainText)
+        self.discovery_result.setWordWrap(True)
+        layout.addWidget(self.discover_button)
+        layout.addWidget(self.discovery_result)
+        self.discover_button.clicked.connect(self.discover)
         self.save_button.clicked.connect(self.save)
         self.refresh_button.clicked.connect(self.refresh)
         self._enable(False)
@@ -51,6 +61,7 @@ class ServiceWindow(QWidget):
         self.auto_reconnect.setEnabled(enabled)
         self.save_button.setEnabled(enabled)
         self.refresh_button.setEnabled(enabled)
+        self.discover_button.setEnabled(enabled)
         for checkbox, button in self._network_controls.values():
             checkbox.setEnabled(enabled)
             button.setEnabled(enabled)
@@ -102,6 +113,46 @@ class ServiceWindow(QWidget):
             self._enable(True)
         run_async(set_service_app_settings, changes, invoker=self.invoker,
                   on_done=done, on_error=self._failed)
+
+    def discover(self):
+        if self._closed or self._busy:
+            return
+        self._busy = True
+        self._enable(False)
+        self.status.setText('Загрузка сетей…')
+        def query():
+            job_id = start_service_discovery()
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                job = service_discovery_status(job_id)
+                if job['state'] == 'complete':
+                    return job.get('result')
+                if job['state'] == 'error':
+                    raise RuntimeError('discovery failed')
+                time.sleep(0.2)
+            raise TimeoutError('discovery timed out')
+        def done(result):
+            if self._closed:
+                return
+            if not isinstance(result, dict) or not isinstance(result.get('networks'), list):
+                self._failed(None)
+                return
+            lines = []
+            for network in result['networks'][:8]:
+                if isinstance(network, dict):
+                    lines.append(f"{network.get('name', '')} · {network.get('cidr', '')}")
+            if result.get('truncated') is True:
+                lines.append('Показана только часть сетей.')
+            self.discovery_result.setText('\n'.join(lines) if lines else 'Нет доступных сетей.')
+            self.status.setText('Список сетей загружен службой.')
+            self._busy = False
+            self._enable(True)
+        def failed(_error):
+            if not self._closed:
+                self._busy = False
+                self.status.setText('Не удалось загрузить список сетей. Проверьте сервер.')
+                self._enable(True)
+        run_async(query, invoker=self.invoker, on_done=done, on_error=failed)
 
     def _render_networks(self, snapshot):
         from ..service_runtime import valid_network_id
