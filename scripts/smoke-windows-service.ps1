@@ -6,6 +6,8 @@ if (Get-Service -Name $name -ErrorAction SilentlyContinue) { throw "Test service
 if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\Preferences') { throw "Refusing to overwrite existing service preferences" }
 if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\CoreCIOnly') { throw "Refusing to overwrite existing service core test profile" }
 if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\EnrollmentCoreCIOnly') { throw "Refusing to overwrite existing test journal" }
+if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\Profile') { throw "Refusing to overwrite managed service profile" }
+if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\Enrollment') { throw "Refusing to overwrite managed enrollment journal" }
 $stateDir = Join-Path $env:ProgramData "CSL-VPN"
 $stateFile = Join-Path $stateDir "client.json"
 if (Test-Path -LiteralPath $stateFile) { throw "Refusing to overwrite an existing client profile" }
@@ -151,6 +153,20 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Service network removal did not persist" }
     Stop-Service -Name $name
     (Get-Service -Name $name).WaitForStatus("Stopped", [TimeSpan]::FromSeconds(30))
+    # Exercise the explicitly experimental managed mode against fresh registry
+    # keys in the disposable CI VM. It remains SYSTEM/admin-only and is not
+    # installed by Setup; don't start any network or tunnel operations.
+    $managedBinaryPath = '"' + $exe + '" --experimental-managed-core'
+    & sc.exe config $name binPath= $managedBinaryPath | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "Could not configure experimental managed mode" }
+    foreach ($iteration in 1..2) {
+        Start-Service -Name $name
+        (Get-Service -Name $name).WaitForStatus("Running", [TimeSpan]::FromSeconds(30))
+        python scripts/check_service_pipe.py --managed-only
+        if ($LASTEXITCODE -ne 0) { throw "Managed service mode access check failed" }
+        Stop-Service -Name $name
+        (Get-Service -Name $name).WaitForStatus("Stopped", [TimeSpan]::FromSeconds(30))
+    }
     if ((Get-FileHash -LiteralPath $stateFile -Algorithm SHA256).Hash -ne $profileHash) { throw "Legacy profile changed" }
     Write-Host "Isolated service-owned core and GUI persistence across service restart: OK"
 } finally {
@@ -168,6 +184,8 @@ try {
     Remove-Item -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\Preferences' -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\CoreCIOnly' -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\EnrollmentCoreCIOnly' -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\Profile' -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\Enrollment' -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $stateFile -Force -ErrorAction SilentlyContinue
     if ($madeDir) { Remove-Item -LiteralPath $stateDir -ErrorAction SilentlyContinue }
 }

@@ -14,7 +14,7 @@ def worker(stop, ready):
     finally:
         backend.close()
 
-def managed_core_worker(stop, ready, registry_path, enrollment_path=None):
+def managed_core_worker(stop, ready, registry_path, enrollment_path=None, *, local_readers=False):
     # No tunnel or automatic network operation is enabled yet.
     from cslvpn_client.core_lease import WindowsCoreLease
     from cslvpn_client.service_profile import ServiceProfileStore, WindowsProfileBackend
@@ -34,13 +34,10 @@ def managed_core_worker(stop, ready, registry_path, enrollment_path=None):
                     journal = None
                 application = ServiceApplication(store, enrollment_journal=journal) if journal is not None else ServiceApplication(store)
                 try:
-                    # Broader local read-only access is enabled in isolated CI
-                    # only; deployment policy and GUI control are unfinished.
-                    if enrollment_path is not None:
-                        run_pipe(stop, snapshot_provider=application.snapshot, ready=ready,
-                                 application=application, local_readers=True)
-                    else:
-                        run_pipe(stop, snapshot_provider=application.snapshot, ready=ready, application=application)
+                    # Reader policy is independent of enrollment support.
+                    # Only isolated CI explicitly opts into broader access.
+                    run_pipe(stop, snapshot_provider=application.snapshot, ready=ready,
+                             application=application, local_readers=local_readers)
                 finally:
                     application.close()
             finally:
@@ -53,14 +50,15 @@ def managed_core_worker(stop, ready, registry_path, enrollment_path=None):
 def isolated_ci_worker(stop, ready):
     # Never use the real profile key in CI.
     managed_core_worker(stop, ready, r"SOFTWARE\CSL\VPN-Service\CoreCIOnly",
-                        r"SOFTWARE\CSL\VPN-Service\EnrollmentCoreCIOnly")
+                        r"SOFTWARE\CSL\VPN-Service\EnrollmentCoreCIOnly", local_readers=True)
 
 
 def experimental_managed_worker(stop, ready):
     # Explicit developer-only opt-in; not registered by Setup and not ready for
     # deployment. Older client versions must be stopped before migration.
     from cslvpn_client.service_profile import PROFILE_REG_PATH
-    managed_core_worker(stop, ready, PROFILE_REG_PATH)
+    from cslvpn_client.service_enrollment import JOURNAL_PATH
+    managed_core_worker(stop, ready, PROFILE_REG_PATH, JOURNAL_PATH)
 
 
 if __name__ == "__main__":

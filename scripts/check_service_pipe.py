@@ -19,18 +19,19 @@ for attempt in range(60):
             raise
         time.sleep(0.2)
 isolated_core = "--core-only" in sys.argv
+managed_core = isolated_core or "--managed-only" in sys.argv
 capabilities = (["status", "app_snapshot", "get_app_settings", "set_app_settings", "set_network_auto_connect",
                  "start_discovery", "discovery_status", "get_server", "set_server", "set_network_office",
                  "set_network_protocol", "remove_inactive_network", "start_enrollment", "enrollment_status", "enrollment_recovery",
                  "acknowledge_saved_enrollment"]
-                if isolated_core else ["status", "app_snapshot", "get_preferences", "set_preferences"])
+                if managed_core else ["status", "app_snapshot", "get_preferences", "set_preferences"])
 assert status == {"ok": True, "version": 1, "service": "running", "capabilities": capabilities}
 print("Authenticated local health channel: OK")
 snapshot = query_application_snapshot()
 assert snapshot["total_networks"] == 1 and snapshot["networks"][0]["slug"] == "test"
 assert "fake-service-secret" not in str(snapshot)
 print("Read-only application state is available and excludes secrets: OK")
-if isolated_core:
+if managed_core:
     assert set(get_service_app_settings()) == {"auto_connect", "auto_reconnect"}
     old_server = get_service_server()
     try:
@@ -169,7 +170,9 @@ try:
         import winreg
         from cslvpn_client.service_preferences import REG_PATH
         paths = ([r"SOFTWARE\CSL\VPN-Service\CoreCIOnly",
-                  r"SOFTWARE\CSL\VPN-Service\EnrollmentCoreCIOnly"] if isolated_core else [REG_PATH])
+                  r"SOFTWARE\CSL\VPN-Service\EnrollmentCoreCIOnly"] if isolated_core else
+                 ([r"SOFTWARE\CSL\VPN-Service\Profile", r"SOFTWARE\CSL\VPN-Service\Enrollment"]
+                  if managed_core else [REG_PATH]))
         for key_path in paths:
             for permission in (winreg.KEY_QUERY_VALUE, winreg.KEY_SET_VALUE):
                 try:

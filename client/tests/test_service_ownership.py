@@ -152,3 +152,22 @@ def test_service_cli_enrollment_success_and_uncertainty_never_fallback(monkeypat
     assert cli.main(args) == 2
     assert 'заблокирован' in capsys.readouterr().err
     assert cli.main(['enroll', '--network', 'office', '--android']) == 2
+
+
+def test_managed_modes_keep_enrollment_separate_from_reader_policy(monkeypatch):
+    import importlib.util
+    from pathlib import Path
+    from cslvpn_client.service_profile import PROFILE_REG_PATH
+    from cslvpn_client.service_enrollment import JOURNAL_PATH
+    path = Path(__file__).resolve().parents[2] / 'packaging' / 'windows' / 'service_launcher.py'
+    spec = importlib.util.spec_from_file_location('test_service_launcher_modes', path)
+    launcher = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(launcher)
+    calls = []
+    monkeypatch.setattr(launcher, 'managed_core_worker', lambda *args, **kwargs: calls.append((args, kwargs)))
+    launcher.isolated_ci_worker('stop', 'ready')
+    launcher.experimental_managed_worker('stop', 'ready')
+    assert calls[0][0][2].endswith('CoreCIOnly')
+    assert calls[0][0][3].endswith('EnrollmentCoreCIOnly')
+    assert calls[0][1] == {'local_readers': True}
+    assert calls[1] == (('stop', 'ready', PROFILE_REG_PATH, JOURNAL_PATH), {})
