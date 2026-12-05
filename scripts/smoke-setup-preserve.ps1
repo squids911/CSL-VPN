@@ -2,12 +2,15 @@
 $ErrorActionPreference = "Stop"
 $name = 'CslVpnClient'
 $base = 'HKLM:\SOFTWARE\CSL\VPN'
-$profileKey = Join-Path $base 'ServiceProfile'
+$oldSubkey = Join-Path $base 'OldRootCanary'
+$serviceBase = 'HKLM:\SOFTWARE\CSL\VPN-Service'
+$profileKey = Join-Path $serviceBase 'Profile'
 $programData = Join-Path $env:ProgramData 'CSL-VPN'
 $profileFile = Join-Path $programData 'client.json'
 $uninstallKey = '{8F3C1D11-2A77-4D2E-9E7C-5B9C2A4E77C1}_is1'
 if (Get-Service -Name $name -ErrorAction SilentlyContinue) { throw 'Refusing to touch an existing service' }
 if (Test-Path -LiteralPath $base) { throw 'Refusing to touch an existing registry key' }
+if (Test-Path -LiteralPath $serviceBase) { throw 'Refusing to touch existing service data' }
 if (Test-Path -LiteralPath $programData) { throw 'Refusing to touch existing client data' }
 foreach ($root in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall')) {
     if (Test-Path -LiteralPath (Join-Path $root $uninstallKey)) { throw 'Refusing to touch an existing installation' }
@@ -17,7 +20,12 @@ if ($setup.Count -ne 1) { throw 'Expected one Setup executable' }
 $installDir = Join-Path ([IO.Path]::GetTempPath()) ('cslvpn-setup-ci-' + [guid]::NewGuid().ToString())
 $log = Join-Path ([IO.Path]::GetTempPath()) ('cslvpn-setup-ci-' + [guid]::NewGuid().ToString() + '.log')
 $canary = 'CI-ONLY-not-a-real-secret'
+$legacySource = 'packaging/windows/setup-previous-ci.iss'
+$legacyExe = 'packaging/windows/dist/CSL-VPN-Setup-0.0.0.exe'
+if ((Test-Path -LiteralPath $legacySource) -or (Test-Path -LiteralPath $legacyExe)) { throw 'Refusing to overwrite old installer fixture' }
 try {
+    New-Item -Path $oldSubkey -Force | Out-Null
+    New-ItemProperty -Path $oldSubkey -Name 'RetentionCanary' -Value $canary -PropertyType String | Out-Null
     New-Item -Path $profileKey -Force | Out-Null
     New-ItemProperty -Path $profileKey -Name 'RetentionCanary' -Value $canary -PropertyType String | Out-Null
     New-Item -ItemType Directory -Path $programData | Out-Null
@@ -36,11 +44,42 @@ try {
     $retained = Get-ItemProperty -LiteralPath $profileKey -Name 'RetentionCanary'
     if ($retained.RetentionCanary -ne $canary) { throw 'Uninstall removed service profile registry data' }
     if (Test-Path -LiteralPath (Join-Path $installDir 'CSL-VPN.exe')) { throw 'Application was not removed' }
+    $oldRetained = Get-ItemProperty -LiteralPath $oldSubkey -Name 'RetentionCanary'
+    if ($oldRetained.RetentionCanary -ne $canary) { throw 'Fresh uninstall removed legacy registry subtree' }
     Write-Host 'EXE Setup install/uninstall preserved profile and protected registry subtree: OK'
+
+    # Simulate the old installer's destructive registry flag. Inno may retain
+    # old uninstall log entries across upgrades, so service secrets must live
+    # outside the old SOFTWARE\CSL\VPN tree.
+    Remove-Item -LiteralPath $base -Recurse -Force
+    $source = Get-Content -LiteralPath 'packaging/windows/setup.iss' -Raw -Encoding utf8
+    $oldLine = 'ValueName: "ServerUrl"; ValueData: "{#MyAppURL}"; Flags: uninsdeletevalue'
+    $newLine = 'ValueName: "ServerUrl"; ValueData: "{#MyAppURL}"; Flags: uninsdeletekey'
+    if (-not $source.Contains($oldLine)) { throw 'Could not prepare previous installer fixture' }
+    Set-Content -LiteralPath $legacySource -Value $source.Replace($oldLine, $newLine) -Encoding utf8NoBOM
+    $candidates = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "${env:ProgramFiles}\Inno Setup 6\ISCC.exe", "${env:CommonProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "${env:CommonProgramFiles}\Inno Setup 6\ISCC.exe", (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe'))
+    $iscc = $candidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+    if (-not $iscc) { $cmd = Get-Command ISCC.exe -ErrorAction SilentlyContinue; if ($cmd) { $iscc = $cmd.Source } }
+    if (-not $iscc) { throw 'ISCC is required for upgrade test' }
+    & $iscc '/DMyAppVersion=0.0.0' $legacySource | Out-Host
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $legacyExe)) { throw 'Previous installer fixture failed to build' }
+    $p = Start-Process -FilePath (Resolve-Path $legacyExe).Path -ArgumentList $args -Wait -PassThru
+    if ($p.ExitCode -ne 0) { throw "Previous Setup failed ($($p.ExitCode))" }
+    $p = Start-Process -FilePath $setup[0].FullName -ArgumentList $args -Wait -PassThru
+    if ($p.ExitCode -ne 0) { throw "Upgrade Setup failed ($($p.ExitCode))" }
+    $p = Start-Process -FilePath $uninstaller -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -Wait -PassThru
+    if ($p.ExitCode -ne 0) { throw "Upgrade uninstall failed ($($p.ExitCode))" }
+    if (-not (Test-Path -LiteralPath $profileFile) -or (Get-FileHash -LiteralPath $profileFile -Algorithm SHA256).Hash -ne $hash) { throw 'Upgrade/uninstall changed the client profile' }
+    $retained = Get-ItemProperty -LiteralPath $profileKey -Name 'RetentionCanary'
+    if ($retained.RetentionCanary -ne $canary) { throw 'Upgrade/uninstall removed service registry data' }
+    Write-Host 'Upgrade from simulated old installer and uninstall preserved both profile stores: OK'
 } finally {
     # These paths were all proven absent before the test; only CI fixtures removed.
     Remove-Item -LiteralPath $installDir -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $programData -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $serviceBase -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $legacySource -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $legacyExe -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $log -Force -ErrorAction SilentlyContinue
 }

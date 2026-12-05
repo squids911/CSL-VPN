@@ -14,7 +14,7 @@ from dataclasses import asdict
 from .service_preferences import WindowsRegistryBackend
 from .settings import ClientState, NetworkProfile
 
-PROFILE_REG_PATH = r"SOFTWARE\CSL\VPN\ServiceProfile"
+PROFILE_REG_PATH = r"SOFTWARE\CSL\VPN-Service\Profile"
 PROFILE_REG_VALUE = "ProfileV1"
 MAX_PROFILE_BYTES = 4 * 1024 * 1024
 

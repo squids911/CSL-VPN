@@ -10,7 +10,7 @@ from cslvpn_client.core import ClientCore
 from cslvpn_client.service_profile import ServiceProfileStore, WindowsProfileBackend
 from cslvpn_client.settings import ClientState, NetworkProfile
 
-PATH = r'SOFTWARE\CSL\VPN\ProfileCIOnly'
+PATH = r'SOFTWARE\CSL\VPN-Service\ProfileCIOnly'
 try:
     with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, PATH, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY):
         raise RuntimeError('refusing to overwrite an existing registry key')

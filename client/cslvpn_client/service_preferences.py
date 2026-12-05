@@ -9,7 +9,7 @@ import json
 import threading
 
 DEFAULTS = {"notifications": True, "minimize_to_tray": True}
-REG_PATH = r"SOFTWARE\CSL\VPN\ServicePreferences"
+REG_PATH = r"SOFTWARE\CSL\VPN-Service\Preferences"
 REG_VALUE = "PreferencesV1"
 
 

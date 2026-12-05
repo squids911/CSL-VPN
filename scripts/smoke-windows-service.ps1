@@ -3,8 +3,8 @@ $ErrorActionPreference = "Stop"
 $name = "CslVpnClient"
 $exe = (Resolve-Path "packaging/windows/CSL-VPN-Service.exe").Path
 if (Get-Service -Name $name -ErrorAction SilentlyContinue) { throw "Test service already exists" }
-if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN\ServicePreferences') { throw "Refusing to overwrite existing service preferences" }
-if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN\ProfileCoreCIOnly') { throw "Refusing to overwrite existing service core test profile" }
+if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\Preferences') { throw "Refusing to overwrite existing service preferences" }
+if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\CoreCIOnly') { throw "Refusing to overwrite existing service core test profile" }
 $stateDir = Join-Path $env:ProgramData "CSL-VPN"
 $stateFile = Join-Path $stateDir "client.json"
 if (Test-Path -LiteralPath $stateFile) { throw "Refusing to overwrite an existing client profile" }
@@ -50,7 +50,7 @@ try {
     (Get-Service -Name $name).WaitForStatus("Stopped", [TimeSpan]::FromSeconds(30))
     $failed = Get-CimInstance Win32_Service -Filter "Name='$name'"
     if ($failed.ExitCode -ne 1064) { throw "Invalid profile did not produce initialization failure: $($failed.ExitCode)" }
-    $reg = 'HKLM:\SOFTWARE\CSL\VPN\ServicePreferences'
+    $reg = 'HKLM:\SOFTWARE\CSL\VPN-Service\Preferences'
     $stored = Get-ItemProperty -LiteralPath $reg -Name PreferencesV1 -ErrorAction SilentlyContinue
     if ($null -ne $stored) { throw "Failed migration published preferences" }
     Set-Content -LiteralPath $stateFile -Value $fixture -Encoding utf8NoBOM
@@ -126,8 +126,8 @@ try {
         if ($s.Status -ne "Stopped") { Stop-Service -Name $name -Force -ErrorAction SilentlyContinue }
         & sc.exe delete $name | Out-Null
     }
-    Remove-Item -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN\ServicePreferences' -Recurse -Force -ErrorAction SilentlyContinue
-    Remove-Item -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN\ProfileCoreCIOnly' -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\Preferences' -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\CoreCIOnly' -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $stateFile -Force -ErrorAction SilentlyContinue
     if ($madeDir) { Remove-Item -LiteralPath $stateDir -ErrorAction SilentlyContinue }
 }

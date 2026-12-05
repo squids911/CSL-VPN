@@ -94,7 +94,7 @@ try:
             raise AssertionError("Restricted non-admin token could access the service pipe")
         import winreg
         from cslvpn_client.service_preferences import REG_PATH
-        key_path = r"SOFTWARE\CSL\VPN\ProfileCoreCIOnly" if isolated_core else REG_PATH
+        key_path = r"SOFTWARE\CSL\VPN-Service\CoreCIOnly" if isolated_core else REG_PATH
         for permission in (winreg.KEY_QUERY_VALUE, winreg.KEY_SET_VALUE):
             try:
                 with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key_path, 0,

@@ -35,7 +35,7 @@ def managed_core_worker(stop, ready, registry_path):
 
 def isolated_ci_worker(stop, ready):
     # Never use the real profile key in CI.
-    managed_core_worker(stop, ready, r"SOFTWARE\CSL\VPN\ProfileCoreCIOnly")
+    managed_core_worker(stop, ready, r"SOFTWARE\CSL\VPN-Service\CoreCIOnly")
 
 
 def experimental_managed_worker(stop, ready):
