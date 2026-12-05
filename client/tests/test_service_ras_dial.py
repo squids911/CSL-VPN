@@ -14,6 +14,8 @@ class FakeRas:
         self.invalid = False
         self.status_error = 0
         self.hang_error = 0
+        self.list_error = 0
+        self.listed = False
         self.seen = None
         self.params = None
 
@@ -29,6 +31,13 @@ class FakeRas:
         if self.status_error: return self.status_error
         value = c.cast(ptr, c.POINTER(ras._Status)).contents
         value.state, value.error = self.state, self.error
+        return 0
+
+    def RasEnumConnectionsW(self, ptr, _size, count):
+        from cslvpn_client.windows_network import RasConn, U32
+        if self.list_error: return self.list_error
+        c.cast(count, c.POINTER(U32)).contents.value = int(self.listed)
+        if self.listed: c.cast(ptr, c.POINTER(RasConn)).contents.handle = self.handle
         return 0
 
     def RasHangUpW(self, _handle):
@@ -114,3 +123,17 @@ def test_auth_error_and_invalid_credential_do_not_leak_secrets():
     session.close()
     with pytest.raises(ValueError): ras._credential('😀' * 129)
     with pytest.raises(ValueError): ras._credential('secret\x00other')
+
+
+def test_668_requires_invalid_status_and_successful_absence_check():
+    api = FakeRas(); session = start(api)
+    api.hang_error = 668
+    # 668 alone cannot authorize deletion, nor can an enumeration error.
+    with pytest.raises(OSError): session.close()
+    api.invalid = True; api.list_error = 5
+    with pytest.raises(OSError): session.close()
+    api.list_error = 0; api.listed = True
+    with pytest.raises(OSError): session.close()
+    api.listed = False
+    session.close()
+    assert api.hangs == 4

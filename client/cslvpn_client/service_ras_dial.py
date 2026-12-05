@@ -48,6 +48,9 @@ def _api():
     api.RasDialW.restype = w.DWORD
     api.RasGetConnectStatusW.argtypes = [w.HANDLE, c.POINTER(_Status)]
     api.RasGetConnectStatusW.restype = w.DWORD
+    from .windows_network import RasConn, U32
+    api.RasEnumConnectionsW.argtypes = [c.POINTER(RasConn), c.POINTER(U32), c.POINTER(U32)]
+    api.RasEnumConnectionsW.restype = w.DWORD
     api.RasHangUpW.argtypes = [w.HANDLE]
     api.RasHangUpW.restype = w.DWORD
     return api
@@ -132,14 +135,33 @@ class RasDialSession:
         state = self._status()
         return bool(state and state[0] == _CONNECTED and not state[1])
 
+    def _listed(self):
+        # Enumeration failure or repeated growth is unknown, never "gone".
+        from .windows_network import RasConn, U32
+        count, capacity = U32(), 1
+        for _ in range(4):
+            if capacity > 1024: raise OSError('too many RAS connections')
+            connections = (RasConn * capacity)()
+            connections[0].size = c.sizeof(RasConn)
+            size = U32(c.sizeof(connections))
+            result = self._api.RasEnumConnectionsW(connections, c.byref(size), c.byref(count))
+            if result == 0:
+                if count.value > capacity: raise OSError('invalid RAS enumeration')
+                return any(item.handle == self._handle.value for item in connections[:count.value])
+            if result != 603: raise OSError(result, 'RAS enumeration unavailable')
+            capacity = max(capacity + 1, (size.value + c.sizeof(RasConn) - 1) // c.sizeof(RasConn))
+        raise OSError('RAS connections changed repeatedly')
+
     def close(self, timeout=15.0):
         if timeout <= 0: raise ValueError('invalid RAS timeout')
         if not self._handle.value: return
         if not self._hung_up:
             result = self._api.RasHangUpW(self._handle)
-            if result == _INVALID_HANDLE:
-                self._handle = w.HANDLE()
-                return
+            if result in (_INVALID_HANDLE, 668):  # ERROR_NO_CONNECTION is not itself proof
+                if self._status() is None and not self._listed():
+                    self._handle = w.HANDLE()
+                    return
+                raise OSError(result, 'RAS hang-up state uncertain')
             if result: raise OSError(result, 'RAS hang-up failed')
             self._hung_up = True
         deadline = time.monotonic() + timeout
