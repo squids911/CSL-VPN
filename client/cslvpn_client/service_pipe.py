@@ -22,7 +22,10 @@ PIPE_SDDL = "D:P(A;;GA;;;SY)(A;;GA;;;BA)"
 # CI-only opt-in: authenticated local users may connect, but an impersonated
 # token check enforces a strict, read-only method allowlist in the server.
 # PIPE_REJECT_REMOTE_CLIENTS is mandatory even with this DACL.
-PIPE_SDDL_LOCAL_READERS = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x00100103;;;AU)"
+# A SYSTEM-created pipe otherwise inherits a SYSTEM integrity label and the
+# mandatory integrity policy denies writes from a medium-integrity desktop.
+# Medium is intentional: low-integrity/sandboxed processes cannot write.
+PIPE_SDDL_LOCAL_READERS = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x00100103;;;AU)S:(ML;;NW;;;ME)"
 # Read/write data, write pipe mode and SYNCHRONIZE; deliberately exclude
 # FILE_CREATE_PIPE_INSTANCE (0x4), included in the generic-write mapping.
 PIPE_CLIENT_ACCESS = 0x00100103
