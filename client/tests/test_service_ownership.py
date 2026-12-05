@@ -171,3 +171,27 @@ def test_managed_modes_keep_enrollment_separate_from_reader_policy(monkeypatch):
     assert calls[0][0][3].endswith('EnrollmentCoreCIOnly')
     assert calls[0][1] == {'local_readers': True}
     assert calls[1] == (('stop', 'ready', PROFILE_REG_PATH, JOURNAL_PATH), {})
+
+
+def test_experimental_wireguard_opens_ownership_journal_only_after_core_lease(monkeypatch):
+    import importlib.util
+    from pathlib import Path
+    from cslvpn_client import service_tunnel_journal, service_wireguard_windows
+    path = Path(__file__).resolve().parents[2] / 'packaging' / 'windows' / 'service_launcher.py'
+    spec = importlib.util.spec_from_file_location('wireguard_launcher_test', path)
+    launcher = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(launcher)
+    events = []
+    class Backend:
+        def __init__(self): events.append('journal-open')
+        def read(self): return None
+        def close(self): events.append('journal-close')
+    monkeypatch.setattr(service_tunnel_journal, 'WindowsTunnelJournalBackend', Backend)
+    monkeypatch.setattr(service_wireguard_windows, 'WindowsWireGuardPlatform', lambda: object())
+    def managed(*args, **kwargs):
+        events.append('lease-acquired')
+        kwargs['tunnel_driver_factory'](lambda _: None)
+        events.append('lease-released')
+    monkeypatch.setattr(launcher, 'managed_core_worker', managed)
+    launcher.experimental_wireguard_worker(None, None)
+    assert events == ['lease-acquired', 'journal-open', 'lease-released', 'journal-close']

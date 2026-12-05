@@ -87,18 +87,23 @@ def experimental_wireguard_worker(stop, ready):
     from cslvpn_client.service_wireguard_windows import WindowsWireGuardPlatform
     from cslvpn_client.service_wireguard_api import WireGuardAccess
 
-    backend = WindowsTunnelJournalBackend()
+    backend = None
     try:
-        journal = TunnelOwnershipJournal(backend)
-        platform = WindowsWireGuardPlatform()
         def factory(get_profile):
+            nonlocal backend
+            # The managed worker has already acquired the machine-wide lease.
+            # Reading the journal before that point can observe stale intents.
+            backend = WindowsTunnelJournalBackend()
+            journal = TunnelOwnershipJournal(backend)
+            platform = WindowsWireGuardPlatform()
             access = WireGuardAccess(get_profile)
             return OwnedWireGuardDriver(journal, platform, lambda slug: get_profile(slug)[1],
                                         check_access=access.check, heartbeat=access.heartbeat)
         managed_core_worker(stop, ready, PROFILE_REG_PATH, JOURNAL_PATH,
                             local_readers=True, tunnel_driver_factory=factory)
     finally:
-        backend.close()
+        if backend is not None:
+            backend.close()
 
 
 def ci_real_wireguard_application_worker(stop, ready):
