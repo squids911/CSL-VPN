@@ -96,14 +96,16 @@ try:
             raise AssertionError("Restricted non-admin token could access the service pipe")
         import winreg
         from cslvpn_client.service_preferences import REG_PATH
-        key_path = r"SOFTWARE\CSL\VPN-Service\CoreCIOnly" if isolated_core else REG_PATH
-        for permission in (winreg.KEY_QUERY_VALUE, winreg.KEY_SET_VALUE):
-            try:
-                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key_path, 0,
-                                    permission | winreg.KEY_WOW64_64KEY):
-                    raise AssertionError("Restricted token could access service registry data")
-            except PermissionError:
-                pass
+        paths = ([r"SOFTWARE\CSL\VPN-Service\CoreCIOnly",
+                  r"SOFTWARE\CSL\VPN-Service\EnrollmentCoreCIOnly"] if isolated_core else [REG_PATH])
+        for key_path in paths:
+            for permission in (winreg.KEY_QUERY_VALUE, winreg.KEY_SET_VALUE):
+                try:
+                    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key_path, 0,
+                                        permission | winreg.KEY_WOW64_64KEY):
+                        raise AssertionError("Restricted token could access service registry data")
+                except PermissionError:
+                    pass
     finally:
         if not advapi.RevertToSelf():
             raise OSError(c.get_last_error(), "RevertToSelf")

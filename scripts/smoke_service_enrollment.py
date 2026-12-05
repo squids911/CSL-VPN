@@ -66,6 +66,24 @@ if '--check' not in sys.argv:
     assert rc == 2 and 'заблокирован' in errors.getvalue()
 else:
     assert service_enrollment_recovery() == {'state': 'recovery_required', 'network': 'uncertain'}
+    os.environ['QT_QPA_PLATFORM'] = 'offscreen'
+    from PySide6.QtWidgets import QApplication
+    from cslvpn_client import core
+    def forbidden(*_args, **_kwargs): raise AssertionError('local core opened')
+    core.ClientCore.__init__ = forbidden
+    from cslvpn_client.ui.service_window import ServiceWindow
+    app = QApplication([])
+    window = ServiceWindow()
+    window.show()
+    deadline = time.monotonic() + 30
+    while 'Служба доступна' not in window.status.text():
+        app.processEvents()
+        assert time.monotonic() < deadline, 'GUI recovery state unavailable'
+        time.sleep(.05)
+    assert not window.enroll_button.isEnabled() and not window.enroll_reconcile.isEnabled()
+    assert 'неизвестен' in window.enroll_notice.text()
+    window.close()
+    app.processEvents()
 snapshot = query_application_snapshot()
 assert snapshot['total_networks'] == 3
 network = next(item for item in snapshot['networks'] if item['slug'] == 'office')
