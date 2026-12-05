@@ -76,6 +76,28 @@ advapi.ImpersonateLoggedOnUser.restype = w.BOOL
 advapi.RevertToSelf.restype = w.BOOL
 advapi.CheckTokenMembership.argtypes = [H, c.c_void_p, c.POINTER(w.BOOL)]
 advapi.CheckTokenMembership.restype = w.BOOL
+if isolated_core:
+    from cslvpn_client.service_pipe import _win, PIPE_NAME
+    k, a = _win()
+    handle = k.CreateFileW(PIPE_NAME, 0x20000, 0, None, 3, 0, None)  # READ_CONTROL
+    if handle == c.c_void_p(-1).value:
+        print('Pipe ACL diagnostic open error', c.get_last_error())
+    else:
+        descriptor, dacl, text = c.c_void_p(), c.c_void_p(), w.LPWSTR()
+        a.GetSecurityInfo.argtypes = [H, D, D, c.c_void_p, c.c_void_p, c.POINTER(c.c_void_p), c.c_void_p, c.POINTER(c.c_void_p)]
+        a.GetSecurityInfo.restype = D
+        a.ConvertSecurityDescriptorToStringSecurityDescriptorW.argtypes = [c.c_void_p, D, D, c.POINTER(w.LPWSTR), c.POINTER(D)]
+        a.ConvertSecurityDescriptorToStringSecurityDescriptorW.restype = w.BOOL
+        err = a.GetSecurityInfo(handle, 6, 4, None, None, c.byref(dacl), None, c.byref(descriptor))
+        if err:
+            print('Pipe ACL diagnostic error', err)
+        elif a.ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor, 1, 4, c.byref(text), None):
+            print('Pipe actual DACL:', text.value)
+            k.LocalFree(c.cast(text, c.c_void_p))
+        if descriptor:
+            k.LocalFree(descriptor)
+        k.CloseHandle(handle)
+        time.sleep(.15)
 original, restricted, admins = H(), H(), c.c_void_p()
 try:
     if not advapi.OpenProcessToken(kernel.GetCurrentProcess(), 0x0002 | 0x0008, c.byref(original)):
