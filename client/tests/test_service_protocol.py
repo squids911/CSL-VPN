@@ -225,3 +225,12 @@ def test_unprivileged_pipe_dispatch_is_strictly_read_only():
                 b'{"version":1,"method":[]}', b'\xff'):
         assert json.loads(response_for_unprivileged(raw, snapshot)) == {'ok': False, 'error': 'invalid request'}
     assert calls == ['snapshot']
+
+
+def test_local_reader_pipe_acl_grants_minimum_open_rights():
+    from cslvpn_client.service_pipe import PIPE_CLIENT_ACCESS, PIPE_SDDL_LOCAL_READERS
+    # CreateFile requires FILE_READ_ATTRIBUTES as well as the explicit data
+    # and mode rights. Never grant the FILE_CREATE_PIPE_INSTANCE bit.
+    assert PIPE_CLIENT_ACCESS == 0x00100183
+    assert not PIPE_CLIENT_ACCESS & 0x4
+    assert '(A;;0x00100183;;;AU)' in PIPE_SDDL_LOCAL_READERS

@@ -25,10 +25,11 @@ PIPE_SDDL = "D:P(A;;GA;;;SY)(A;;GA;;;BA)"
 # A SYSTEM-created pipe otherwise inherits a SYSTEM integrity label and the
 # mandatory integrity policy denies writes from a medium-integrity desktop.
 # Medium is intentional: low-integrity/sandboxed processes cannot write.
-PIPE_SDDL_LOCAL_READERS = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x00100103;;;AU)S:(ML;;NW;;;ME)"
-# Read/write data, write pipe mode and SYNCHRONIZE; deliberately exclude
+PIPE_SDDL_LOCAL_READERS = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x00100183;;;AU)S:(ML;;NW;;;ME)"
+# Read/write data, read attributes (also required by CreateFile), write pipe
+# mode and SYNCHRONIZE; deliberately exclude
 # FILE_CREATE_PIPE_INSTANCE (0x4), included in the generic-write mapping.
-PIPE_CLIENT_ACCESS = 0x00100103
+PIPE_CLIENT_ACCESS = 0x00100183
 
 
 class SecurityAttributes(c.Structure):
