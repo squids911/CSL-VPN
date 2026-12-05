@@ -543,7 +543,7 @@ class MainWindow(QMainWindow):
 
     def _set_debug(self, enabled: bool) -> None:
         self._apply_debug(enabled)
-        self.state.save()
+        self.core.save()
 
     # ------------------------------------------------------------------ #
     # Действия
@@ -779,7 +779,7 @@ class MainWindow(QMainWindow):
         # напоминаем один раз на версию: в приложении (пилюля) и из трея
         if info.version != self.state.last_notified_version:
             self.state.last_notified_version = info.version
-            self.state.save()
+            self.core.save()
             self._notify("Обновление",
                          f"Вышла новая версия {info.version} — нажмите «⬆ {info.version}» "
                          "вверху окна или «Система → Проверить обновление».")
@@ -836,7 +836,7 @@ class MainWindow(QMainWindow):
         if self.service_timer is not None:
             self.service_timer.stop()
         self._save_geometry()
-        self.state.save()
+        self.core.save()
         self.core.shutdown()
         self._pool.shutdown(wait=False)
         if self.tray is not None:

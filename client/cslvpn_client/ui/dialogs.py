@@ -589,7 +589,7 @@ class SettingsDialog(QDialog):
                                if service_preferences is not None else self.notify.isChecked())
         state.speedtest_enabled = self.speedtest.isChecked()
         state.peers_interval = self.interval.value()
-        state.save()
+        self.core.save()
         super().accept()
 
 
@@ -691,7 +691,7 @@ class NetworkDialog(QDialog):
     # ------------------------------------------------------------------ #
     def _auto_changed(self, value: bool) -> None:
         self.core.state.networks[self.slug].auto_connect = value
-        self.core.state.save()
+        self.core.save()
         self.changed.emit()
 
     def _apply_office(self) -> None:
@@ -709,7 +709,7 @@ class NetworkDialog(QDialog):
         profile.office_mode = enabled
         if host:
             profile.office_host = host
-        self.core.state.save()
+        self.core.save()
         self.changed.emit()
         label = "включён" if enabled else "выключен"
         if not self.core.is_connected(self.slug):
@@ -738,7 +738,7 @@ class NetworkDialog(QDialog):
         if not protocol or protocol == profile.protocol:
             return
         profile.protocol = protocol
-        self.core.state.save()
+        self.core.save()
         self.changed.emit()
         if self.core.is_connected(self.slug):
             self.status.setText(f"Переподключаюсь через {protocol_label(protocol)}…")
@@ -920,7 +920,7 @@ class L2tpDialog(QDialog):
     def _connect_native(self) -> None:
         profile = self.core.state.networks[self.slug]
         profile.protocol = getattr(self, "_protocol", "l2tp-ipsec")
-        self.core.state.save()
+        self.core.save()
         self.status.setText("Подключаю…")
 
         def done(status) -> None:

@@ -102,7 +102,12 @@ class ClientCore:
     # ------------------------------------------------------------------ #
     # Служебное
     # ------------------------------------------------------------------ #
-    def _save(self) -> None:
+    def save(self) -> None:
+        """Serialize profile writes made through this core instance.
+
+        This is not cross-process locking: a service-backed GUI must not write
+        the local profile directly or run another ClientCore.
+        """
         with self._save_lock:
             self.state.save()
 
@@ -160,7 +165,7 @@ class ClientCore:
     def set_server(self, url: str) -> None:
         self.state.server = url.rstrip("/")
         self.api = ServerApi(self.state.server, log=self.log)
-        self._save()
+        self.save()
 
     def load_networks(self) -> list[dict]:
         try:
@@ -213,7 +218,7 @@ class ClientCore:
         if result.get("android"):
             self.state.platform = "android"
         self._register_secrets()
-        self._save()
+        self.save()
         self.log.info("core", f"устройство зарегистрировано: сеть «{profile.name}», "
                               f"адрес {profile.vpn_ip}, протокол {profile.protocol}")
         if self.events.on_enrolled:
@@ -229,7 +234,7 @@ class ClientCore:
         if bundle.get("speedtest_url"):
             profile.speedtest_url = bundle["speedtest_url"]
         self._register_secrets()
-        self._save()
+        self.save()
         return bundle
 
     def remove_network(self, slug: str) -> None:
@@ -237,7 +242,7 @@ class ClientCore:
         self.disconnect(slug)
         self.state.networks.pop(slug, None)
         self.sessions.pop(slug, None)
-        self._save()
+        self.save()
         self.log.info("core", f"сеть {slug} удалена из профилей")
 
     def android_provisioning(self, slug: str | None = None) -> dict:
@@ -513,7 +518,7 @@ class ClientCore:
         session.reconnect_attempts = 0
         session.next_retry_at = 0.0
         profile.last_error = ""
-        self._save()
+        self.save()
         st = Status("connected", f"Подключено · {profile.name} · {profile.vpn_ip}",
                     meta={"protocol": profile.protocol, "vpn_ip": profile.vpn_ip})
         self._status(slug, st)

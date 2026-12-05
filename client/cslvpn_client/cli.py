@@ -243,8 +243,9 @@ def main(argv: list[str] | None = None) -> int:
     state = ClientState.load()
     if args.server:
         state.server = args.server
-        state.save()
     core = ClientCore(state=state)
+    if args.server:
+        core.save()
     if args.debug:
         core.log.set_debug(True, data_dir() / "logs")
 
@@ -404,7 +405,7 @@ def main(argv: list[str] | None = None) -> int:
                         print(f"Неизвестный протокол: {args.protocol}", file=sys.stderr)
                         return 2
                     profile.protocol = args.protocol
-                    core._save()  # noqa: SLF001
+                    core.save()
                 st = core.connect(slug)
                 print(st.text)
                 if not args.foreground:

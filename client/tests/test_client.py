@@ -979,3 +979,29 @@ class TestOfficeMode:
         result = tn.WireGuardTunnel("test").up(self.CONFIG)
         assert not result.ok and "удаляется" in result.message
         assert calls == ["/uninstalltunnelservice"]
+
+
+def test_core_serializes_profile_writes(monkeypatch):
+    import threading
+    import time
+    from cslvpn_client.core import ClientCore
+    from cslvpn_client.settings import ClientState
+
+    active = 0
+    max_active = 0
+    lock = threading.Lock()
+    def fake_save(self):
+        nonlocal active, max_active
+        with lock:
+            active += 1
+            max_active = max(max_active, active)
+        time.sleep(0.01)
+        with lock:
+            active -= 1
+    monkeypatch.setattr(ClientState, 'save', fake_save)
+    core = ClientCore(state=ClientState())
+    threads = [threading.Thread(target=core.save) for _ in range(10)]
+    for thread in threads: thread.start()
+    for thread in threads: thread.join(timeout=2)
+    assert all(not thread.is_alive() for thread in threads)
+    assert max_active == 1
