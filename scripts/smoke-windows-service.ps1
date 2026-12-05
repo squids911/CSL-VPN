@@ -5,6 +5,7 @@ $exe = (Resolve-Path "packaging/windows/CSL-VPN-Service.exe").Path
 if (Get-Service -Name $name -ErrorAction SilentlyContinue) { throw "Test service already exists" }
 if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\Preferences') { throw "Refusing to overwrite existing service preferences" }
 if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\CoreCIOnly') { throw "Refusing to overwrite existing service core test profile" }
+if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\EnrollmentCoreCIOnly') { throw "Refusing to overwrite existing test journal" }
 $stateDir = Join-Path $env:ProgramData "CSL-VPN"
 $stateFile = Join-Path $stateDir "client.json"
 if (Test-Path -LiteralPath $stateFile) { throw "Refusing to overwrite an existing client profile" }
@@ -110,10 +111,20 @@ try {
         if ($iteration -eq 1) { python scripts/smoke_service_core_gui.py }
         else { python scripts/smoke_service_core_gui.py --restarted }
         if ($LASTEXITCODE -ne 0) { throw "Service-owned core GUI test failed" }
+        if ($iteration -eq 2) {
+            python scripts/smoke_service_enrollment.py
+            if ($LASTEXITCODE -ne 0) { throw "Service enrollment IPC test failed" }
+        }
         if ((Get-Service -Name $name).Status -ne "Running") { throw "Service stopped when service-only GUI closed" }
         Stop-Service -Name $name
         (Get-Service -Name $name).WaitForStatus("Stopped", [TimeSpan]::FromSeconds(30))
     }
+    Start-Service -Name $name
+    (Get-Service -Name $name).WaitForStatus("Running", [TimeSpan]::FromSeconds(30))
+    python scripts/smoke_service_enrollment.py --check
+    if ($LASTEXITCODE -ne 0) { throw "Enrolled profile was not retained after service restart" }
+    Stop-Service -Name $name
+    (Get-Service -Name $name).WaitForStatus("Stopped", [TimeSpan]::FromSeconds(30))
     if ((Get-FileHash -LiteralPath $stateFile -Algorithm SHA256).Hash -ne $profileHash) { throw "Legacy profile changed" }
     Write-Host "Isolated service-owned core and GUI persistence across service restart: OK"
 } finally {
@@ -128,6 +139,7 @@ try {
     }
     Remove-Item -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\Preferences' -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\CoreCIOnly' -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\EnrollmentCoreCIOnly' -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $stateFile -Force -ErrorAction SilentlyContinue
     if ($madeDir) { Remove-Item -LiteralPath $stateDir -ErrorAction SilentlyContinue }
 }

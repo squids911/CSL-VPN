@@ -38,6 +38,34 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def do_POST(self):
+        if self.path != '/api/v1/enroll':
+            self.send_error(404)
+            return
+        try:
+            length = int(self.headers.get('Content-Length', '0'))
+            if not 1 <= length <= 4096:
+                raise ValueError('bad length')
+            request = json.loads(self.rfile.read(length))
+            if (request.get('network_slug') != 'office' or request.get('protocol') != 'wireguard'
+                    or request.get('token') != 'ci-invite' or request.get('master_password') != 'ci-password'):
+                raise ValueError('bad fixture request')
+        except Exception:
+            self.send_error(400)
+            return
+        body = json.dumps({'network': {'slug': 'office', 'name': 'Office', 'cidr': '10.93.0.0/24'},
+                           'member_id': 42, 'agent_token': 'ci-agent-secret', 'vpn_ip': '10.93.0.42',
+                           'active_protocol': 'wireguard',
+                           'configs': {'wireguard': {'protocol': 'wireguard', 'filename': 'office.conf',
+                                                     'config': '[Interface]\nPrivateKey = ci-private-secret\n',
+                                                     'description': 'fixture'}},
+                           'protocol_info': {'wireguard': {'port': 51821, 'label': 'WireGuard',
+                                                          'transport': 'udp', 'network_cidr': '10.93.0.0/24'}}}).encode()
+        self.send_response(200)
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def log_message(self, *_args):
         pass
 

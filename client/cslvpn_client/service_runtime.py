@@ -12,7 +12,7 @@ import threading
 import urllib.parse
 
 from .api import ServerApi
-from .core import ClientCore
+from .core import ClientCore, NetworkSession
 from .service_jobs import DiscoveryJobs
 from .office import office_address
 from .service_app import snapshot_for_state
@@ -137,10 +137,110 @@ def _service_api(server: str, **kwargs) -> ServerApi:
 class ServiceApplication:
     """Own a single core and serialize all currently exposed operations."""
 
-    def __init__(self, store):
+    def __init__(self, store, enrollment_journal=None):
         self._lock = threading.RLock()
+        self._store = store
+        self._closed = False
+        self._journal = enrollment_journal
         self._core = ClientCore(state_store=store, api_factory=_service_api)
         self._jobs = DiscoveryJobs(self._discover_networks)
+        self._enrollment_jobs = DiscoveryJobs(self._enroll) if enrollment_journal else None
+
+    def _require_healthy(self):
+        if self._closed or not self._store.healthy:
+            raise RuntimeError('service profile unavailable')
+
+    @property
+    def supports_enrollment(self):
+        return self._journal is not None
+
+    def enrollment_recovery(self):
+        with self._lock:
+            self._require_healthy()
+            if self._journal is None:
+                raise RuntimeError('enrollment unavailable')
+            record = self._journal.pending()
+            if record is None:
+                return {'state': 'clear'}
+            profile = self._core.state.networks.get(record['network'])
+            saved = (validate_server_url(self._core.state.server) == record['server'] and profile is not None
+                     and profile.enrolled and profile.protocol == record['protocol']
+                     and profile.protocol in profile.configs)
+            return {'state': 'saved' if saved else 'recovery_required', 'network': record['network']}
+
+    def acknowledge_saved_enrollment(self):
+        """Clear only an intent whose complete profile was durably persisted.
+
+        Never accept a journal ID or a general-purpose reset from the client.
+        The profile is flushed again before the intent is removed.
+        """
+        with self._lock:
+            state = self.enrollment_recovery()
+            if state['state'] != 'saved':
+                raise RuntimeError('saved enrollment unavailable')
+            record = self._journal.pending()
+            self._store.replace_durable(self._core.state)
+            self._journal.finish(record)
+            return {'state': 'clear'}
+
+    def start_enrollment(self, slug, protocol, token, email, password):
+        from .service_enrollment import validate_enrollment_request
+        checked = validate_enrollment_request(slug, protocol, token, email, password)
+        with self._lock:
+            self._require_healthy()
+            if self._journal is None or self._enrollment_jobs is None:
+                raise RuntimeError('enrollment unavailable')
+            if slug in self._core.state.networks or len(self._core.state.networks) >= 8:
+                raise RuntimeError('network unavailable')
+            server = validate_server_url(self._core.state.server)
+            intent = self._journal.begin(server, slug, protocol)
+            # After begin(), even thread-start failure leaves the intent behind.
+            return self._enrollment_jobs.start(intent, *checked)
+
+    def enrollment_status(self, job_id):
+        with self._lock:
+            self._require_healthy()
+            if self._enrollment_jobs is None:
+                raise RuntimeError('enrollment unavailable')
+            return self._enrollment_jobs.get(job_id)
+
+    def _enroll(self, intent, slug, protocol, token, email, password):
+        from .service_enrollment import profile_from_response
+        from .settings import device_id, hostname, platform_arch, platform_os
+        try:
+            with self._lock:
+                self._require_healthy()
+                if self._journal.pending() != intent:
+                    raise RuntimeError('enrollment state changed')
+            # The journal has already been flushed; never log request or reply.
+            result = _service_api(intent['server'], timeout=15).enroll(
+                network_slug=slug, hostname=hostname(), device_os=platform_os(),
+                device_arch=platform_arch(), device_id=device_id(), protocol=protocol,
+                token=token, email=email, master_password=password, platform='desktop')
+            profile = profile_from_response(result, slug, protocol)
+            with self._lock:
+                self._require_healthy()
+                if (self._journal.pending() != intent or validate_server_url(self._core.state.server) != intent['server']
+                        or slug in self._core.state.networks):
+                    raise RuntimeError('enrollment state changed')
+                old_email = self._core.state.email
+                self._core.state.networks[slug] = profile
+                if email:
+                    self._core.state.email = email
+                try:
+                    self._store.replace_durable(self._core.state)
+                except BaseException:
+                    self._core.state.networks.pop(slug, None)
+                    self._core.state.email = old_email
+                    raise
+                self._core.sessions[slug] = NetworkSession(slug, profile)
+                self._core._register_secrets()
+                self._journal.finish(intent)
+            return {'outcome': 'complete'}
+        except BaseException:
+            # The server may have created the member even on timeout or 4xx.
+            # Keep the durable intent and never relay exception/server details.
+            return {'outcome': 'recovery_required'}
 
     def _discover_networks(self, server):
         # Capture the server when starting the job, not when the thread happens
@@ -150,29 +250,36 @@ class ServiceApplication:
 
     def start_discovery(self):
         with self._lock:
+            self._require_healthy()
             return self._jobs.start(self._core.state.server)
 
     def discovery_status(self, job_id):
         with self._lock:
+            self._require_healthy()
             return self._jobs.get(job_id)
 
     def close(self):
         with self._lock:
+            self._closed = True
             self._jobs.close()
+            if self._enrollment_jobs:
+                self._enrollment_jobs.close()
 
     def get_server(self):
         with self._lock:
+            self._require_healthy()
             # Legacy URLs containing credentials or invalid syntax are not echoed.
             return validate_server_url(self._core.state.server)
 
     def set_server(self, value):
         url = validate_server_url(value)
         with self._lock:
+            self._require_healthy()
             old = self._core.state.server
             if url == old.rstrip('/'):
                 return url
-            if self._core.state.enrolled:
-                raise RuntimeError('server is fixed for registered networks')
+            if self._core.state.enrolled or (self._journal is not None and self._journal.pending() is not None):
+                raise RuntimeError('server is fixed for registered or pending networks')
             api = _service_api(url, log=self._core.log)
             self._core.state.server = url
             try:
@@ -187,6 +294,7 @@ class ServiceApplication:
 
     def snapshot(self) -> dict:
         with self._lock:
+            self._require_healthy()
             state = self._core.state
             snapshot = snapshot_for_state(state)
             for item, (slug, profile) in zip(snapshot['networks'], state.networks.items()):
@@ -200,11 +308,13 @@ class ServiceApplication:
 
     def get_settings(self) -> dict[str, bool]:
         with self._lock:
+            self._require_healthy()
             return {name: getattr(self._core.state, name) for name in sorted(APP_SETTINGS)}
 
     def update_settings(self, changes: object) -> dict[str, bool]:
         checked = validate_app_settings(changes)
         with self._lock:
+            self._require_healthy()
             old = {name: getattr(self._core.state, name) for name in checked}
             for name, value in checked.items():
                 setattr(self._core.state, name, value)
@@ -220,6 +330,7 @@ class ServiceApplication:
         if not valid_network_id(slug) or type(enabled) is not bool:
             raise ValueError('invalid network setting')
         with self._lock:
+            self._require_healthy()
             profile = self._core.state.networks.get(slug)
             if profile is None:
                 raise RuntimeError('network unavailable')
@@ -239,6 +350,7 @@ class ServiceApplication:
                 or protocol not in {name for name, _ in PROTOCOLS}):
             raise ValueError('invalid protocol setting')
         with self._lock:
+            self._require_healthy()
             profile = self._core.state.networks.get(slug)
             session = self._core.sessions.get(slug)
             if profile is None or not profile.enrolled:
@@ -263,6 +375,7 @@ class ServiceApplication:
             raise ValueError('invalid network identifier')
         checked = validate_office_changes(changes)
         with self._lock:
+            self._require_healthy()
             profile = self._core.state.networks.get(slug)
             if profile is None:
                 raise RuntimeError('network unavailable')

@@ -20,7 +20,8 @@ for attempt in range(60):
 isolated_core = "--core-only" in sys.argv
 capabilities = (["status", "app_snapshot", "get_app_settings", "set_app_settings", "set_network_auto_connect",
                  "start_discovery", "discovery_status", "get_server", "set_server", "set_network_office",
-                 "set_network_protocol"]
+                 "set_network_protocol", "start_enrollment", "enrollment_status", "enrollment_recovery",
+                 "acknowledge_saved_enrollment"]
                 if isolated_core else ["status", "app_snapshot", "get_preferences", "set_preferences"])
 assert status == {"ok": True, "version": 1, "service": "running", "capabilities": capabilities}
 print("Authenticated local health channel: OK")

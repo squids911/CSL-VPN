@@ -91,6 +91,7 @@ class ServiceProfileStore:
     def __init__(self, backend, initial):
         self._backend = backend
         self._lock = threading.RLock()
+        self._poisoned = False
         raw = backend.read()
         if raw is None:
             # Validate the complete legacy profile before the first write.
@@ -100,14 +101,40 @@ class ServiceProfileStore:
             _decode(raw)  # fail closed; do not overwrite a corrupt profile
         self._raw = raw
 
+    @property
+    def healthy(self) -> bool:
+        with self._lock:
+            return not self._poisoned
+
     def read(self) -> ClientState:
         with self._lock:
+            if self._poisoned:
+                raise RuntimeError('profile commit outcome unknown; restart required')
             return _decode(self._raw)  # callers receive independent copies
 
     def replace(self, state: ClientState) -> None:
         raw = _encode(state)
         with self._lock:
+            if self._poisoned:
+                raise RuntimeError('profile commit outcome unknown; restart required')
             self._backend.write(raw)  # publish only after successful write
+            self._raw = raw
+
+    def replace_durable(self, state: ClientState) -> None:
+        """Flush a sensitive transaction before allowing its intent to clear.
+
+        A write/flush failure can still have modified the registry. Disable
+        further use until the owner restarts and reloads the actual value.
+        """
+        raw = _encode(state)
+        with self._lock:
+            if self._poisoned:
+                raise RuntimeError('profile commit outcome unknown; restart required')
+            try:
+                self._backend.write_durable(raw)
+            except BaseException:
+                self._poisoned = True
+                raise
             self._raw = raw
 
 
@@ -129,3 +156,7 @@ class WindowsProfileBackend(WindowsRegistryBackend):
     def write(self, raw):
         _decode(raw)
         self._winreg.SetValueEx(self._key, PROFILE_REG_VALUE, 0, self._winreg.REG_BINARY, raw)
+
+    def write_durable(self, raw):
+        self.write(raw)
+        self._winreg.FlushKey(self._key)

@@ -14,7 +14,7 @@ def worker(stop, ready):
     finally:
         backend.close()
 
-def managed_core_worker(stop, ready, registry_path):
+def managed_core_worker(stop, ready, registry_path, enrollment_path=None):
     # No tunnel or automatic network operation is enabled yet.
     from cslvpn_client.core_lease import WindowsCoreLease
     from cslvpn_client.service_profile import ServiceProfileStore, WindowsProfileBackend
@@ -24,18 +24,30 @@ def managed_core_worker(stop, ready, registry_path):
         profile = WindowsProfileBackend(path=registry_path)
         try:
             store = ServiceProfileStore(profile, load_client_state)
-            application = ServiceApplication(store)
+            journal_backend = None
             try:
-                run_pipe(stop, snapshot_provider=application.snapshot, ready=ready, application=application)
+                if enrollment_path is not None:
+                    from cslvpn_client.service_enrollment import EnrollmentJournal, WindowsEnrollmentBackend
+                    journal_backend = WindowsEnrollmentBackend(path=enrollment_path)
+                    journal = EnrollmentJournal(journal_backend)
+                else:
+                    journal = None
+                application = ServiceApplication(store, enrollment_journal=journal) if journal is not None else ServiceApplication(store)
+                try:
+                    run_pipe(stop, snapshot_provider=application.snapshot, ready=ready, application=application)
+                finally:
+                    application.close()
             finally:
-                application.close()
+                if journal_backend is not None:
+                    journal_backend.close()
         finally:
             profile.close()
 
 
 def isolated_ci_worker(stop, ready):
     # Never use the real profile key in CI.
-    managed_core_worker(stop, ready, r"SOFTWARE\CSL\VPN-Service\CoreCIOnly")
+    managed_core_worker(stop, ready, r"SOFTWARE\CSL\VPN-Service\CoreCIOnly",
+                        r"SOFTWARE\CSL\VPN-Service\EnrollmentCoreCIOnly")
 
 
 def experimental_managed_worker(stop, ready):

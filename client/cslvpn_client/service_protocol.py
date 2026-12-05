@@ -45,6 +45,10 @@ def response_for(data: bytes, snapshot_provider=None, preferences=None, applicat
             required |= {"job_id"}
         elif method == "set_server":
             required |= {"server"}
+        elif method == "start_enrollment":
+            required |= {"enrollment"}
+        elif method == "enrollment_status":
+            required |= {"job_id"}
         if set(value) != required:
             raise ValueError("bad arguments")
         if method == "status":
@@ -55,6 +59,9 @@ def response_for(data: bytes, snapshot_provider=None, preferences=None, applicat
                 capabilities += ["get_app_settings", "set_app_settings", "set_network_auto_connect",
                                  "start_discovery", "discovery_status", "get_server", "set_server",
                                  "set_network_office", "set_network_protocol"]
+                if getattr(application, 'supports_enrollment', False):
+                    capabilities += ["start_enrollment", "enrollment_status", "enrollment_recovery",
+                                     "acknowledge_saved_enrollment"]
             result = {"ok": True, "version": PROTOCOL_VERSION,
                       "service": "running", "capabilities": capabilities}
         elif method == "app_snapshot" and snapshot_provider:
@@ -90,6 +97,32 @@ def response_for(data: bytes, snapshot_provider=None, preferences=None, applicat
                 raise
             except Exception:
                 result = {"ok": False, "error": "discovery unavailable"}
+        elif method == "start_enrollment" and application and getattr(application, 'supports_enrollment', False):
+            try:
+                enrollment = value["enrollment"]
+                if type(enrollment) is not dict or set(enrollment) != {"slug", "protocol", "token", "email", "password"}:
+                    raise ValueError('invalid enrollment request')
+                job_id = application.start_enrollment(enrollment['slug'], enrollment['protocol'],
+                                                      enrollment['token'], enrollment['email'], enrollment['password'])
+                result = {"ok": True, "version": PROTOCOL_VERSION, "job_id": job_id}
+            except ValueError:
+                raise
+            except Exception:
+                result = {"ok": False, "error": "enrollment unavailable"}
+        elif method == "enrollment_status" and application and getattr(application, 'supports_enrollment', False):
+            try:
+                result = {"ok": True, "version": PROTOCOL_VERSION, "job": application.enrollment_status(value['job_id'])}
+            except ValueError:
+                raise
+            except Exception:
+                result = {"ok": False, "error": "enrollment unavailable"}
+        elif method in {"enrollment_recovery", "acknowledge_saved_enrollment"} and application and getattr(application, 'supports_enrollment', False):
+            try:
+                recovery = (application.enrollment_recovery() if method == 'enrollment_recovery'
+                            else application.acknowledge_saved_enrollment())
+                result = {"ok": True, "version": PROTOCOL_VERSION, "recovery": recovery}
+            except Exception:
+                result = {"ok": False, "error": "enrollment unavailable"}
         elif method == "set_network_protocol" and application:
             try:
                 protocol = application.update_network_protocol(value["slug"], value["protocol"])

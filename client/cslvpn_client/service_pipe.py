@@ -220,7 +220,7 @@ def _verify_server(handle, kernel, advapi) -> None:
 
 
 def _query(method: str, timeout: float = 3.0, changes=None, *, slug=None, enabled=None,
-           job_id=None, server=None, protocol=None) -> dict:
+           job_id=None, server=None, protocol=None, enrollment=None) -> dict:
     """Query an authenticated local service. Call outside the GUI thread."""
     kernel, advapi = _win()
     deadline = time.monotonic() + max(0.1, min(timeout, 10.0))
@@ -251,6 +251,8 @@ def _query(method: str, timeout: float = 3.0, changes=None, *, slug=None, enable
             request_data["server"] = server
         if protocol is not None:
             request_data["protocol"] = protocol
+        if enrollment is not None:
+            request_data["enrollment"] = enrollment
         request = json.dumps(request_data, separators=(",", ":")).encode("utf-8")
         if len(request) > MAX_MESSAGE:
             raise ValueError("service request too large")
@@ -385,3 +387,39 @@ def set_service_network_protocol(slug: str, protocol: str, timeout: float = 3.0)
     if value != protocol:
         raise ValueError("invalid service network protocol")
     return value
+
+
+def start_service_enrollment(slug, protocol, token='', email='', password='', timeout=3.0):
+    from .service_enrollment import validate_enrollment_request
+    validate_enrollment_request(slug, protocol, token, email, password)
+    args = {'slug': slug, 'protocol': protocol, 'token': token, 'email': email, 'password': password}
+    result = _query('start_enrollment', timeout, enrollment=args)
+    job_id = result.get('job_id')
+    if type(job_id) is not str or len(job_id) != 32 or any(ch not in '0123456789abcdef' for ch in job_id):
+        raise ValueError('invalid enrollment job identifier')
+    return job_id
+
+
+def service_enrollment_status(job_id, timeout=3.0):
+    if type(job_id) is not str or len(job_id) != 32 or any(ch not in '0123456789abcdef' for ch in job_id):
+        raise ValueError('invalid enrollment job identifier')
+    job = _query('enrollment_status', timeout, job_id=job_id).get('job')
+    if type(job) is not dict or job.get('state') not in {'running', 'complete', 'error'}:
+        raise ValueError('invalid enrollment job status')
+    if job['state'] == 'complete' and job.get('result') not in ({'outcome': 'complete'}, {'outcome': 'recovery_required'}):
+        raise ValueError('invalid enrollment job result')
+    return job
+
+
+def service_enrollment_recovery(timeout=3.0):
+    recovery = _query('enrollment_recovery', timeout).get('recovery')
+    if type(recovery) is not dict or recovery.get('state') not in {'clear', 'saved', 'recovery_required'}:
+        raise ValueError('invalid enrollment recovery status')
+    return recovery
+
+
+def acknowledge_service_saved_enrollment(timeout=3.0):
+    recovery = _query('acknowledge_saved_enrollment', timeout).get('recovery')
+    if recovery != {'state': 'clear'}:
+        raise ValueError('invalid enrollment recovery result')
+    return recovery
