@@ -17,7 +17,9 @@ foreach ($root in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall',
 }
 $setup = @(Get-ChildItem -Path 'packaging/windows/dist/CSL-VPN-Setup-*.exe')
 if ($setup.Count -ne 1) { throw 'Expected one Setup executable' }
-$installDir = Join-Path ([IO.Path]::GetTempPath()) ('cslvpn-setup-ci-' + [guid]::NewGuid().ToString())
+$installDir = Join-Path $env:ProgramFiles 'CSL-VPN'
+$wgCiDir = Join-Path $env:SystemRoot 'System32\config\systemprofile\CSL-VPN-Tunnels'
+if ((Test-Path -LiteralPath $installDir) -or (Test-Path -LiteralPath $wgCiDir)) { throw 'Refusing to overwrite existing installation data' }
 $log = Join-Path ([IO.Path]::GetTempPath()) ('cslvpn-setup-ci-' + [guid]::NewGuid().ToString() + '.log')
 $canary = 'CI-ONLY-not-a-real-secret'
 $legacySource = 'packaging/windows/setup-previous-ci.iss'
@@ -29,17 +31,20 @@ try {
     New-Item -Path $profileKey -Force | Out-Null
     New-ItemProperty -Path $profileKey -Name 'RetentionCanary' -Value $canary -PropertyType String | Out-Null
     New-Item -ItemType Directory -Path $programData | Out-Null
-    Set-Content -LiteralPath $profileFile -Value '{"test":"CI-only"}' -Encoding utf8NoBOM
+    Set-Content -LiteralPath $profileFile -Value '{"server":"https://example.test","networks":{}}' -Encoding utf8NoBOM
     $hash = (Get-FileHash -LiteralPath $profileFile -Algorithm SHA256).Hash
     $args = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-',
               '/TASKS=!wireguard,!softether,!autostart,!desktopicon', ('/DIR="' + $installDir + '"'), ('/LOG="' + $log + '"'))
     $p = Start-Process -FilePath $setup[0].FullName -ArgumentList $args -Wait -PassThru
     if ($p.ExitCode -ne 0) { throw "Setup failed ($($p.ExitCode))" }
     if (-not (Test-Path -LiteralPath (Join-Path $installDir 'CSL-VPN.exe'))) { throw 'Client not installed' }
+    $svc = Get-CimInstance Win32_Service -Filter "Name='$name'"
+    if (-not $svc -or $svc.State -ne 'Running' -or $svc.StartMode -ne 'Auto' -or $svc.StartName -notin @('LocalSystem', '.\LocalSystem')) { throw 'Setup did not install an automatic LocalSystem service' }
     $uninstaller = Join-Path $installDir 'unins000.exe'
     if (-not (Test-Path -LiteralPath $uninstaller)) { throw 'Uninstaller not found' }
     $p = Start-Process -FilePath $uninstaller -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -Wait -PassThru
     if ($p.ExitCode -ne 0) { throw "Uninstall failed ($($p.ExitCode))" }
+    if (Get-Service -Name $name -ErrorAction SilentlyContinue) { throw 'Uninstall left service registered' }
     if (-not (Test-Path -LiteralPath $profileFile) -or (Get-FileHash -LiteralPath $profileFile -Algorithm SHA256).Hash -ne $hash) { throw 'Uninstall removed or changed the client profile' }
     $retained = Get-ItemProperty -LiteralPath $profileKey -Name 'RetentionCanary'
     if ($retained.RetentionCanary -ne $canary) { throw 'Uninstall removed service profile registry data' }
@@ -75,6 +80,12 @@ try {
     Write-Host 'Upgrade from simulated old installer and uninstall preserved both profile stores: OK'
 } finally {
     # These paths were all proven absent before the test; only CI fixtures removed.
+    $svc = Get-Service -Name $name -ErrorAction SilentlyContinue
+    if ($svc) {
+        if ($svc.Status -ne 'Stopped') { Stop-Service $name -Force -ErrorAction SilentlyContinue }
+        & sc.exe delete $name | Out-Null
+    }
+    Remove-Item -LiteralPath $wgCiDir -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $installDir -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $programData -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue

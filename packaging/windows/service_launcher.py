@@ -259,7 +259,33 @@ def ci_wireguard_storage_worker(stop, ready):
         key.Close()
 
 
+def installer_command(operation):
+    """Private Setup.exe helper, with no arbitrary executable/service names."""
+    from cslvpn_client.service_setup import ServiceSetup
+    from cslvpn_client.service_setup_windows import WindowsServiceSetup
+    setup = ServiceSetup(WindowsServiceSetup())
+    if operation == '--setup-prepare':
+        setup.prepare()
+    elif operation == '--setup-install':
+        # Only the installed service binary may register itself.
+        from pathlib import Path
+        if Path(sys.executable).resolve() != setup._platform.exe.resolve():
+            raise RuntimeError('incorrect service executable')
+        setup.install()
+    elif operation == '--setup-uninstall':
+        setup.uninstall()
+    else:
+        raise ValueError('invalid installer operation')
+
+
 if __name__ == "__main__":
+    if len(sys.argv) == 2 and sys.argv[1] in {'--setup-prepare', '--setup-install', '--setup-uninstall'}:
+        try:
+            installer_command(sys.argv[1])
+        except Exception:
+            # Setup reports a generic failure. Never print secrets or paths.
+            raise SystemExit(1)
+        raise SystemExit(0)
     if "--ci-real-wireguard-app" in sys.argv[1:]:
         selected = ci_real_wireguard_application_worker
     elif "--ci-real-wireguard" in sys.argv[1:]:

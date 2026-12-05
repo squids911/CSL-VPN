@@ -17,6 +17,7 @@ AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
 DefaultDirName={autopf}\CSL-VPN
 DefaultGroupName=CSL-VPN
+DisableDirPage=yes
 OutputDir=dist
 OutputBaseFilename=CSL-VPN-Setup-{#MyAppVersion}
 SetupIconFile=assets\cslvpn.ico
@@ -40,6 +41,9 @@ Name: "softether"; Description: "Установить SoftEther VPN Client (SSTP
 
 [Files]
 Source: "CSL-VPN.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "CSL-VPN-Service.exe"; DestDir: "{app}"; Flags: ignoreversion
+; A separately extracted copy performs pre-install checks before files change.
+Source: "CSL-VPN-Service.exe"; Flags: dontcopy
 ; WireGuard: если MSI нет в redist — задача недоступна (см. deps.json), сборка не падает
 Source: "redist\wireguard-amd64.msi"; DestDir: "{tmp}"; Flags: deleteafterinstall skipifsourcedoesntexist; Tasks: wireguard
 ; Установщик SoftEther интерактивный (тихих ключей нет) — кладём рядом и запускаем.
@@ -60,9 +64,48 @@ Filename: "{tmp}\softether-vpnclient.exe"; StatusMsg: "Установка SoftEt
 Filename: "{app}\{#MyAppExeName}"; Description: "Открыть мастер настройки"; Flags: nowait postinstall skipifsilent; Parameters: "--setup"
 
 [UninstallRun]
-Filename: "sc.exe"; Parameters: "stop CslVpnClient"; Flags: runhidden; RunOnceId: "StopService"
 Filename: "msiexec.exe"; Parameters: "/x ""{app}\softether\softether-vpnclient.msi"" /qn"; Flags: runhidden; RunOnceId: "RemoveSoftEther"
 
 [UninstallDelete]
 ; Профили и ключи остаются при удалении программы, чтобы не потерять доступ.
 Type: filesandordirs; Name: "{app}"
+
+[Code]
+function RunServiceHelper(const Path, Params: String): Boolean;
+var
+  ExitCode: Integer;
+begin
+  Result := Exec(Path, Params, '', SW_HIDE, ewWaitUntilTerminated, ExitCode) and (ExitCode = 0);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  TempHelper: String;
+begin
+  Result := '';
+  { Only a protected machine-wide location may contain the SYSTEM service. }
+  if CompareText(RemoveBackslashUnlessRoot(ExpandConstant('{app}')),
+                 RemoveBackslashUnlessRoot(ExpandConstant('{autopf}\CSL-VPN'))) <> 0 then begin
+    Result := 'Для установки службы используйте каталог Program Files\CSL-VPN.';
+    exit;
+  end;
+  ExtractTemporaryFile('CSL-VPN-Service.exe');
+  TempHelper := ExpandConstant('{tmp}\CSL-VPN-Service.exe');
+  if not RunServiceHelper(TempHelper, '--setup-prepare') then
+    Result := 'Закройте все экземпляры CSL-VPN. Не удалось безопасно остановить службу или проверить права на файлы. Профили не изменены.';
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then begin
+    if not RunServiceHelper(ExpandConstant('{app}\CSL-VPN-Service.exe'), '--setup-install') then
+      RaiseException('Не удалось установить или запустить службу CSL-VPN. Профили сохранены.');
+  end;
+end;
+
+function InitializeUninstall(): Boolean;
+begin
+  Result := RunServiceHelper(ExpandConstant('{app}\CSL-VPN-Service.exe'), '--setup-uninstall');
+  if not Result then
+    MsgBox('Не удалось безопасно остановить службу и удалить её туннели. Профили и приложение сохранены.', mbError, MB_OK);
+end;
