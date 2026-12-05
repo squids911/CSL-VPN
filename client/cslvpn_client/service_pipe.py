@@ -1,6 +1,6 @@
 """Experimental Windows named-pipe transport, restricted to SYSTEM and admins.
 
-This exposes health and a redacted read-only app snapshot, not tunnel controls.
+This exposes health, a redacted app snapshot and limited GUI preferences.
 The pipe is not installed by Setup while the service remains experimental.
 """
 from __future__ import annotations
@@ -77,7 +77,7 @@ def _win():
     return kernel, advapi
 
 
-def run_pipe(stop: threading.Event, snapshot_provider=None) -> None:
+def run_pipe(stop: threading.Event, snapshot_provider=None, preferences=None) -> None:
     """Serve serial queries until stopped; no unbounded blocking calls."""
     kernel, advapi = _win()
     descriptor = c.c_void_p()
@@ -108,14 +108,14 @@ def run_pipe(stop: threading.Event, snapshot_provider=None) -> None:
                     continue
                 raise OSError(error, "named pipe connection failed")
             try:
-                _serve_one(kernel, handle, stop, snapshot_provider)
+                _serve_one(kernel, handle, stop, snapshot_provider, preferences)
             finally:
                 kernel.DisconnectNamedPipe(handle)
     finally:
         kernel.CloseHandle(handle)
 
 
-def _serve_one(kernel, handle, stop: threading.Event, snapshot_provider=None) -> None:
+def _serve_one(kernel, handle, stop: threading.Event, snapshot_provider=None, preferences=None) -> None:
     buffer = c.create_string_buffer(MAX_MESSAGE)
     read = w.DWORD()
     deadline = time.monotonic() + 3.0
@@ -129,7 +129,7 @@ def _serve_one(kernel, handle, stop: threading.Event, snapshot_provider=None) ->
             return
         if not ok and error != 234:  # ERROR_MORE_DATA means oversized message
             raise OSError(error, "pipe read failed")
-        response = response_for(buffer.raw[:read.value] if ok else b"", snapshot_provider)
+        response = response_for(buffer.raw[:read.value] if ok else b"", snapshot_provider, preferences)
         written = w.DWORD()
         out = c.create_string_buffer(response)
         if not kernel.WriteFile(handle, out, len(response), c.byref(written), None):
@@ -214,7 +214,7 @@ def _verify_server(handle, kernel, advapi) -> None:
         kernel.CloseHandle(process)
 
 
-def _query(method: str, timeout: float = 3.0) -> dict:
+def _query(method: str, timeout: float = 3.0, changes=None) -> dict:
     """Query an authenticated local service. Call outside the GUI thread."""
     kernel, advapi = _win()
     deadline = time.monotonic() + max(0.1, min(timeout, 10.0))
@@ -232,7 +232,12 @@ def _query(method: str, timeout: float = 3.0) -> dict:
         mode = w.DWORD(0x2 | 0x1)  # PIPE_READMODE_MESSAGE | PIPE_NOWAIT
         if not kernel.SetNamedPipeHandleState(handle, c.byref(mode), None, None):
             raise OSError(c.get_last_error(), "cannot configure service pipe")
-        request = json.dumps({"version": PROTOCOL_VERSION, "method": method}).encode("utf-8")
+        request_data = {"version": PROTOCOL_VERSION, "method": method}
+        if changes is not None:
+            request_data["changes"] = changes
+        request = json.dumps(request_data, separators=(",", ":")).encode("utf-8")
+        if len(request) > MAX_MESSAGE:
+            raise ValueError("service request too large")
         sent = w.DWORD()
         source = c.create_string_buffer(request)
         if not kernel.WriteFile(handle, source, len(request), c.byref(sent), None) or sent.value != len(request):
@@ -263,3 +268,16 @@ def query_application_snapshot(timeout: float = 3.0) -> dict:
     if result.get("version") != PROTOCOL_VERSION or not isinstance(result.get("app"), dict):
         raise ValueError("invalid service snapshot")
     return result["app"]
+
+
+def get_service_preferences(timeout: float = 3.0) -> dict:
+    result = _query("get_preferences", timeout)
+    from .service_preferences import validate
+    return validate(result.get("preferences"))
+
+
+def set_service_preferences(changes: dict, timeout: float = 3.0) -> dict:
+    from .service_preferences import validate
+    checked = validate(changes, partial=True)
+    result = _query("set_preferences", timeout, changes=checked)
+    return validate(result.get("preferences"))

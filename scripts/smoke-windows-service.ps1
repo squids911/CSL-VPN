@@ -26,7 +26,7 @@ try {
         $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$($entry.ProcessId)"
         $owner = Invoke-CimMethod -InputObject $proc -MethodName GetOwnerSid
         if ($owner.Sid -ne "S-1-5-18") { throw "Service is not running as LocalSystem" }
-        python scripts/check_service_pipe.py
+        python scripts/check_service_pipe.py $iteration
         if ($LASTEXITCODE -ne 0) { throw "Named pipe status query failed" }
         python scripts/smoke_service_gui.py
         if ($LASTEXITCODE -ne 0) { throw "GUI service health check failed" }
@@ -41,6 +41,7 @@ try {
         if ($s.Status -ne "Stopped") { Stop-Service -Name $name -Force -ErrorAction SilentlyContinue }
         & sc.exe delete $name | Out-Null
     }
+    Remove-Item -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN\ServicePreferences' -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $stateFile -Force -ErrorAction SilentlyContinue
     if ($madeDir) { Remove-Item -LiteralPath $stateDir -ErrorAction SilentlyContinue }
 }

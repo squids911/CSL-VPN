@@ -138,6 +138,11 @@ class MainWindow(QMainWindow):
         def done(result):
             self._service_probe_running = False
             if not self._really_quit:
+                prefs = result.get("preferences", {})
+                if isinstance(prefs, dict):
+                    for name in ("notifications", "minimize_to_tray"):
+                        if type(prefs.get(name)) is bool:
+                            setattr(self.state, name, prefs[name])
                 count = result.get("total_networks", 0)
                 if type(count) is not int or count < 0:
                     count = 0

@@ -14,6 +14,8 @@ os.environ["CSLVPN_CLIENT_DATA"] = tempfile.mkdtemp(prefix="cslvpn-service-gui-"
 from PySide6.QtWidgets import QApplication
 from cslvpn_client.settings import ClientState, NetworkProfile
 from cslvpn_client.ui.window import MainWindow
+from cslvpn_client.ui.dialogs import SettingsDialog
+from cslvpn_client.service_pipe import get_service_preferences, set_service_preferences
 
 app = QApplication([])
 state = ClientState(auto_connect=False, minimize_to_tray=False)
@@ -30,6 +32,21 @@ while time.monotonic() < deadline:
     time.sleep(0.05)
 else:
     raise AssertionError(f"GUI failed to show service state: expected {expected!r}")
+if "--unavailable" not in sys.argv:
+    original = get_service_preferences()
+    assert window.state.minimize_to_tray == original["minimize_to_tray"]
+    dialog = SettingsDialog(window.core, window)
+    dialog.tray.setChecked(not original["minimize_to_tray"])
+    dialog.show()
+    dialog.accept()
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and dialog.isVisible():
+        app.processEvents()
+        time.sleep(0.05)
+    assert not dialog.isVisible(), "GUI did not save service preferences"
+    assert get_service_preferences()["minimize_to_tray"] is (not original["minimize_to_tray"])
+    assert window.state.minimize_to_tray is (not original["minimize_to_tray"])
+    set_service_preferences(original)
 window.close()
 app.processEvents()
 print("GUI service health (experimental): OK", "unavailable" if "--unavailable" in sys.argv else "available")

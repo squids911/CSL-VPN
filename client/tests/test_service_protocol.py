@@ -86,3 +86,52 @@ def test_snapshot_size_bounded_with_unicode(tmp_path):
     payload = json.loads(msg)
     assert payload['ok'] and payload['app']['total_networks'] == 12
     assert payload['app']['truncated'] is True and len(payload['app']['networks']) == 8
+
+
+def test_service_preferences_validate_and_commit_only_after_write():
+    import pytest
+    from cslvpn_client.service_preferences import Preferences, DEFAULTS
+
+    class Backend:
+        value = None
+        fail = False
+        def read(self):
+            return self.value
+        def write(self, value):
+            if self.fail:
+                raise OSError('write failed')
+            self.value = dict(value)
+
+    backend = Backend()
+    prefs = Preferences(backend)
+    assert prefs.get() == DEFAULTS
+    assert prefs.update({'notifications': False}) == {'notifications': False, 'minimize_to_tray': True}
+    assert Preferences(backend).get()['notifications'] is False
+    for bad in ({}, {'path': 'x'}, {'notifications': 1}, {'notifications': 'false'}, []):
+        with pytest.raises(ValueError):
+            prefs.update(bad)
+    backend.fail = True
+    with pytest.raises(OSError):
+        prefs.update({'notifications': True})
+    assert prefs.get()['notifications'] is False
+
+
+def test_preference_protocol_is_strict_and_returns_no_exceptions():
+    from cslvpn_client.service_preferences import Preferences
+
+    class Backend:
+        value = None
+        def read(self): return self.value
+        def write(self, value): self.value = dict(value)
+
+    prefs = Preferences(Backend())
+    def request(method, **kwargs):
+        payload = json.dumps({'version': 1, 'method': method, **kwargs}).encode()
+        return json.loads(response_for(payload, preferences=prefs))
+    assert request('get_preferences')['preferences']['notifications'] is True
+    assert request('set_preferences', changes={'notifications': False})['preferences']['notifications'] is False
+    for bad in ({'notifications': 'false'}, {'notifications': 1},
+                {'path': 'C:\\sensitive'}, {}, ['notifications']):
+        result = request('set_preferences', changes=bad)
+        assert result == {'ok': False, 'error': 'invalid request'}
+    assert request('get_preferences', extra='secret')['ok'] is False

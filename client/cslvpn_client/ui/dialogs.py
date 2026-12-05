@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDia
 from ..api import ApiError
 from ..settings import APP_NAME, CLIENT_VERSION, PROTOCOLS, data_dir, is_windows
 from ..office import office_address
+from ..service_pipe import set_service_preferences
 from ..logs import LEVEL_NAMES
 from ..tunnel import (SOFTETHER_WINDOWS_URL, WIREGUARD_WINDOWS_URL, dry_run, hidden_subprocess_kwargs,
                       is_admin, platform_banner,
@@ -543,6 +544,27 @@ class SettingsDialog(QDialog):
         dialog.exec()
 
     def accept(self) -> None:
+        if os.getenv("CSLVPN_EXPERIMENTAL_SERVICE") == "1":
+            changes = {"notifications": self.notify.isChecked(),
+                       "minimize_to_tray": self.tray.isChecked()}
+            self.setEnabled(False)
+
+            def done(saved):
+                self.setEnabled(True)
+                self._accept_settings(saved)
+
+            def failed(_exc):
+                self.setEnabled(True)
+                QMessageBox.warning(self, APP_NAME,
+                                    "Служба недоступна: настройки не сохранены. "
+                                    "Проверьте службу и права администратора.")
+
+            run_async(set_service_preferences, changes, invoker=self.invoker,
+                      on_done=done, on_error=failed)
+            return
+        self._accept_settings()
+
+    def _accept_settings(self, service_preferences=None) -> None:
         state = self.core.state
         self.core.set_server(self.server.text().strip() or state.server)
         state.debug_mode = self.debug.isChecked()
@@ -550,8 +572,10 @@ class SettingsDialog(QDialog):
         self.core.log.set_level(state.log_level)
         state.auto_connect = self.auto_connect.isChecked()
         state.auto_reconnect = self.auto_reconnect.isChecked()
-        state.minimize_to_tray = self.tray.isChecked()
-        state.notifications = self.notify.isChecked()
+        state.minimize_to_tray = (service_preferences["minimize_to_tray"]
+                                  if service_preferences is not None else self.tray.isChecked())
+        state.notifications = (service_preferences["notifications"]
+                               if service_preferences is not None else self.notify.isChecked())
         state.speedtest_enabled = self.speedtest.isChecked()
         state.peers_interval = self.interval.value()
         state.save()

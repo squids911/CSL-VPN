@@ -1,7 +1,7 @@
 """Strict JSON protocol for the experimental local service channel.
 
-Only health and a read-only, redacted application snapshot are supported.
-No paths, shell, profile configuration or secrets are accepted from clients.
+Only health, a redacted snapshot and two non-secret GUI preferences are
+supported. No paths, shell, profile configuration or secrets are accepted.
 """
 from __future__ import annotations
 
@@ -11,28 +11,44 @@ MAX_MESSAGE = 4096
 PROTOCOL_VERSION = 1
 
 
-def response_for(data: bytes, snapshot_provider=None) -> bytes:
+def response_for(data: bytes, snapshot_provider=None, preferences=None) -> bytes:
     """Process one bounded frame without returning input data or exceptions."""
     try:
         if not data or len(data) > MAX_MESSAGE:
             raise ValueError("bad length")
         value = json.loads(data.decode("utf-8"))
-        if not isinstance(value, dict) or set(value) != {"version", "method"}:
+        if not isinstance(value, dict) or type(value.get("version")) is not int or value["version"] != PROTOCOL_VERSION:
             raise ValueError("bad request")
-        if type(value["version"]) is not int or value["version"] != PROTOCOL_VERSION:
-            raise ValueError("bad version")
-        method = value["method"]
+        method = value.get("method")
         if type(method) is not str:
             raise ValueError("bad method")
+        required = {"version", "method", "changes"} if method == "set_preferences" else {"version", "method"}
+        if set(value) != required:
+            raise ValueError("bad arguments")
         if method == "status":
             capabilities = ["status"] + (["app_snapshot"] if snapshot_provider else [])
+            if preferences:
+                capabilities += ["get_preferences", "set_preferences"]
             result = {"ok": True, "version": PROTOCOL_VERSION,
                       "service": "running", "capabilities": capabilities}
         elif method == "app_snapshot" and snapshot_provider:
             try:
-                result = {"ok": True, "version": PROTOCOL_VERSION, "app": snapshot_provider()}
+                app = snapshot_provider()
+                if preferences:
+                    app["preferences"] = preferences.get()
+                result = {"ok": True, "version": PROTOCOL_VERSION, "app": app}
             except Exception:
                 result = {"ok": False, "error": "application state unavailable"}
+        elif method == "get_preferences" and preferences:
+            result = {"ok": True, "version": PROTOCOL_VERSION, "preferences": preferences.get()}
+        elif method == "set_preferences" and preferences:
+            try:
+                updated = preferences.update(value["changes"])
+                result = {"ok": True, "version": PROTOCOL_VERSION, "preferences": updated}
+            except ValueError:
+                raise
+            except Exception:
+                result = {"ok": False, "error": "preferences unavailable"}
         else:
             raise ValueError("unknown method")
         encoded = json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
