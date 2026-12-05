@@ -7,6 +7,7 @@ connection lifecycle is deliberately not wired into the service yet.
 from __future__ import annotations
 
 import ctypes as c
+import base64
 import ipaddress
 import os
 import subprocess
@@ -79,8 +80,8 @@ class WindowsL2tpProfiles:
     def _run(self, script):
         try:
             proc = subprocess.run([str(self.powershell), '-NoLogo', '-NoProfile', '-NonInteractive',
-                                   '-ExecutionPolicy', 'Bypass', '-Command', '-'],
-                                  input=script.encode('ascii'),
+                                   '-ExecutionPolicy', 'Bypass', '-EncodedCommand',
+                                   base64.b64encode(script.encode('utf-16-le')).decode('ascii')],
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                   creationflags=0x08000000, timeout=90, check=False)
         except (OSError, subprocess.TimeoutExpired):
