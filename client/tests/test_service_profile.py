@@ -134,3 +134,52 @@ def test_corrupt_legacy_file_is_not_replaced_by_empty_profile(tmp_path):
         ServiceProfileStore(backend, lambda: load_client_state(path))
     assert backend.value is None and backend.writes == 0
     assert path.read_bytes() == old
+
+
+def test_service_runtime_settings_are_strict_private_and_roll_back():
+    from cslvpn_client.service_protocol import response_for
+    from cslvpn_client.service_runtime import ServiceApplication
+
+    backend = Backend()
+    store = ServiceProfileStore(backend, fixture)
+    app = ServiceApplication(store)
+    def request(method, **fields):
+        payload = json.dumps({'version': 1, 'method': method, **fields}).encode()
+        return json.loads(response_for(payload, app.snapshot, application=app))
+    snapshot = request('app_snapshot')['app']
+    assert snapshot['networks'][0]['slug'] == 'office'
+    assert 'fake-token' not in str(snapshot) and 'fake-key' not in str(snapshot)
+    assert request('get_app_settings')['settings'] == {'auto_connect': True, 'auto_reconnect': True}
+    assert request('set_app_settings', changes={'auto_connect': False})['settings'] == {
+        'auto_connect': False, 'auto_reconnect': True}
+    assert store.read().auto_connect is False
+    for bad in ({}, {'auto_connect': 1}, {'auto_connect': 'true'},
+                {'server': 'https://evil.test'}, {'agent_token': 'secret'}, []):
+        assert request('set_app_settings', changes=bad) == {'ok': False, 'error': 'invalid request'}
+    assert request('set_app_settings', changes={'auto_reconnect': False}, path='x')['ok'] is False
+    backend.fail_write = True
+    assert request('set_app_settings', changes={'auto_connect': True}) == {
+        'ok': False, 'error': 'application settings unavailable'}
+    assert app.get_settings()['auto_connect'] is False
+    assert app.snapshot()['auto_connect'] is False
+    assert store.read().auto_connect is False
+    backend.fail_write = False
+    assert request('set_app_settings', changes={'auto_reconnect': False})['settings']['auto_reconnect'] is False
+    assert store.read().auto_reconnect is False
+
+
+def test_service_runtime_serializes_independent_setting_updates():
+    import threading
+    from cslvpn_client.service_runtime import ServiceApplication
+    backend = Backend()
+    store = ServiceProfileStore(backend, fixture)
+    app = ServiceApplication(store)
+    first = threading.Thread(target=app.update_settings, args=({'auto_connect': False},))
+    second = threading.Thread(target=app.update_settings, args=({'auto_reconnect': False},))
+    first.start()
+    second.start()
+    first.join(timeout=2)
+    second.join(timeout=2)
+    assert not first.is_alive() and not second.is_alive()
+    assert app.get_settings() == {'auto_connect': False, 'auto_reconnect': False}
+    assert store.read().auto_connect is False and store.read().auto_reconnect is False

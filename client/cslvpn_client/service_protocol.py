@@ -11,7 +11,7 @@ MAX_MESSAGE = 4096
 PROTOCOL_VERSION = 1
 
 
-def response_for(data: bytes, snapshot_provider=None, preferences=None) -> bytes:
+def response_for(data: bytes, snapshot_provider=None, preferences=None, application=None) -> bytes:
     """Process one bounded frame without returning input data or exceptions."""
     try:
         if not data or len(data) > MAX_MESSAGE:
@@ -22,13 +22,16 @@ def response_for(data: bytes, snapshot_provider=None, preferences=None) -> bytes
         method = value.get("method")
         if type(method) is not str:
             raise ValueError("bad method")
-        required = {"version", "method", "changes"} if method == "set_preferences" else {"version", "method"}
+        required = ({"version", "method", "changes"}
+                    if method in {"set_preferences", "set_app_settings"} else {"version", "method"})
         if set(value) != required:
             raise ValueError("bad arguments")
         if method == "status":
             capabilities = ["status"] + (["app_snapshot"] if snapshot_provider else [])
             if preferences:
                 capabilities += ["get_preferences", "set_preferences"]
+            if application:
+                capabilities += ["get_app_settings", "set_app_settings"]
             result = {"ok": True, "version": PROTOCOL_VERSION,
                       "service": "running", "capabilities": capabilities}
         elif method == "app_snapshot" and snapshot_provider:
@@ -39,6 +42,19 @@ def response_for(data: bytes, snapshot_provider=None, preferences=None) -> bytes
                 result = {"ok": True, "version": PROTOCOL_VERSION, "app": app}
             except Exception:
                 result = {"ok": False, "error": "application state unavailable"}
+        elif method == "get_app_settings" and application:
+            try:
+                result = {"ok": True, "version": PROTOCOL_VERSION, "settings": application.get_settings()}
+            except Exception:
+                result = {"ok": False, "error": "application settings unavailable"}
+        elif method == "set_app_settings" and application:
+            try:
+                result = {"ok": True, "version": PROTOCOL_VERSION,
+                          "settings": application.update_settings(value["changes"])}
+            except ValueError:
+                raise
+            except Exception:
+                result = {"ok": False, "error": "application settings unavailable"}
         elif method == "get_preferences" and preferences:
             result = {"ok": True, "version": PROTOCOL_VERSION, "preferences": preferences.get()}
         elif method == "set_preferences" and preferences:

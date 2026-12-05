@@ -77,7 +77,8 @@ def _win():
     return kernel, advapi
 
 
-def run_pipe(stop: threading.Event, snapshot_provider=None, preferences=None, ready=None) -> None:
+def run_pipe(stop: threading.Event, snapshot_provider=None, preferences=None, ready=None,
+             application=None) -> None:
     """Serve serial queries until stopped; no unbounded blocking calls."""
     kernel, advapi = _win()
     descriptor = c.c_void_p()
@@ -110,14 +111,15 @@ def run_pipe(stop: threading.Event, snapshot_provider=None, preferences=None, re
                     continue
                 raise OSError(error, "named pipe connection failed")
             try:
-                _serve_one(kernel, handle, stop, snapshot_provider, preferences)
+                _serve_one(kernel, handle, stop, snapshot_provider, preferences, application)
             finally:
                 kernel.DisconnectNamedPipe(handle)
     finally:
         kernel.CloseHandle(handle)
 
 
-def _serve_one(kernel, handle, stop: threading.Event, snapshot_provider=None, preferences=None) -> None:
+def _serve_one(kernel, handle, stop: threading.Event, snapshot_provider=None, preferences=None,
+               application=None) -> None:
     buffer = c.create_string_buffer(MAX_MESSAGE)
     read = w.DWORD()
     deadline = time.monotonic() + 3.0
@@ -131,7 +133,7 @@ def _serve_one(kernel, handle, stop: threading.Event, snapshot_provider=None, pr
             return
         if not ok and error != 234:  # ERROR_MORE_DATA means oversized message
             raise OSError(error, "pipe read failed")
-        response = response_for(buffer.raw[:read.value] if ok else b"", snapshot_provider, preferences)
+        response = response_for(buffer.raw[:read.value] if ok else b"", snapshot_provider, preferences, application)
         written = w.DWORD()
         out = c.create_string_buffer(response)
         if not kernel.WriteFile(handle, out, len(response), c.byref(written), None):
@@ -283,3 +285,22 @@ def set_service_preferences(changes: dict, timeout: float = 3.0) -> dict:
     checked = validate(changes, partial=True)
     result = _query("set_preferences", timeout, changes=checked)
     return validate(result.get("preferences"))
+
+
+def get_service_app_settings(timeout: float = 3.0) -> dict:
+    from .service_runtime import validate_app_settings, APP_SETTINGS
+    result = _query("get_app_settings", timeout)
+    settings = validate_app_settings(result.get("settings"))
+    if set(settings) != APP_SETTINGS:
+        raise ValueError("incomplete service settings")
+    return settings
+
+
+def set_service_app_settings(changes: dict, timeout: float = 3.0) -> dict:
+    from .service_runtime import validate_app_settings, APP_SETTINGS
+    checked = validate_app_settings(changes)
+    result = _query("set_app_settings", timeout, changes=checked)
+    settings = validate_app_settings(result.get("settings"))
+    if set(settings) != APP_SETTINGS:
+        raise ValueError("incomplete service settings")
+    return settings

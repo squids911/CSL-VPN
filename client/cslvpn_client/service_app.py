@@ -37,7 +37,11 @@ def load_client_state(path: Path | None = None) -> ClientState:
 
 
 def application_snapshot(path: Path | None = None) -> dict:
-    state = load_client_state(path)
+    return snapshot_for_state(load_client_state(path))
+
+
+def snapshot_for_state(state: ClientState) -> dict:
+    """Copy only explicitly allowed, non-secret fields from a client state."""
     networks = []
     for slug, p in list(state.networks.items())[:MAX_NETWORKS]:
         protocol = p.protocol if isinstance(p.protocol, str) and p.protocol in {x[0] for x in PROTOCOLS} else ""

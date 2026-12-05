@@ -4,6 +4,7 @@ $name = "CslVpnClient"
 $exe = (Resolve-Path "packaging/windows/CSL-VPN-Service.exe").Path
 if (Get-Service -Name $name -ErrorAction SilentlyContinue) { throw "Test service already exists" }
 if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN\ServicePreferences') { throw "Refusing to overwrite existing service preferences" }
+if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN\ProfileCoreCIOnly') { throw "Refusing to overwrite existing service core test profile" }
 $stateDir = Join-Path $env:ProgramData "CSL-VPN"
 $stateFile = Join-Path $stateDir "client.json"
 if (Test-Path -LiteralPath $stateFile) { throw "Refusing to overwrite an existing client profile" }
@@ -50,6 +51,26 @@ try {
         (Get-Service -Name $name).WaitForStatus("Stopped", [TimeSpan]::FromSeconds(30))
     }
     Write-Host "SCM lifecycle and LocalSystem account: OK; service is a lifecycle-only prototype"
+    # A separate, explicitly CI-only profile and one core inside the service.
+    # No normal GUI is running and no network operations are invoked.
+    $profileHash = (Get-FileHash -LiteralPath $stateFile -Algorithm SHA256).Hash
+    $coreBinaryPath = '"' + $exe + '" --ci-isolated-core'
+    & sc.exe config $name binPath= $coreBinaryPath | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "Could not configure isolated core test service" }
+    python scripts/smoke_service_core_gui.py --unavailable
+    if ($LASTEXITCODE -ne 0) { throw "Service-only GUI did not fail closed" }
+    foreach ($iteration in 1..2) {
+        Start-Service -Name $name
+        (Get-Service -Name $name).WaitForStatus("Running", [TimeSpan]::FromSeconds(30))
+        if ($iteration -eq 1) { python scripts/smoke_service_core_gui.py }
+        else { python scripts/smoke_service_core_gui.py --restarted }
+        if ($LASTEXITCODE -ne 0) { throw "Service-owned core GUI test failed" }
+        if ((Get-Service -Name $name).Status -ne "Running") { throw "Service stopped when service-only GUI closed" }
+        Stop-Service -Name $name
+        (Get-Service -Name $name).WaitForStatus("Stopped", [TimeSpan]::FromSeconds(30))
+    }
+    if ((Get-FileHash -LiteralPath $stateFile -Algorithm SHA256).Hash -ne $profileHash) { throw "Legacy profile changed" }
+    Write-Host "Isolated service-owned core and GUI persistence across service restart: OK"
 } finally {
     $s = Get-Service -Name $name -ErrorAction SilentlyContinue
     if ($s) {
@@ -57,6 +78,7 @@ try {
         & sc.exe delete $name | Out-Null
     }
     Remove-Item -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN\ServicePreferences' -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN\ProfileCoreCIOnly' -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $stateFile -Force -ErrorAction SilentlyContinue
     if ($madeDir) { Remove-Item -LiteralPath $stateDir -ErrorAction SilentlyContinue }
 }

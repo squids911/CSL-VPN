@@ -868,6 +868,12 @@ def run(setup_only: bool = False) -> None:
     app.setStyleSheet(STYLESHEET)
     if is_windows():
         app.setFont(QFont("Segoe UI", 10))
+    if "--experimental-service-ui" in sys.argv[1:]:
+        # CI/developer-only, fail closed rather than creating a second core.
+        from .service_window import ServiceWindow
+        window = ServiceWindow()
+        window.show()
+        sys.exit(app.exec())
     window = MainWindow(setup_only=setup_only, tray_only=tray_only)
     if not (tray_only and window.tray is not None):
         window.show()
