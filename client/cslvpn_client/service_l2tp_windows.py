@@ -94,11 +94,11 @@ class WindowsL2tpProfiles:
         if not self.available(name): raise RuntimeError('RAS profile name in use')
         # Only names, strictly parsed host and canonical CIDRs appear in the
         # script. A disposable placeholder PSK is replaced via RasSetCredentials.
-        routes = ''.join(f"Add-VpnConnectionRoute -ConnectionName '{name}' -AllUserConnection -DestinationPrefix '{r}' -ErrorAction Stop | Out-Null\n" for r in config.routes)
+        routes = ''.join(f"Add-VpnConnectionRoute -ConnectionName '{name}' -AllUserConnection -DestinationPrefix '{r}' -Confirm:$false -ErrorAction Stop | Out-Null\n" for r in config.routes)
         script = ("$ErrorActionPreference='Stop'\ntry {\n"
                   f"Add-VpnConnection -Name '{name}' -ServerAddress '{config.host}' -AllUserConnection "
                   "-TunnelType L2tp -L2tpPsk 'CSL-PLACEHOLDER-NOT-A-SECRET' "
-                  "-AuthenticationMethod MSChapv2 -EncryptionLevel Required -SplitTunneling "
+                  "-AuthenticationMethod MSChapv2 -EncryptionLevel Required -SplitTunneling -Force "
                   "-ErrorAction Stop | Out-Null\n" + routes + "exit 0\n} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }\n")
         self._run(script)
         if self.available(name): raise TemporaryTunnelError('RAS profile not created')
