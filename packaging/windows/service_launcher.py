@@ -146,6 +146,23 @@ def ci_real_l2tp_profile_worker(stop, ready):
         if credentials.password == config.psk:
             raise AssertionError('RAS unexpectedly returned plaintext PSK')
         c.memset(c.byref(credentials), 0, c.sizeof(credentials))
+        # Exercise an actual asynchronous RasDial and cancellation under SYSTEM;
+        # no server is listening, so this is not a successful VPN handshake.
+        import threading
+        from cslvpn_client.service_ras_dial import RasDialSession, _DialParams, _Status
+        if c.sizeof(c.c_void_p) == 8 and (c.sizeof(_DialParams), c.sizeof(_Status)) != (2112, 608):
+            raise AssertionError('unexpected Windows RAS ABI')
+        session = RasDialSession().start(str(platform.phonebook), name, config.username, config.password)
+        try:
+            cancel = threading.Event(); cancel.set()
+            from cslvpn_client.service_tunnels import TemporaryTunnelError
+            try:
+                session.wait_connected(cancel, timeout=10)
+                raise AssertionError('cancelled RAS dial unexpectedly connected')
+            except TemporaryTunnelError:
+                pass
+        finally:
+            session.close(timeout=15)
         platform.remove(name)
         reserved = False
         winreg.SetValueEx(key, 'Result', 0, winreg.REG_SZ, 'ok')

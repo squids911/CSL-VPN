@@ -1,0 +1,116 @@
+import ctypes as c
+import threading
+
+import pytest
+
+from cslvpn_client import service_ras_dial as ras
+from cslvpn_client.service_tunnels import TemporaryTunnelError
+
+
+class FakeRas:
+    def __init__(self, *, handle=123, dial_error=0, state=ras._CONNECTED, error=0):
+        self.handle, self.dial_error, self.state, self.error = handle, dial_error, state, error
+        self.hangs = 0
+        self.invalid = False
+        self.status_error = 0
+        self.hang_error = 0
+        self.seen = None
+        self.params = None
+
+    def RasDialW(self, _extension, book, ptr, kind, notifier, out):
+        self.params = c.cast(ptr, c.POINTER(ras._DialParams))
+        p = self.params.contents
+        self.seen = (book, p.entry, p.username, p.password, kind, bool(notifier))
+        c.cast(out, c.POINTER(ras.w.HANDLE)).contents.value = self.handle
+        return self.dial_error
+
+    def RasGetConnectStatusW(self, _handle, ptr):
+        if self.invalid: return ras._INVALID_HANDLE
+        if self.status_error: return self.status_error
+        value = c.cast(ptr, c.POINTER(ras._Status)).contents
+        value.state, value.error = self.state, self.error
+        return 0
+
+    def RasHangUpW(self, _handle):
+        self.hangs += 1
+        if self.hang_error: return self.hang_error
+        self.invalid = True
+        return 0
+
+
+NAME = 'cslv-' + 'a' * 20
+
+
+def start(api):
+    return ras.RasDialSession(api).start('common.pbk', NAME, 'alice@hub', 'secret')
+
+
+def test_dial_uses_explicit_credentials_and_clears_buffer(monkeypatch):
+    api = FakeRas()
+    original_memset = ras.c.memset
+    wiped = []
+    def track(ptr, value, size):
+        result = original_memset(ptr, value, size)
+        wiped.append(c.string_at(ptr, size))
+        return result
+    monkeypatch.setattr(ras.c, 'memset', track)
+    session = start(api)
+    assert api.seen == ('common.pbk', NAME, 'alice@hub', 'secret', 2, True)
+    # Inspect only while the buffer is still live, inside the memset call.
+    assert wiped and wiped[-1] == bytes(c.sizeof(ras._DialParams))
+    session.wait_connected(threading.Event(), 1)
+    assert session.alive()
+    session.close()
+    assert api.hangs == 1
+    assert not session.alive()
+    session.close()
+    assert api.hangs == 1
+
+
+def test_nonzero_dial_with_handle_is_still_hung_up():
+    api = FakeRas(dial_error=691)
+    session = start(api)
+    with pytest.raises(TemporaryTunnelError): session.wait_connected(threading.Event(), 1)
+    session.close()
+    assert api.hangs == 1
+
+
+def test_cancel_never_loses_live_handle():
+    api = FakeRas(state=0)
+    session = start(api)
+    cancel = threading.Event(); cancel.set()
+    with pytest.raises(TemporaryTunnelError): session.wait_connected(cancel, 1)
+    session.close()
+    assert api.hangs == 1
+
+
+def test_unknown_cleanup_state_does_not_discard_handle():
+    api = FakeRas()
+    session = start(api)
+    api.hang_error = 5
+    with pytest.raises(OSError): session.close()
+    api.hang_error = 0
+    session.close()
+    assert api.hangs == 2
+
+
+def test_unknown_status_after_hangup_does_not_repeat_hangup():
+    api = FakeRas()
+    session = start(api)
+    def hang(_): api.hangs += 1; return 0
+    api.RasHangUpW = hang
+    api.status_error = 5
+    with pytest.raises(OSError): session.close()
+    api.status_error = 0; api.invalid = True
+    session.close()
+    assert api.hangs == 1
+
+
+def test_auth_error_and_invalid_credential_do_not_leak_secrets():
+    api = FakeRas(state=ras._DISCONNECTED, error=691)
+    session = start(api)
+    with pytest.raises(TemporaryTunnelError) as e: session.wait_connected(threading.Event(), 1)
+    assert 'secret' not in str(e.value)
+    session.close()
+    with pytest.raises(ValueError): ras._credential('😀' * 129)
+    with pytest.raises(ValueError): ras._credential('secret\x00other')

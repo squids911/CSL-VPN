@@ -1,0 +1,150 @@
+"""Bounded asynchronous RAS dial primitives; not yet enabled in the service.
+
+The owner must retain each session until close() succeeds. In particular, a
+nonzero RasDial result can still return a live handle and must be hung up.
+Neither credentials nor Windows error text appear in exceptions or commands.
+"""
+from __future__ import annotations
+
+import ctypes as c
+import threading
+import time
+from ctypes import wintypes as w
+
+from .service_tunnels import TemporaryTunnelError
+from .service_wireguard_windows import _check_name
+
+# Windows ras.h uses four-byte packing, including pointer-sized callback ID.
+class _DialParams(c.Structure):
+    _pack_ = 4
+    _fields_ = [('size', w.DWORD), ('entry', w.WCHAR * 257),
+                ('phone', w.WCHAR * 129), ('callback_number', w.WCHAR * 129),
+                ('username', w.WCHAR * 257), ('password', w.WCHAR * 257),
+                ('domain', w.WCHAR * 16), ('subentry', w.DWORD),
+                ('callback_id', c.c_size_t), ('ifindex', w.DWORD)]
+
+
+class _Endpoint(c.Structure):
+    _pack_ = 4
+    _fields_ = [('type', w.DWORD), ('address', c.c_ubyte * 16)]
+
+
+class _Status(c.Structure):
+    _pack_ = 4
+    _fields_ = [('size', w.DWORD), ('state', w.DWORD), ('error', w.DWORD),
+                ('device_type', w.WCHAR * 17), ('device_name', w.WCHAR * 129),
+                ('phone', w.WCHAR * 129), ('local', _Endpoint), ('remote', _Endpoint),
+                ('substate', w.DWORD)]
+
+
+_CONNECTED, _DISCONNECTED, _INVALID_HANDLE = 0x2000, 0x2001, 6
+
+
+def _api():
+    if not hasattr(c, 'WinDLL'): raise RuntimeError('RAS requires Windows')
+    api = c.WinDLL('rasapi32', use_last_error=True)
+    api.RasDialW.argtypes = [c.c_void_p, w.LPCWSTR, c.POINTER(_DialParams), w.DWORD,
+                            c.c_void_p, c.POINTER(w.HANDLE)]
+    api.RasDialW.restype = w.DWORD
+    api.RasGetConnectStatusW.argtypes = [w.HANDLE, c.POINTER(_Status)]
+    api.RasGetConnectStatusW.restype = w.DWORD
+    api.RasHangUpW.argtypes = [w.HANDLE]
+    api.RasHangUpW.restype = w.DWORD
+    return api
+
+
+def _credential(value):
+    # RAS limits strings in UTF-16 code units, not Unicode code points.
+    if (type(value) is not str or not value or '\x00' in value
+            or len(value.encode('utf-16-le', errors='strict')) // 2 > 256):
+        raise ValueError('invalid RAS credential')
+    return value
+
+
+class RasDialSession:
+    """Own a single HRASCONN and its notifier until a confirmed hang-up."""
+    def __init__(self, api=None):
+        self._api = api if api is not None else _api()
+        self._handle = w.HANDLE()
+        self._event = threading.Event()
+        self._state_lock = threading.Lock()
+        self._terminal = None
+        self._dial_error = 0
+        self._started = False
+        self._hung_up = False
+        # Keep the callable and its captured event alive for the entire handle.
+        callback_type = getattr(c, 'WINFUNCTYPE', c.CFUNCTYPE)(w.DWORD, c.c_size_t, w.DWORD,
+                          w.HANDLE, w.UINT, w.DWORD, w.DWORD, w.DWORD)
+        @callback_type
+        def notify(_id, _subentry, _handle, _message, state, error, _extended):
+            if error or state in (_CONNECTED, _DISCONNECTED):
+                with self._state_lock:
+                    self._terminal = (int(state), int(error))
+                self._event.set()
+            return 1
+        self._callback = notify
+
+    def start(self, phonebook, name, username, password):
+        if self._started: raise RuntimeError('RAS session already started')
+        _check_name(name)
+        if type(phonebook) is not str or not phonebook or '\x00' in phonebook:
+            raise ValueError('invalid phonebook')
+        username, password = _credential(username), _credential(password)
+        params = _DialParams(); params.size = c.sizeof(params)
+        params.entry, params.username, params.password = name, username, password
+        self._started = True
+        try:
+            self._dial_error = self._api.RasDialW(None, phonebook, c.byref(params), 2,
+                                                   c.cast(self._callback, c.c_void_p), c.byref(self._handle))
+        finally:
+            c.memset(c.byref(params), 0, c.sizeof(params))
+        # Do not raise here: even on error a non-NULL HRASCONN requires cleanup.
+        return self
+
+    def _status(self):
+        if not self._handle.value: return None
+        value = _Status(); value.size = c.sizeof(value)
+        result = self._api.RasGetConnectStatusW(self._handle, c.byref(value))
+        if result == _INVALID_HANDLE: return None
+        if result: raise OSError(result, 'RAS status unavailable')
+        return (value.state, value.error)
+
+    def wait_connected(self, cancel, timeout=60.0):
+        if not self._started or timeout <= 0: raise ValueError('invalid RAS session')
+        end = time.monotonic() + timeout
+        while True:
+            if cancel.is_set(): raise TemporaryTunnelError('RAS dial cancelled')
+            if self._dial_error or not self._handle.value:
+                raise TemporaryTunnelError('RAS dial failed')
+            with self._state_lock:
+                terminal = self._terminal
+            if terminal and (terminal[1] or terminal[0] == _DISCONNECTED):
+                raise TemporaryTunnelError('RAS dial failed')
+            state = self._status()
+            if state is None or state[1] or state[0] == _DISCONNECTED:
+                raise TemporaryTunnelError('RAS dial failed')
+            if state[0] == _CONNECTED: return
+            remaining = end - time.monotonic()
+            if remaining <= 0: raise TemporaryTunnelError('RAS dial timed out')
+            cancel.wait(min(0.2, remaining))
+
+    def alive(self):
+        state = self._status()
+        return bool(state and state[0] == _CONNECTED and not state[1])
+
+    def close(self, timeout=15.0):
+        if timeout <= 0: raise ValueError('invalid RAS timeout')
+        if not self._handle.value: return
+        if not self._hung_up:
+            result = self._api.RasHangUpW(self._handle)
+            if result == _INVALID_HANDLE:
+                self._handle = w.HANDLE()
+                return
+            if result: raise OSError(result, 'RAS hang-up failed')
+            self._hung_up = True
+        deadline = time.monotonic() + timeout
+        while self._status() is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0: raise TemporaryTunnelError('RAS hang-up pending')
+            time.sleep(min(0.05, remaining))
+        self._handle = w.HANDLE()
