@@ -25,6 +25,19 @@ class PermanentTunnelError(Exception):
     """Invalid profile or unsupported operation; requires operator action."""
 
 
+class TunnelCleanupRequired(Exception):
+    """An operation failed after acquiring resources; cleanup is mandatory.
+
+    The handle is deliberately opaque and never printed or sent over IPC.
+    """
+    def __init__(self, handle, *, retry=False):
+        if handle is None or type(retry) is not bool:
+            raise ValueError('invalid cleanup state')
+        super().__init__('tunnel cleanup required')
+        self.handle = handle
+        self.retry = retry
+
+
 @dataclass
 class _Network:
     desired: bool = False
@@ -248,6 +261,16 @@ class TunnelController:
                         # start another owner while teardown is uncertain.
                         self._retry(state)
                         state.phase = 'cleanup'
+                    elif action == 'connect' and isinstance(exc, TunnelCleanupRequired):
+                        # A failed install may still have created a service. Keep
+                        # ownership even if cancellation or shutdown raced it.
+                        state.handle = exc.handle
+                        state.handle_generation = gen
+                        current = state.generation == gen and state.desired and not self._closed
+                        state.after_cleanup_retry = current and exc.retry and self._auto_reconnect
+                        state.after_cleanup_error = current and not state.after_cleanup_retry
+                        state.phase = 'cleanup'
+                        state.retry_at = 0.0
                     elif state.generation != gen or self._closed:
                         continue
                     elif action == 'health' and isinstance(exc, AuthorizationRejected):

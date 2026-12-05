@@ -1,0 +1,131 @@
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+from cslvpn_client.service_owned_wireguard import OwnedWireGuardDriver
+from cslvpn_client.service_tunnel_journal import TunnelOwnershipJournal
+from cslvpn_client.service_tunnels import TunnelController, TemporaryTunnelError
+from test_service_wireguard import CONFIG
+
+
+class Backend:
+    def __init__(self): self.value = None
+    def read(self): return self.value
+    def write_durable(self, raw): self.value = raw
+
+
+class Platform:
+    def __init__(self):
+        self.services = set()
+        self.configs = set()
+        self.fail_install = False
+        self.fail_cleanup = False
+        self.events = []
+    def available(self, name): return name not in self.services and name not in self.configs
+    def install(self, name, config):
+        self.events.append('install')
+        assert 'PrivateKey' in config
+        self.configs.add(name)
+        self.services.add(name)
+        if self.fail_install: raise TemporaryTunnelError('install outcome unknown')
+    def uninstall(self, name):
+        self.events.append('uninstall')
+        if self.fail_cleanup: raise OSError('cleanup failed')
+        self.services.discard(name)
+    def remove_config(self, name):
+        self.events.append('remove_config')
+        self.configs.discard(name)
+    def alive(self, name): return name in self.services
+
+
+def profile():
+    return SimpleNamespace(enrolled=True, protocol='wireguard', configs={'wireguard': {'config': CONFIG}},
+                           vpn_ip='10.93.0.4', network_cidr='10.93.0.0/24',
+                           office_mode=False, office_host='10.254.100.252')
+
+
+def setup():
+    backend, platform = Backend(), Platform()
+    journal = TunnelOwnershipJournal(backend)
+    return backend, platform, journal, OwnedWireGuardDriver(journal, platform, lambda _: profile())
+
+
+def test_ownership_precedes_install_and_recovery_is_idempotent():
+    backend, platform, journal, driver = setup()
+    original = platform.install
+    def install(name, config):
+        assert journal.entries() == {'office': name}
+        original(name, config)
+    platform.install = install
+    handle = driver.connect('office', threading.Event())
+    assert driver.alive('office', handle)
+    reopened = TunnelOwnershipJournal(backend)
+    OwnedWireGuardDriver(reopened, platform, lambda _: profile()).recover()
+    assert not platform.services and not platform.configs and reopened.entries() == {}
+    assert platform.events[-2:] == ['uninstall', 'remove_config']
+
+
+def test_recovery_failure_leaves_intent_and_never_removes_other_names():
+    backend, platform, journal, driver = setup()
+    driver.connect('office', threading.Event())
+    platform.services.add('foreign')
+    platform.fail_cleanup = True
+    with pytest.raises(OSError): driver.recover()
+    assert journal.entries() and 'foreign' in platform.services
+    platform.fail_cleanup = False
+    driver.recover()
+    assert platform.services == {'foreign'} and journal.entries() == {}
+
+
+def wait(predicate):
+    end = time.monotonic() + 3
+    while time.monotonic() < end:
+        if predicate(): return
+        time.sleep(.01)
+    raise AssertionError('timeout')
+
+
+def test_failed_install_keeps_handle_until_cleanup_actually_succeeds():
+    backend, platform, journal, driver = setup()
+    platform.fail_install = platform.fail_cleanup = True
+    controller = TunnelController({'office': True}, driver, delays=(.05,), health_interval=.1)
+    wait(lambda: controller.status('office')['state'] == 'cleanup')
+    assert journal.entries() and platform.services
+    assert not controller.inactive('office')
+    platform.fail_install = platform.fail_cleanup = False
+    wait(lambda: controller.status('office')['state'] == 'connected')
+    assert controller.close(timeout=2)
+    assert not journal.entries() and not platform.services and not platform.configs
+
+
+def test_invalid_profile_never_allocates_or_installs():
+    backend, platform, journal, driver = setup()
+    p = profile()
+    p.protocol = 'softether-sstp'
+    driver._profile = lambda _: p
+    with pytest.raises(Exception): driver.connect('office', threading.Event())
+    assert journal.entries() == {} and platform.events == []
+
+
+def test_cancelled_failed_install_keeps_handle_until_cleanup_before_stop():
+    backend, platform, journal, driver = setup()
+    entered, release = threading.Event(), threading.Event()
+    def slow_install(name, config):
+        platform.services.add(name)
+        platform.configs.add(name)
+        entered.set()
+        release.wait(2)
+        raise TemporaryTunnelError('uncertain install')
+    platform.install = slow_install
+    platform.fail_cleanup = True
+    controller = TunnelController({'office': True}, driver, delays=(.03,))
+    assert entered.wait(1)
+    controller.set_desired('office', False)
+    release.set()
+    wait(lambda: controller.status('office')['state'] == 'cleanup')
+    assert not controller.close(timeout=.1)
+    assert journal.entries() and platform.services
+    platform.fail_cleanup = False
+    assert controller.close(timeout=2)
+    assert journal.entries() == {} and not platform.services and not platform.configs

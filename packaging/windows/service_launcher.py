@@ -1,5 +1,6 @@
 """Experimental SCM binary. Not included in the installer yet."""
 import sys
+import subprocess
 from cslvpn_client.service_host import dispatch
 from cslvpn_client.service_pipe import run_pipe
 from cslvpn_client.service_app import application_snapshot, load_client_state
@@ -75,8 +76,67 @@ def experimental_managed_worker(stop, ready):
     managed_core_worker(stop, ready, PROFILE_REG_PATH, JOURNAL_PATH)
 
 
+def ci_wireguard_storage_worker(stop, ready):
+    """CI only: exercise LocalSystem DPAPI/ACL without creating a VPN."""
+    import ctypes as c
+    import winreg
+    from ctypes import wintypes as w
+    from cslvpn_client.service_wireguard_windows import WindowsWireGuardPlatform, _Blob, _api
+
+    path = r'SOFTWARE\CSL\VPN-Service\WireGuardStorageCIOnly'
+    key = winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, path, 0, winreg.KEY_SET_VALUE | winreg.KEY_WOW64_64KEY)
+    platform = None
+    name = 'cslv-' + 'c1' * 10
+    try:
+        platform = WindowsWireGuardPlatform()
+        if not platform.available(name):
+            raise RuntimeError('CI tunnel name already in use')
+        actual_query = platform._query
+        state = {'installed': False}
+        command = subprocess.list2cmdline([str(platform.exe), '/tunnelservice', str(platform._path(name))])
+        def query(item):
+            return (command, 4) if state['installed'] else actual_query(item)
+        def simulate(*args):
+            if args[0] == '/installtunnelservice': state['installed'] = True
+            elif args[0] == '/uninstalltunnelservice': state['installed'] = False
+            else: raise AssertionError('unexpected command')
+        platform._query, platform._run = query, simulate
+        secret = 'CI-only-secret-not-a-real-key'
+        platform.install(name, secret)
+        raw = platform._path(name).read_bytes()
+        if secret.encode() in raw: raise AssertionError('plaintext written to disk')
+        k, _ = _api()
+        crypt = c.WinDLL('crypt32', use_last_error=True)
+        crypt.CryptUnprotectData.argtypes = [c.POINTER(_Blob), c.POINTER(w.LPWSTR), c.c_void_p,
+                                            c.c_void_p, c.c_void_p, w.DWORD, c.POINTER(_Blob)]
+        crypt.CryptUnprotectData.restype = w.BOOL
+        buf = (c.c_ubyte * len(raw)).from_buffer_copy(raw)
+        source, target, desc = _Blob(len(raw), buf), _Blob(), w.LPWSTR()
+        if not crypt.CryptUnprotectData(c.byref(source), c.byref(desc), None, None, None, 1, c.byref(target)):
+            raise OSError(c.get_last_error(), 'DPAPI decryption failed')
+        try:
+            if desc.value != name or c.string_at(target.data, target.size) != secret.encode():
+                raise AssertionError('invalid DPAPI contents')
+        finally:
+            k.LocalFree(c.cast(target.data, c.c_void_p))
+            k.LocalFree(c.cast(desc, c.c_void_p))
+        if not platform.alive(name): raise AssertionError('service command verification failed')
+        winreg.SetValueEx(key, 'Result', 0, winreg.REG_SZ, 'ok')
+        ready()
+        stop.wait()
+        platform.uninstall(name)
+        platform.remove_config(name)
+    except Exception as exc:
+        winreg.SetValueEx(key, 'Result', 0, winreg.REG_SZ, type(exc).__name__ + ': ' + str(exc)[:200])
+        raise
+    finally:
+        key.Close()
+
+
 if __name__ == "__main__":
-    if "--ci-simulated-tunnels" in sys.argv[1:]:
+    if "--ci-wireguard-storage" in sys.argv[1:]:
+        selected = ci_wireguard_storage_worker
+    elif "--ci-simulated-tunnels" in sys.argv[1:]:
         selected = ci_simulated_tunnel_worker
     elif "--ci-isolated-core" in sys.argv[1:]:
         selected = isolated_ci_worker

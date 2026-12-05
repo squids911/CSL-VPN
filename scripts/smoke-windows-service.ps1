@@ -10,6 +10,10 @@ if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\Profile') { throw "Re
 if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\Enrollment') { throw "Refusing to overwrite managed enrollment journal" }
 if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\TunnelCoreCIOnly') { throw "Refusing to overwrite simulated tunnel profile" }
 if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\TunnelEnrollmentCIOnly') { throw "Refusing to overwrite simulated tunnel enrollment" }
+$wgCiKey = 'HKLM:\SOFTWARE\CSL\VPN-Service\WireGuardStorageCIOnly'
+$wgCiDir = Join-Path $env:SystemRoot 'System32\config\systemprofile\CSL-VPN-Tunnels'
+if (Test-Path -LiteralPath $wgCiKey) { throw 'Refusing to overwrite WireGuard CI result' }
+if (Test-Path -LiteralPath $wgCiDir) { throw 'Refusing to overwrite existing WireGuard storage' }
 $stateDir = Join-Path $env:ProgramData "CSL-VPN"
 $stateFile = Join-Path $stateDir "client.json"
 if (Test-Path -LiteralPath $stateFile) { throw "Refusing to overwrite an existing client profile" }
@@ -195,6 +199,24 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Simulated auto-connect preference did not persist" }
     Stop-Service -Name $name
     (Get-Service -Name $name).WaitForStatus("Stopped", [TimeSpan]::FromSeconds(30))
+    # LocalSystem DPAPI and protected directory, using a fake WireGuard command
+    # so this check does not create an adapter, route or VPN tunnel.
+    $storageBinaryPath = '"' + $exe + '" --ci-wireguard-storage'
+    & sc.exe config $name binPath= $storageBinaryPath | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw 'Could not configure WireGuard storage test' }
+    try { Start-Service -Name $name -ErrorAction Stop } catch {
+        $result = Get-ItemProperty -LiteralPath $wgCiKey -Name Result -ErrorAction SilentlyContinue
+        throw ("WireGuard storage initialization failed: " + $result.Result)
+    }
+    (Get-Service -Name $name).WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
+    $result = Get-ItemProperty -LiteralPath $wgCiKey -Name Result
+    if ($result.Result -ne 'ok') { throw ("WireGuard storage test failed: " + $result.Result) }
+    Stop-Service -Name $name
+    (Get-Service -Name $name).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
+    $result = Get-ItemProperty -LiteralPath $wgCiKey -Name Result
+    if ($result.Result -ne 'ok') { throw ("WireGuard storage cleanup failed: " + $result.Result) }
+    if (@(Get-ChildItem -LiteralPath $wgCiDir -Force).Count -ne 0) { throw 'Encrypted test config remained' }
+    Write-Host 'LocalSystem DPAPI, protected directory and WireGuard service identity: OK'
     if ((Get-FileHash -LiteralPath $stateFile -Algorithm SHA256).Hash -ne $profileHash) { throw "Legacy profile changed" }
     Write-Host "Isolated service-owned core and GUI persistence across service restart: OK"
 } finally {
@@ -216,6 +238,8 @@ try {
     Remove-Item -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\Enrollment' -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\TunnelCoreCIOnly' -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\TunnelEnrollmentCIOnly' -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $wgCiKey -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $wgCiDir -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $stateFile -Force -ErrorAction SilentlyContinue
     if ($madeDir) { Remove-Item -LiteralPath $stateDir -ErrorAction SilentlyContinue }
 }
