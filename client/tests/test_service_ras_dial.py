@@ -130,14 +130,14 @@ def test_668_requires_invalid_status_and_successful_absence_check():
     api = FakeRas(); session = start(api)
     api.hang_error = 668
     # 668 alone cannot authorize deletion, nor can an enumeration error.
-    with pytest.raises(OSError): session.close()
+    with pytest.raises(TemporaryTunnelError): session.close(timeout=.001)
     api.invalid = True; api.list_error = 5
     with pytest.raises(OSError): session.close()
     api.list_error = 0; api.listed = True
-    with pytest.raises(OSError): session.close()
+    with pytest.raises(TemporaryTunnelError): session.close(timeout=.001)
     api.listed = False
     session.close()
-    assert api.hangs == 4
+    assert api.hangs >= 4
 
 
 def test_literal_ras_saved_password_placeholder_is_not_used_as_a_secret():
@@ -166,7 +166,7 @@ def test_cancel_with_never_valid_status_keeps_ownership_even_if_not_listed():
     session = start(api)
     api.invalid = True
     api.hang_error = 668
-    with pytest.raises(OSError): session.close()
+    with pytest.raises(TemporaryTunnelError): session.close(timeout=.001)
     assert not session.closed()
     # A later status may become valid; the failed query was not closure proof.
     api.invalid = False
@@ -180,10 +180,31 @@ def test_successful_hangup_without_any_valid_status_keeps_handle():
     api = FakeRas()
     session = start(api)
     api.invalid = True
-    with pytest.raises(TemporaryTunnelError): session.close()
+    with pytest.raises(TemporaryTunnelError): session.close(timeout=.001)
     assert not session.closed()
     api.invalid = False
     assert session._status() is not None
     api.invalid = True
     session.close()
     assert session.closed()
+
+
+def test_pending_hangup_retries_until_handle_becomes_visible():
+    api = FakeRas()
+    original_status = api.RasGetConnectStatusW
+    calls = []
+    def status(handle, ptr):
+        calls.append(1)
+        if len(calls) <= 2: return ras._INVALID_HANDLE
+        return original_status(handle, ptr)
+    api.RasGetConnectStatusW = status
+    original_hang = api.RasHangUpW
+    hangs = []
+    def hang(handle):
+        hangs.append(1)
+        if len(hangs) == 1: return 668
+        return original_hang(handle)
+    api.RasHangUpW = hang
+    session = start(api)
+    session.close(timeout=1)
+    assert len(hangs) == 2 and session.closed()

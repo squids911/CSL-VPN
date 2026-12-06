@@ -176,25 +176,32 @@ class RasDialSession:
     def close(self, timeout=15.0):
         if timeout <= 0: raise ValueError('invalid RAS timeout')
         if not self._handle.value: return
-        # Before the first successful status query, invalid status cannot be
-        # distinguished from an in-flight call not yet visible to RAS.
-        if not self._status_observed:
-            try: self._status()
-            except OSError: pass  # still attempt to cancel; retain on uncertainty
-        if not self._hung_up:
-            result = self._api.RasHangUpW(self._handle)
-            if result in (_INVALID_HANDLE, 668):  # ERROR_NO_CONNECTION is not itself proof
-                if self._status() is None and self._status_observed and not self._listed():
-                    self._handle = w.HANDLE()
-                    return
-                raise OSError(result, 'RAS hang-up state uncertain')
-            if result: raise OSError(result, 'RAS hang-up failed')
-            self._hung_up = True
         deadline = time.monotonic() + timeout
-        while self._status() is not None:
+        while not self._hung_up:
+            # During asynchronous startup a 668/invalid result can precede a
+            # valid status. Retry, retaining the handle; do not infer absence
+            # from the failed observation or from enumeration alone.
+            try: self._status()
+            except OSError: pass  # still attempt cancellation
+            result = self._api.RasHangUpW(self._handle)
+            if result == 0:
+                self._hung_up = True
+                break
+            if result not in (_INVALID_HANDLE, 668):
+                raise OSError(result, 'RAS hang-up failed')
+            if self._status() is None and self._status_observed and not self._listed():
+                self._handle = w.HANDLE()
+                return
             remaining = deadline - time.monotonic()
-            if remaining <= 0: raise TemporaryTunnelError('RAS hang-up pending')
+            if remaining <= 0:
+                raise TemporaryTunnelError('RAS hang-up state uncertain')
             time.sleep(min(0.05, remaining))
-        if not self._status_observed:
-            raise TemporaryTunnelError('RAS hang-up completion uncertain')
-        self._handle = w.HANDLE()
+        while True:
+            status = self._status()
+            if status is None and self._status_observed:
+                self._handle = w.HANDLE()
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TemporaryTunnelError('RAS hang-up completion uncertain')
+            time.sleep(min(0.05, remaining))
