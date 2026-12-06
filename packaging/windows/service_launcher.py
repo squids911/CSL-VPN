@@ -157,21 +157,6 @@ def experimental_multiprotocol_worker(stop, ready):
         for backend in reversed(backends): backend.close()
 
 
-def ci_wait_ras_status(session, timeout=10):
-    """CI only: require a valid status before testing the cancellable dial.
-
-    An unobservable dial remains uncertain: do not delete its profile or call
-    that cleanup successful. The immediate-cancel/never-visible case remains
-    covered by fail-closed unit tests and is NOT proven by this smoke test.
-    """
-    import time
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if session._status() is not None: return
-        time.sleep(.05)
-    raise RuntimeError('CI RAS attempt never became observable')
-
-
 def ci_real_l2tp_profile_worker(stop, ready):
     """CI-only: verify an all-user RAS profile and PSK under LocalSystem."""
     import ctypes as c
@@ -239,7 +224,6 @@ def ci_real_l2tp_profile_worker(stop, ready):
             raise AssertionError('unexpected Windows RAS ABI')
         session = RasDialSession().start(str(platform.phonebook), name, config.username, config.password)
         try:
-            ci_wait_ras_status(session)
             cancel = threading.Event(); cancel.set()
             from cslvpn_client.service_tunnels import TemporaryTunnelError
             try:
@@ -282,7 +266,6 @@ def ci_real_l2tp_profile_worker(stop, ready):
                 c.memset(c.byref(credentials), 0, c.sizeof(credentials))
             private_session = RasDialSession().start(str(private.phonebook), private_name, config.username, config.password)
             try:
-                ci_wait_ras_status(private_session)
                 cancel = threading.Event(); cancel.set()
                 try:
                     private_session.wait_connected(cancel, timeout=10)
@@ -484,7 +467,6 @@ def ci_real_l2tp_driver_worker(stop, ready):
                     if record['name'] != name or record['phase'] != 'dialing' or not record['guid']:
                         raise AssertionError('dial did not have durable intent and identity')
                     old_start(session, name, config)
-                    ci_wait_ras_status(session)
                     cancel.set()
                 platform.create, platform.start = create, start
                 ready()

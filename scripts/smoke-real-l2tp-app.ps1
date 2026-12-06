@@ -30,5 +30,11 @@ try {
             & sc.exe delete $name | Out-Null
         }
     }
-    Remove-Item -LiteralPath $key -Recurse -Force -ErrorAction SilentlyContinue
+    # The journal is a child of the CI key. Do not delete it while the owner
+    # is still running: VM disposal handles an unresolved cleanup safely.
+    $remaining = Get-Service $name -ErrorAction SilentlyContinue
+    $clean = (Get-ItemProperty -LiteralPath $key -Name StoppedCleanly -ErrorAction SilentlyContinue).StoppedCleanly
+    if ((-not $remaining -or $remaining.Status -eq 'Stopped') -and $clean -eq 1) {
+        Remove-Item -LiteralPath $key -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
