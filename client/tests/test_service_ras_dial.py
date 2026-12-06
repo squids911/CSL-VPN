@@ -106,6 +106,7 @@ def test_unknown_cleanup_state_does_not_discard_handle():
 def test_unknown_status_after_hangup_does_not_repeat_hangup():
     api = FakeRas()
     session = start(api)
+    assert session._status() is not None
     def hang(_): api.hangs += 1; return 0
     api.RasHangUpW = hang
     api.status_error = 5
@@ -144,3 +145,45 @@ def test_literal_ras_saved_password_placeholder_is_not_used_as_a_secret():
     with pytest.raises(ValueError):
         ras.RasDialSession(api).start('common.pbk', NAME, 'user', '*' * 16)
     assert api.seen is None
+
+
+def test_initial_invalid_status_can_become_valid_without_redial():
+    api = FakeRas()
+    original = api.RasGetConnectStatusW
+    calls = []
+    def initially_unavailable(handle, ptr):
+        calls.append(1)
+        return ras._INVALID_HANDLE if len(calls) == 1 else original(handle, ptr)
+    api.RasGetConnectStatusW = initially_unavailable
+    session = start(api)
+    session.wait_connected(threading.Event(), timeout=1)
+    assert len(calls) >= 2 and session.alive()
+    session.close()
+
+
+def test_cancel_with_never_valid_status_keeps_ownership_even_if_not_listed():
+    api = FakeRas()
+    session = start(api)
+    api.invalid = True
+    api.hang_error = 668
+    with pytest.raises(OSError): session.close()
+    assert not session.closed()
+    # A later status may become valid; the failed query was not closure proof.
+    api.invalid = False
+    assert session._status() is not None
+    api.invalid = True
+    session.close()
+    assert session.closed()
+
+
+def test_successful_hangup_without_any_valid_status_keeps_handle():
+    api = FakeRas()
+    session = start(api)
+    api.invalid = True
+    with pytest.raises(TemporaryTunnelError): session.close()
+    assert not session.closed()
+    api.invalid = False
+    assert session._status() is not None
+    api.invalid = True
+    session.close()
+    assert session.closed()

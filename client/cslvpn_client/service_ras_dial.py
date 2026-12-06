@@ -83,6 +83,10 @@ class RasDialSession:
         self._dial_error = 0
         self._started = False
         self._hung_up = False
+        # ERROR_INVALID_HANDLE can occur immediately after asynchronous
+        # RasDial even though a subsequent status query succeeds. Do not use
+        # that initial observation as proof that the attempt has ended.
+        self._status_observed = False
         # Keep the callable and its captured event alive for the entire handle.
         callback_type = getattr(c, 'WINFUNCTYPE', c.CFUNCTYPE)(w.DWORD, c.c_size_t, w.DWORD,
                           w.HANDLE, w.UINT, w.DWORD, w.DWORD, w.DWORD)
@@ -118,6 +122,7 @@ class RasDialSession:
         result = self._api.RasGetConnectStatusW(self._handle, c.byref(value))
         if result == _INVALID_HANDLE: return None
         if result: raise OSError(result, 'RAS status unavailable')
+        self._status_observed = True
         return (value.state, value.error)
 
     def wait_connected(self, cancel, timeout=60.0):
@@ -132,9 +137,12 @@ class RasDialSession:
             if terminal and (terminal[1] or terminal[0] == _DISCONNECTED):
                 _dial_failure(terminal[1])
             state = self._status()
-            if state is None or state[1] or state[0] == _DISCONNECTED:
-                _dial_failure(state[1] if state else 0)
-            if state[0] == _CONNECTED: return
+            # An invalid handle at this point is ambiguous: CI observed it
+            # become valid moments later without another RasDial. Wait for a
+            # valid status, terminal callback, cancellation or deadline.
+            if state is not None and (state[1] or state[0] == _DISCONNECTED):
+                _dial_failure(state[1])
+            if state is not None and state[0] == _CONNECTED: return
             remaining = end - time.monotonic()
             if remaining <= 0: raise TemporaryTunnelError('RAS dial timed out')
             cancel.wait(min(0.2, remaining))
@@ -168,10 +176,15 @@ class RasDialSession:
     def close(self, timeout=15.0):
         if timeout <= 0: raise ValueError('invalid RAS timeout')
         if not self._handle.value: return
+        # Before the first successful status query, invalid status cannot be
+        # distinguished from an in-flight call not yet visible to RAS.
+        if not self._status_observed:
+            try: self._status()
+            except OSError: pass  # still attempt to cancel; retain on uncertainty
         if not self._hung_up:
             result = self._api.RasHangUpW(self._handle)
             if result in (_INVALID_HANDLE, 668):  # ERROR_NO_CONNECTION is not itself proof
-                if self._status() is None and not self._listed():
+                if self._status() is None and self._status_observed and not self._listed():
                     self._handle = w.HANDLE()
                     return
                 raise OSError(result, 'RAS hang-up state uncertain')
@@ -182,4 +195,6 @@ class RasDialSession:
             remaining = deadline - time.monotonic()
             if remaining <= 0: raise TemporaryTunnelError('RAS hang-up pending')
             time.sleep(min(0.05, remaining))
+        if not self._status_observed:
+            raise TemporaryTunnelError('RAS hang-up completion uncertain')
         self._handle = w.HANDLE()
