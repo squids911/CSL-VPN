@@ -8,6 +8,7 @@ import ctypes as c
 from ctypes import wintypes as w
 import json
 import os
+import socket
 from pathlib import Path
 import subprocess
 import sys
@@ -16,9 +17,19 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'client'))
 from cslvpn_client.service_windows_job import WindowsJobProcess, ProcessLaunchError
+from cslvpn_client.service_openvpn_peer_windows import verify_loopback_peer
 
 SCRIPT = str(Path(__file__).resolve())
 
+if len(sys.argv) > 1 and sys.argv[1] == 'server':
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(('127.0.0.1', 0)); listener.listen(1)
+    path = Path(sys.argv[2]); temp = path.with_suffix('.tmp')
+    temp.write_text(str(listener.getsockname()[1]), encoding='ascii'); os.replace(temp, path)
+    conn, _ = listener.accept()
+    with conn:
+        time.sleep(90)
+    raise SystemExit(0)
 if len(sys.argv) > 1 and sys.argv[1] == 'grandchild':
     time.sleep(90)
     raise SystemExit(0)
@@ -98,6 +109,33 @@ with tempfile.TemporaryDirectory(prefix='csl-job-ci-') as directory:
         if process is not None: process.shutdown(15)
         dispose(items)
     print('Windows JOB_LIST explicit shutdown: original and child process handles signaled')
+
+    # A real loopback connection to a distinct owned process. Never send secrets
+    # before checking the exact tuple's server PID against the live handle.
+    portfile = Path(cwd) / 'port.txt'
+    server = None
+    try:
+        server = WindowsJobProcess.start(sys.executable, [SCRIPT, 'server', str(portfile)], cwd=cwd)
+        deadline = time.monotonic() + 15
+        while not portfile.exists():
+            if time.monotonic() >= deadline: raise RuntimeError('test listener not started')
+            time.sleep(.05)
+        with socket.create_connection(('127.0.0.1', int(portfile.read_text())), timeout=5) as connection:
+            verify_loopback_peer(connection, server)
+            class WrongProcess:
+                pid = os.getpid()
+                def running(self): return True
+            try:
+                verify_loopback_peer(connection, WrongProcess())
+                raise RuntimeError('wrong management peer accepted')
+            except PermissionError:
+                pass
+    except ProcessLaunchError as error:
+        error.process.shutdown(15)
+        raise
+    finally:
+        if server is not None and not server.shutdown(15): raise RuntimeError('listener shutdown timed out')
+    print('Windows TCP owner table: owned management peer accepted, other PID rejected')
 
     path = Path(cwd) / 'crash.json'
     owner = subprocess.Popen([sys.executable, SCRIPT, 'owner', str(path)], creationflags=0x08000000)

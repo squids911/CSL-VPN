@@ -93,16 +93,17 @@ def parse_openvpn_config(profile):
     return OpenVpnConfig(endpoint, credentials[0], credentials[1], pem, validated_routes(profile))
 
 
-def render_openvpn_config(config):
+def render_openvpn_config(config, *, management_credentials=False):
     """Render from validated primitives, never from arbitrary supplied options.
 
-    Returns plaintext containing credentials. Callers must not log or pass it
-    via argv; a real Windows adapter must persist it only in protected storage
-    and verify cleanup before releasing ownership. This function is not wired
-    to any OS process.
+    By default returns plaintext containing credentials. With
+    management_credentials=True the username/password are omitted and must be
+    supplied over a separately authenticated management channel. Neither mode
+    is wired to an OS process. Never log configuration or pass secrets in argv.
     """
     import ipaddress
-    if type(config) is not OpenVpnConfig: raise ValueError('invalid OpenVPN configuration')
+    if type(config) is not OpenVpnConfig or type(management_credentials) is not bool:
+        raise ValueError('invalid OpenVPN configuration')
     if type(config.endpoint) is not str or _endpoint(config.endpoint) != config.endpoint or config.endpoint.startswith('['):
         raise ValueError('invalid OpenVPN endpoint')
     for value in (config.login, config.password):
@@ -140,5 +141,6 @@ def render_openvpn_config(config):
         # Drop server-pushed routes/DNS and reject external scripts; service
         # generates only explicit split routes from the enrolled profile.
         'route-nopull', 'script-security 0', 'auth-nocache', *route_lines,
-        '<auth-user-pass>', config.login, config.password, '</auth-user-pass>', '',
+        *(['management-query-passwords'] if management_credentials else
+          ['<auth-user-pass>', config.login, config.password, '</auth-user-pass>']), '',
     ])

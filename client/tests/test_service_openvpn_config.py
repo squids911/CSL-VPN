@@ -85,3 +85,12 @@ def test_renderer_revalidates_even_if_data_class_is_forged():
     for bad in (replace(good, endpoint='vpn:1194\nup evil'), replace(good, password='x\n</auth-user-pass>'),
                 replace(good, routes=('0.0.0.0/0',)), replace(good, ca_pem=good.ca_pem + '</ca>\nup evil')):
         with pytest.raises(ValueError): render_openvpn_config(bad)
+
+
+def test_management_config_does_not_embed_credentials():
+    from cslvpn_client.service_openvpn_config import render_openvpn_config
+    text = render_openvpn_config(parse_openvpn_config(profile()), management_credentials=True)
+    assert 'management-query-passwords\n' in text
+    assert '<auth-user-pass>' not in text
+    assert 'ci-user' not in text and 'fake-password' not in text
+    assert 'peer-fingerprint ' in text and 'route-nopull\n' in text
