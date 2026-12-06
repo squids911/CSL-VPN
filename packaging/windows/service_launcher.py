@@ -157,6 +157,21 @@ def experimental_multiprotocol_worker(stop, ready):
         for backend in reversed(backends): backend.close()
 
 
+def ci_wait_ras_status(session, timeout=10):
+    """CI only: require a valid status before testing the cancellable dial.
+
+    An unobservable dial remains uncertain: do not delete its profile or call
+    that cleanup successful. The immediate-cancel/never-visible case remains
+    covered by fail-closed unit tests and is NOT proven by this smoke test.
+    """
+    import time
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if session._status() is not None: return
+        time.sleep(.05)
+    raise RuntimeError('CI RAS attempt never became observable')
+
+
 def ci_real_l2tp_profile_worker(stop, ready):
     """CI-only: verify an all-user RAS profile and PSK under LocalSystem."""
     import ctypes as c
@@ -166,7 +181,7 @@ def ci_real_l2tp_profile_worker(stop, ready):
     path = r'SOFTWARE\CSL\VPN-Service\L2tpProfileCIOnly'
     key = winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, path, 0, winreg.KEY_WRITE | winreg.KEY_WOW64_64KEY)
     name = 'cslv-' + 'c2' * 10
-    platform, reserved = None, False
+    platform, reserved, session = None, False, None
     try:
         platform = WindowsL2tpProfiles()
         if not platform.available(name): raise RuntimeError('CI profile already exists')
@@ -224,6 +239,7 @@ def ci_real_l2tp_profile_worker(stop, ready):
             raise AssertionError('unexpected Windows RAS ABI')
         session = RasDialSession().start(str(platform.phonebook), name, config.username, config.password)
         try:
+            ci_wait_ras_status(session)
             cancel = threading.Event(); cancel.set()
             from cslvpn_client.service_tunnels import TemporaryTunnelError
             try:
@@ -240,7 +256,7 @@ def ci_real_l2tp_profile_worker(stop, ready):
         from cslvpn_client.service_l2tp_windows import WindowsSystemL2tpProfiles
         private = WindowsSystemL2tpProfiles()
         private_name = 'cslv-' + 'c3' * 10
-        private_owned = False
+        private_owned, private_session = False, None
         l2tp_windows.subprocess.run = diagnostic_run
         try:
             if not private.available(private_name): raise RuntimeError('CI SYSTEM VPN profile already exists')
@@ -266,6 +282,7 @@ def ci_real_l2tp_profile_worker(stop, ready):
                 c.memset(c.byref(credentials), 0, c.sizeof(credentials))
             private_session = RasDialSession().start(str(private.phonebook), private_name, config.username, config.password)
             try:
+                ci_wait_ras_status(private_session)
                 cancel = threading.Event(); cancel.set()
                 try:
                     private_session.wait_connected(cancel, timeout=10)
@@ -280,7 +297,7 @@ def ci_real_l2tp_profile_worker(stop, ready):
             winreg.SetValueEx(key, 'SystemPhonebook', 0, winreg.REG_SZ, 'ok')
         finally:
             l2tp_windows.subprocess.run = original_run
-            if private_owned:
+            if private_owned and (private_session is None or private_session.closed()):
                 try: private.remove(private_name)
                 except Exception: pass
         winreg.SetValueEx(key, 'Result', 0, winreg.REG_SZ, 'ok')
@@ -290,7 +307,7 @@ def ci_real_l2tp_profile_worker(stop, ready):
         winreg.SetValueEx(key, 'Result', 0, winreg.REG_SZ, type(exc).__name__ + ': ' + str(exc)[:1000])
         raise
     finally:
-        if reserved and platform is not None:
+        if reserved and platform is not None and (session is None or session.closed()):
             try: platform.remove(name)
             except Exception: pass
         key.Close()
@@ -467,6 +484,7 @@ def ci_real_l2tp_driver_worker(stop, ready):
                     if record['name'] != name or record['phase'] != 'dialing' or not record['guid']:
                         raise AssertionError('dial did not have durable intent and identity')
                     old_start(session, name, config)
+                    ci_wait_ras_status(session)
                     cancel.set()
                 platform.create, platform.start = create, start
                 ready()
