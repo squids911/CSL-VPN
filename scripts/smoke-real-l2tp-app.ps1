@@ -10,14 +10,25 @@ try {
     (Get-Service $name).WaitForStatus('Running', [TimeSpan]::FromSeconds(40))
     python ./scripts/smoke_service_l2tp_app.py
     if ($LASTEXITCODE -ne 0) { throw 'L2TP application IPC smoke failed' }
-    Stop-Service $name
+    & sc.exe stop $name | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not request CI service stop' }
     (Get-Service $name).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(90))
     if ((Get-ItemProperty -LiteralPath $key -Name StoppedCleanly).StoppedCleanly -ne 1) { throw 'RAS application shutdown was not clean' }
 } finally {
     $svc = Get-Service $name -ErrorAction SilentlyContinue
     if ($svc) {
-        if ($svc.Status -ne 'Stopped') { Stop-Service $name -Force -ErrorAction SilentlyContinue }
-        & sc.exe delete $name | Out-Null
+        if ($svc.Status -ne 'Stopped') {
+            # Stop-Service waits indefinitely if fail-closed RAS cleanup is
+            # unresolved. This is a disposable CI VM: bound the wait, report
+            # the failure and leave the service for VM disposal; do not kill
+            # the owner or delete its journal to manufacture a passing test.
+            & sc.exe stop $name | Out-Null
+            try { (Get-Service $name).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(15)) }
+            catch { Write-Warning 'CI service remains running: RAS cleanup not confirmed' }
+        }
+        if ((Get-Service $name -ErrorAction SilentlyContinue).Status -eq 'Stopped') {
+            & sc.exe delete $name | Out-Null
+        }
     }
     Remove-Item -LiteralPath $key -Recurse -Force -ErrorAction SilentlyContinue
 }
