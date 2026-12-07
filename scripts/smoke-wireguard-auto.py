@@ -134,6 +134,19 @@ def main():
         handle = None
         if journal.entries(): raise RuntimeError('automatic CI journal not empty')
         print('Prototype automatically selected office after real public timeout: OK')
+
+        # A second independent connection represents the external-network path:
+        # public endpoint works and the office candidate must not be started.
+        profile.configs['wireguard']['config'] = config.replace(
+            'Endpoint = 192.0.2.1:51889', 'Endpoint = 127.0.0.1:51889')
+        results.clear()
+        handle = driver.connect('office', threading.Event())
+        if results != ['verified'] or len(platform.attempts) != 3:
+            raise RuntimeError('public candidate was not selected directly')
+        driver.disconnect('office', handle)
+        handle = None
+        if journal.entries(): raise RuntimeError('automatic CI journal not empty')
+        print('Prototype selected reachable public endpoint without fallback: OK')
     finally:
         # Disposable CI only; never use name-prefix cleanup on a real machine.
         for name in platform.attempts:
