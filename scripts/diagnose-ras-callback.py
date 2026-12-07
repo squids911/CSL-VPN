@@ -44,8 +44,10 @@ platform.create(name, config)
 session = RasDialSession()
 original_callback = session._callback
 lock = threading.Lock()
+hang_gate = threading.Lock()
 done = threading.Event()
-info = {'armed': True, 'count': 0, 'error': 0, 'handle': None, 'hangup': None}
+info = {'armed': True, 'count': 0, 'error': 0, 'handle': None, 'hangup': None,
+        'callback_skipped': False, 'caller_hangup': None}
 
 
 @type(original_callback)
@@ -55,10 +57,20 @@ def callback(identifier, subentry, handle, message, state, error, extended):
         if error:
             info['error'] = int(error)
             info['handle'] = handle
-            if info['armed'] and handle:
-                # Microsoft permits this in RasDialFunc2. Its processing is
-                # asynchronous and continues after this callback returns.
-                info['hangup'] = int(session._api.RasHangUpW(handle))
+    if error and handle:
+        # Never wait in a callback for an outside RasHangUp: that call itself
+        # might be waiting for this callback to return. Skip rather than race.
+        if hang_gate.acquire(blocking=False):
+            try:
+                with lock:
+                    armed = info['armed'] and info['caller_hangup'] != 0
+                if armed:
+                    result = int(session._api.RasHangUpW(handle))
+                    with lock: info['hangup'] = result
+            finally:
+                hang_gate.release()
+        else:
+            with lock: info['callback_skipped'] = True
     result = original_callback(identifier, subentry, handle, message, state, error, extended)
     if error:
         done.set()
@@ -67,27 +79,67 @@ def callback(identifier, subentry, handle, message, state, error, extended):
 
 session._callback = callback
 session.start(str(platform.phonebook), name, config.username, config.password)
-terminal = done.wait(25)
-if terminal:
-    # The event is set inside the callback: do NOT treat it as a barrier that
-    # proves the callback has returned. Waiting here is only for observation.
+if '--immediate' in sys.argv:
+    print('DIAGNOSTIC scenario: immediate cancellation', flush=True)
+    deadline = time.monotonic() + 15
+    attempts = 0
+    accepted = False
+    last_status = -1
+    while time.monotonic() < deadline:
+        status = _Status(); status.size = c.sizeof(status)
+        last_status = int(session._api.RasGetConnectStatusW(session._handle, c.byref(status))) if session._handle.value else -1
+        with hang_gate:
+            with lock:
+                callback_hangup = info['hangup']
+            if callback_hangup == 0:
+                accepted = True
+                break  # never issue a second hang-up after success
+            result = int(session._api.RasHangUpW(session._handle)) if session._handle.value else -1
+            attempts += 1
+            with lock:
+                info['caller_hangup'] = result
+                if result == 0: info['armed'] = False
+            if result == 0:
+                accepted = True
+                break
+            if result not in (6, 668): break
+        time.sleep(.05)
+    # Diagnostic only: no profile deletion or release of production journals.
     time.sleep(3.5)
+    status = _Status(); status.size = c.sizeof(status)
+    after_status = int(session._api.RasGetConnectStatusW(session._handle, c.byref(status))) if session._handle.value else -1
     with lock:
         values = dict(info)
-    status = _Status(); status.size = c.sizeof(status)
-    raw_status = int(session._api.RasGetConnectStatusW(session._handle, c.byref(status))) if session._handle.value else -1
-    print('DIAGNOSTIC callback count:', values['count'])
-    print('DIAGNOSTIC callback error:', values['error'])
-    print('DIAGNOSTIC callback handle matches returned handle:', values['handle'] == session._handle.value)
-    print('DIAGNOSTIC hangup from callback:', values['hangup'])
-    print('DIAGNOSTIC status after callback:', raw_status)
+    print('DIAGNOSTIC immediate caller hangup count:', attempts)
+    print('DIAGNOSTIC immediate caller last hangup:', values['caller_hangup'])
+    print('DIAGNOSTIC immediate callback count:', values['count'])
+    print('DIAGNOSTIC immediate callback error:', values['error'])
+    print('DIAGNOSTIC immediate callback skipped for concurrent call:', values['callback_skipped'])
+    print('DIAGNOSTIC immediate callback hangup:', values['hangup'])
+    print('DIAGNOSTIC immediate any hangup accepted:', accepted)
+    print('DIAGNOSTIC immediate status before/after:', last_status, after_status)
 else:
-    # Disable callback hang-up before trying to cancel from the calling thread.
-    with lock:
-        info['armed'] = False
-    try:
-        session.close(timeout=15)
-        print('DIAGNOSTIC no terminal callback; ordinary cancellation returned')
-    except Exception:
-        print('DIAGNOSTIC no terminal callback; ordinary cancellation uncertain')
+    print('DIAGNOSTIC scenario: delayed cancellation', flush=True)
+    terminal = done.wait(25)
+    if terminal:
+        # This event is set inside the callback, not a callback-return barrier.
+        time.sleep(3.5)
+        with lock:
+            values = dict(info)
+        status = _Status(); status.size = c.sizeof(status)
+        raw_status = int(session._api.RasGetConnectStatusW(session._handle, c.byref(status))) if session._handle.value else -1
+        print('DIAGNOSTIC callback count:', values['count'])
+        print('DIAGNOSTIC callback error:', values['error'])
+        print('DIAGNOSTIC callback handle matches returned handle:', values['handle'] == session._handle.value)
+        print('DIAGNOSTIC hangup from callback:', values['hangup'])
+        print('DIAGNOSTIC status after callback:', raw_status)
+    else:
+        # Disable callback hang-up before cancellation by the calling thread.
+        with hang_gate:
+            with lock: info['armed'] = False
+        try:
+            session.close(timeout=15)
+            print('DIAGNOSTIC no terminal callback; ordinary cancellation returned')
+        except Exception:
+            print('DIAGNOSTIC no terminal callback; ordinary cancellation uncertain')
 print('DIAGNOSTIC ONLY: no proof of cleanup or VPN traffic; CI VM will be discarded')

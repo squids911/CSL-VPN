@@ -8,12 +8,15 @@ $script = (Resolve-Path './scripts/diagnose-ras-callback.py').Path
 # Quote any literal apostrophe in paths; this command contains fake data only.
 $pyQuoted = $py.Replace("'", "''")
 $scriptQuoted = $script.Replace("'", "''")
+$scenario = $env:CSL_RAS_DIAG_MODE
+if ($scenario -notin @('delayed', 'immediate')) { throw 'Invalid CI diagnostic scenario' }
+$argument = if ($scenario -eq 'immediate') { '--immediate' } else { '' }
 $logQuoted = $log.Replace("'", "''")
 $command = @"
 `$ErrorActionPreference = 'Stop'
 `$env:GITHUB_ACTIONS = 'true'
 `$env:CSL_RAS_DISPOSABLE_CI = '1'
-& '$pyQuoted' -u '$scriptQuoted' --system *> '$logQuoted'
+& '$pyQuoted' -u '$scriptQuoted' --system $argument *> '$logQuoted'
 exit `$LASTEXITCODE
 "@
 $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))

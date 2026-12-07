@@ -142,7 +142,11 @@ jobs:
 
   ras-system-callback-diagnostic:
     if: github.ref == 'refs/heads/feature/windows-service'
-    name: RAS SYSTEM callback experiment (disposable CI only)
+    name: RAS SYSTEM callback experiment (${{ matrix.mode }}, disposable CI only)
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [delayed, immediate]
     runs-on: windows-latest
     timeout-minutes: 8
     steps:
@@ -153,6 +157,8 @@ jobs:
           architecture: x64
       - name: Run diagnostic under LocalSystem on isolated VM
         shell: pwsh
+        env:
+          CSL_RAS_DIAG_MODE: ${{ matrix.mode }}
         run: ./scripts/diagnose-ras-system.ps1
 
   # ---------------------------------------------------------------------------
