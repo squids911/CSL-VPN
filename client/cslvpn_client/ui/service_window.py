@@ -621,7 +621,7 @@ class ServiceWindow(QWidget):
             self._office_baselines[slug] = dict(office)
             mode.setChecked(office['office_mode'])
             host.setText(office['office_host'])
-            self.status.setText('Режим офиса сохранён службой; VPN пока не управляется службой.')
+            self.status.setText('Режим офиса сохранён. Подключите сеть, чтобы применить настройку.')
             self._busy = False
             self._enable(True)
         def failed(_error):

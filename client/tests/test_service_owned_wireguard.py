@@ -183,3 +183,56 @@ def test_recovery_failure_prevents_any_tunnel_worker_from_starting():
     with pytest.raises(OSError):
         ServiceApplication(ServiceProfileStore(StoreBackend(), lambda: state),
                            tunnel_driver_factory=lambda _: Broken())
+
+
+def test_manual_office_mode_persists_and_selects_endpoint_without_mutating_profile():
+    """Exercise app setting -> owned driver -> config, not a real VPN handshake."""
+    from cslvpn_client.service_profile import ServiceProfileStore
+    from cslvpn_client.service_runtime import ServiceApplication
+    from cslvpn_client.settings import ClientState, NetworkProfile
+
+    class StoreBackend:
+        def __init__(self): self.raw = None
+        def read(self): return self.raw
+        def write(self, raw): self.raw = raw
+        def write_durable(self, raw): self.raw = raw
+
+    class CapturingPlatform(Platform):
+        def __init__(self):
+            super().__init__()
+            self.installed = []
+        def install(self, name, config):
+            self.installed.append(config)
+            super().install(name, config)
+
+    state = ClientState(auto_connect=False)
+    state.networks['office'] = NetworkProfile(
+        slug='office', member_id=1, agent_token='test-token', vpn_ip='10.93.0.4',
+        network_cidr='10.93.0.0/24', configs={'wireguard': {'config': CONFIG}})
+    store = ServiceProfileStore(StoreBackend(), lambda: state)
+    platform = CapturingPlatform()
+    journal = TunnelOwnershipJournal(Backend())
+    app = ServiceApplication(store, tunnel_driver_factory=lambda get_profile:
+        OwnedWireGuardDriver(journal, platform, lambda slug: get_profile(slug)[1]))
+    try:
+        app.update_network_office('office', {'office_mode': True, 'office_host': '10.254.100.252'})
+        assert store.read().networks['office'].office_mode is True
+        assert store.read().networks['office'].configs['wireguard']['config'] == CONFIG
+        app.set_tunnel_desired('office', True)
+        wait(lambda: app.snapshot()['networks'][0]['tunnel']['state'] == 'connected')
+        assert 'Endpoint = 10.254.100.252:51821\n' in platform.installed[-1]
+        assert 'AllowedIPs = 10.93.0.0/24\n' in platform.installed[-1]
+        assert '10.254.100.0/24' not in platform.installed[-1]
+        with pytest.raises(RuntimeError, match='active'):
+            app.update_network_office('office', {'office_mode': False})
+        app.set_tunnel_desired('office', False)
+        wait(lambda: app.snapshot()['networks'][0]['tunnel']['state'] == 'idle')
+        app.update_network_office('office', {'office_mode': False})
+        app.set_tunnel_desired('office', True)
+        wait(lambda: app.snapshot()['networks'][0]['tunnel']['state'] == 'connected')
+        assert 'Endpoint = v.csl.by:51821\n' in platform.installed[-1]
+        assert 'AllowedIPs = 10.93.0.0/24, 10.254.100.0/24\n' in platform.installed[-1]
+        assert store.read().networks['office'].configs['wireguard']['config'] == CONFIG
+    finally:
+        app.close()
+    assert not journal.entries() and not platform.services and not platform.configs
