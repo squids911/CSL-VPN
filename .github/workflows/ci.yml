@@ -285,6 +285,10 @@ jobs:
         shell: pwsh
         run: ./scripts/smoke-real-wireguard.ps1
 
+      - name: WireGuard handshake двух локальных тестовых адаптеров (CI)
+        shell: pwsh
+        run: ./scripts/smoke-wireguard-loopback.ps1
+
       - name: Артефакты
         uses: actions/upload-artifact@v6
         with:
