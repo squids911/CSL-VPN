@@ -157,6 +157,60 @@ def experimental_multiprotocol_worker(stop, ready):
         for backend in reversed(backends): backend.close()
 
 
+def ci_trace_ras_session(session):
+    """CI-only, finite numeric diagnostics; never capture profile or credentials.
+
+    Records *all* callbacks, not merely terminal events. This observes the
+    real immediate-cancellation test; it must not alter the cancellation or
+    decide that an unknown handle was cleaned up.
+    """
+    import threading
+    import winreg
+    lock = threading.Lock()
+    info = {'CallbackCount': 0, 'CallbackState': 0xffffffff,
+            'CallbackError': 0xffffffff, 'CallbackHandle': None,
+            'StatusCount': 0, 'StatusResult': 0xffffffff,
+            'HangupCount': 0, 'HangupResult': 0xffffffff}
+    original_callback = session._callback
+    @type(original_callback)
+    def callback(callback_id, subentry, handle, message, state, error, extended):
+        with lock:
+            info['CallbackCount'] += 1
+            info['CallbackState'], info['CallbackError'] = int(state), int(error)
+            info['CallbackHandle'] = handle
+        return original_callback(callback_id, subentry, handle, message, state, error, extended)
+    session._callback = callback
+    original_status = session._api.RasGetConnectStatusW
+    original_hangup = session._api.RasHangUpW
+    def status(*args):
+        result = int(original_status(*args))
+        with lock:
+            info['StatusCount'] += 1
+            info['StatusResult'] = result
+        return result
+    def hangup(*args):
+        result = int(original_hangup(*args))
+        with lock:
+            info['HangupCount'] += 1
+            info['HangupResult'] = result
+        return result
+    session._api.RasGetConnectStatusW = status
+    session._api.RasHangUpW = hangup
+    def save(key):
+        with lock:
+            values = dict(info)
+        callback_handle = values.pop('CallbackHandle')
+        values['CallbackHandleMatches'] = (0xffffffff if callback_handle is None else
+                                          int(callback_handle == session._handle.value))
+        values['DialError'] = int(session._dial_error)
+        values['HandlePresent'] = int(bool(session._handle.value))
+        values['StatusObserved'] = int(session._status_observed)
+        values['HangupAccepted'] = int(session._hung_up)
+        for field, value in values.items():
+            winreg.SetValueEx(key, 'RasTrace' + field, 0, winreg.REG_DWORD, min(value, 0xffffffff))
+    return save
+
+
 def ci_real_l2tp_profile_worker(stop, ready):
     """CI-only: verify an all-user RAS profile and PSK under LocalSystem."""
     import ctypes as c
@@ -222,7 +276,9 @@ def ci_real_l2tp_profile_worker(stop, ready):
         from cslvpn_client.service_ras_dial import RasDialSession, _DialParams, _Status
         if c.sizeof(c.c_void_p) == 8 and (c.sizeof(_DialParams), c.sizeof(_Status)) != (2112, 608):
             raise AssertionError('unexpected Windows RAS ABI')
-        session = RasDialSession().start(str(platform.phonebook), name, config.username, config.password)
+        session = RasDialSession()
+        save_trace = ci_trace_ras_session(session)
+        session.start(str(platform.phonebook), name, config.username, config.password)
         try:
             cancel = threading.Event(); cancel.set()
             from cslvpn_client.service_tunnels import TemporaryTunnelError
@@ -232,7 +288,10 @@ def ci_real_l2tp_profile_worker(stop, ready):
             except TemporaryTunnelError:
                 pass
         finally:
-            session.close(timeout=15)
+            try:
+                session.close(timeout=15)
+            finally:
+                save_trace(key)
         platform.remove(name)
         reserved = False
         # Separate SYSTEM-user phonebook is evaluated only with fake secrets;

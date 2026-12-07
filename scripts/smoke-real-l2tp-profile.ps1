@@ -10,6 +10,13 @@ try {
     New-Service -Name $name -BinaryPathName ('"' + $exe + '" --ci-l2tp-profile') -StartupType Manual | Out-Null
     try { Start-Service -Name $name -ErrorAction Stop } catch {
         $result = Get-ItemProperty -LiteralPath $key -Name Result -ErrorAction SilentlyContinue
+        # These CI-only fields are finite RAS API results and callback counts,
+        # never credentials or profile text. Print also on startup failure.
+        $trace = Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
+        if ($trace) {
+            $trace.PSObject.Properties | Where-Object Name -Like 'RasTrace*' |
+                Sort-Object Name | ForEach-Object { Write-Host ($_.Name + '=' + $_.Value) }
+        }
         throw ('L2TP all-user profile test failed: ' + $result.Result)
     }
     (Get-Service $name).WaitForStatus('Running', [TimeSpan]::FromSeconds(120))
