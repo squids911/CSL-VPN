@@ -43,6 +43,12 @@ class OpenVpnManagement:
     def state(self):
         return self._state
 
+    def close(self):
+        # Releasing references is not physical zeroization of Python strings.
+        self._management_password = self._username = self._password = None
+        self._phase = 'failed'
+        self._state = 'closed'
+
     def feed(self, line):
         try:
             return self._feed(line)

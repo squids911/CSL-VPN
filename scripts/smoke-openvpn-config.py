@@ -18,7 +18,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'client'))
 from cslvpn_client.service_certificate import certificate_fingerprint
 from cslvpn_client.service_openvpn_config import OpenVpnConfig, render_openvpn_config
 from cslvpn_client.service_openvpn_management import OpenVpnManagement
-from cslvpn_client.service_openvpn_framing import OpenVpnManagementFramer
+from cslvpn_client.service_openvpn_channel import OpenVpnManagementChannel
+import threading
 
 binary = os.environ.get('CSL_OPENVPN_BIN') or shutil.which('openvpn')
 openssl = shutil.which('openssl')
@@ -133,19 +134,17 @@ verb 3
                     time.sleep(.05)
             if channel is None: raise RuntimeError('management port unavailable')
             machine = OpenVpnManagement(management_secret, cfg.login, cfg.password)
-            received_credentials_request = False
-            framer = OpenVpnManagementFramer()
-            with channel:
-                channel.settimeout(1)
-                while time.monotonic() < deadline and machine.state != 'connected':
-                    try: chunk = channel.recv(4096)
-                    except socket.timeout: continue
-                    if not chunk: raise RuntimeError('management socket closed')
-                    for line in framer.feed(chunk):
-                        if line == ">PASSWORD:Need 'Auth' username/password": received_credentials_request = True
-                        for command in machine.feed(line): channel.sendall(command.encode('utf-8'))
-                if machine.state != 'connected' or not received_credentials_request:
+            # Test-only bypass: local isolated null-device smoke has no Windows
+            # process peer verifier. NEVER use this callback in production.
+            transport = OpenVpnManagementChannel(channel, machine, lambda _channel: None)
+            try:
+                cancel = threading.Event()
+                while time.monotonic() < deadline and transport.state != 'connected':
+                    transport.pump(cancel, timeout=min(1, max(.001, deadline - time.monotonic())))
+                if transport.state != 'connected' or transport.auth_prompt_count == 0:
                     raise RuntimeError('management did not complete credential and state exchange')
+            finally:
+                transport.close()
         finally:
             if client_proc is not None: terminate(client_proc)
             terminate(server)
