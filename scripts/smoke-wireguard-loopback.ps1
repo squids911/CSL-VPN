@@ -22,6 +22,8 @@ try {
 } finally { foreach ($socket in $ports) { $socket.Dispose() } }
 $dir = Join-Path $env:RUNNER_TEMP ('cslwg-ci-' + [guid]::NewGuid().ToString('N'))
 $attempted = @()
+$createdAlias = $false
+$createdRoute = $false
 function Invoke-Tunnel([string]$action, [string]$target) {
     $p = Start-Process -FilePath $wireguard -ArgumentList @($action, ('"' + $target + '"')) -PassThru
     if (-not $p.WaitForExit(45000)) {
@@ -71,6 +73,18 @@ Endpoint = 127.0.0.1:51888
     }
     python scripts/smoke-wireguard-loopback.py $publicB $publicA
     if ($LASTEXITCODE -ne 0) { throw 'Loopback handshake smoke failed' }
+    # Replace A with the real automatically selected test tunnel. The public
+    # candidate uses a TEST-NET address routed to loopback, never the Internet.
+    Invoke-Tunnel '/uninstalltunnelservice' 'csl-ciwga'
+    $loopback = Get-NetIPInterface -InterfaceIndex 1 -AddressFamily IPv4 -ErrorAction Stop
+    if (Get-NetIPAddress -IPAddress '10.239.254.1' -ErrorAction SilentlyContinue) { throw 'CI alias already exists' }
+    if (Get-NetRoute -DestinationPrefix '192.0.2.1/32' -ErrorAction SilentlyContinue) { throw 'CI route already exists' }
+    New-NetIPAddress -InterfaceIndex $loopback.InterfaceIndex -IPAddress '10.239.254.1' -PrefixLength 32 -SkipAsSource $true -ErrorAction Stop | Out-Null
+    $createdAlias = $true
+    New-NetRoute -InterfaceIndex $loopback.InterfaceIndex -DestinationPrefix '192.0.2.1/32' -NextHop '0.0.0.0' -PolicyStore ActiveStore -ErrorAction Stop | Out-Null
+    $createdRoute = $true
+    python scripts/smoke-wireguard-auto.py (Join-Path $dir 'csl-ciwga.conf')
+    if ($LASTEXITCODE -ne 0) { throw 'Automatic office selection smoke failed' }
 } finally {
     $cleanupFailed = $false
     foreach ($name in $attempted) {
@@ -92,7 +106,13 @@ Endpoint = 127.0.0.1:51888
     if ($LASTEXITCODE -ne 0) { $cleanupFailed = $true }
     foreach ($name in $attempted) { if ($name -in $interfaces) { $cleanupFailed = $true } }
     # Retain test files on uncertain cleanup; the disposable VM will be destroyed.
-    if ($cleanupFailed) { throw 'CI test tunnel cleanup could not be confirmed' }
+    if ($createdRoute) {
+        try { Remove-NetRoute -DestinationPrefix '192.0.2.1/32' -InterfaceIndex 1 -Confirm:$false -ErrorAction Stop } catch { $cleanupFailed = $true }
+    }
+    if ($createdAlias) {
+        try { Remove-NetIPAddress -IPAddress '10.239.254.1' -InterfaceIndex 1 -Confirm:$false -ErrorAction Stop } catch { $cleanupFailed = $true }
+    }
+    if ($cleanupFailed) { throw 'CI test tunnel or network cleanup could not be confirmed' }
     if (Test-Path $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
     if (Test-Path $dir) { throw 'CI test configuration cleanup failed' }
 }
