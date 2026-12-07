@@ -72,10 +72,27 @@ Endpoint = 127.0.0.1:51888
     python scripts/smoke-wireguard-loopback.py $publicB $publicA
     if ($LASTEXITCODE -ne 0) { throw 'Loopback handshake smoke failed' }
 } finally {
+    $cleanupFailed = $false
     foreach ($name in $attempted) {
         if (Get-Service -Name ('WireGuardTunnel$' + $name) -ErrorAction SilentlyContinue) {
-            try { Invoke-Tunnel '/uninstalltunnelservice' $name } catch { Write-Warning 'CI test tunnel cleanup failed' }
+            try { Invoke-Tunnel '/uninstalltunnelservice' $name } catch { $cleanupFailed = $true }
         }
     }
-    if (Test-Path $dir) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    do {
+        $remaining = @()
+        foreach ($name in $attempted) {
+            if (Get-Service -Name ('WireGuardTunnel$' + $name) -ErrorAction SilentlyContinue) { $remaining += $name }
+        }
+        if ($remaining.Count -eq 0) { break }
+        [Threading.Thread]::Sleep(200)
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if ($remaining.Count -ne 0) { $cleanupFailed = $true }
+    $interfaces = @((& $wg show interfaces) -split '\s+')
+    if ($LASTEXITCODE -ne 0) { $cleanupFailed = $true }
+    foreach ($name in $attempted) { if ($name -in $interfaces) { $cleanupFailed = $true } }
+    # Retain test files on uncertain cleanup; the disposable VM will be destroyed.
+    if ($cleanupFailed) { throw 'CI test tunnel cleanup could not be confirmed' }
+    if (Test-Path $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+    if (Test-Path $dir) { throw 'CI test configuration cleanup failed' }
 }

@@ -31,7 +31,7 @@ def setup(probe, access=None):
 
 
 def test_public_success_keeps_one_journaled_tunnel_until_disconnect():
-    p, platform, journal, driver = setup(lambda name, cancel: 'verified')
+    p, platform, journal, driver = setup(lambda name, peer, cancel: 'verified')
     handle = driver.connect('office', threading.Event())
     assert len(platform.attempts) == 1
     assert 'Endpoint = v.csl.by:51821' in platform.attempts[0][1]
@@ -44,7 +44,7 @@ def test_public_success_keeps_one_journaled_tunnel_until_disconnect():
 
 def test_fallback_waits_for_complete_cleanup_and_preserves_peer_identity():
     outcomes = iter(['timeout', 'verified'])
-    p, platform, journal, driver = setup(lambda name, cancel: next(outcomes))
+    p, platform, journal, driver = setup(lambda name, peer, cancel: next(outcomes))
     handle = driver.connect('office', threading.Event())
     assert len(platform.attempts) == 2
     first, second = platform.attempts
@@ -61,7 +61,7 @@ def test_fallback_waits_for_complete_cleanup_and_preserves_peer_identity():
 
 
 def test_unknown_observation_does_not_fallback():
-    _, platform, journal, driver = setup(lambda name, cancel: 'unknown')
+    _, platform, journal, driver = setup(lambda name, peer, cancel: 'unknown')
     with pytest.raises(TemporaryTunnelError):
         driver.connect('office', threading.Event())
     assert len(platform.attempts) == 1
@@ -69,7 +69,7 @@ def test_unknown_observation_does_not_fallback():
 
 
 def test_both_timeout_leave_no_resources():
-    _, platform, journal, driver = setup(lambda name, cancel: 'timeout')
+    _, platform, journal, driver = setup(lambda name, peer, cancel: 'timeout')
     with pytest.raises(TemporaryTunnelError):
         driver.connect('office', threading.Event())
     assert len(platform.attempts) == 2
@@ -77,7 +77,7 @@ def test_both_timeout_leave_no_resources():
 
 
 def test_uncertain_cleanup_holds_ownership_and_blocks_fallback():
-    _, platform, journal, driver = setup(lambda name, cancel: 'timeout')
+    _, platform, journal, driver = setup(lambda name, peer, cancel: 'timeout')
     platform.fail_cleanup = True
     with pytest.raises(TunnelCleanupRequired) as exc:
         driver.connect('office', threading.Event())
@@ -92,7 +92,7 @@ def test_uncertain_cleanup_holds_ownership_and_blocks_fallback():
 
 def test_cancel_during_probe_never_starts_office():
     entered, release, cancel = threading.Event(), threading.Event(), threading.Event()
-    def probe(name, event):
+    def probe(name, peer, event):
         entered.set()
         release.wait(2)
         return 'timeout'
@@ -115,7 +115,7 @@ def test_cancel_during_probe_never_starts_office():
 
 def test_denied_access_and_invalid_config_have_no_side_effects():
     def deny(slug): raise AuthorizationRejected('do not leak')
-    p, platform, journal, driver = setup(lambda name, cancel: 'verified', access=deny)
+    p, platform, journal, driver = setup(lambda name, peer, cancel: 'verified', access=deny)
     with pytest.raises(AuthorizationRejected):
         driver.connect('office', threading.Event())
     assert not platform.attempts and not journal.entries()
@@ -127,7 +127,7 @@ def test_denied_access_and_invalid_config_have_no_side_effects():
 
 
 def test_uncertain_install_and_probe_errors_never_leak_secrets():
-    def bad(name, cancel): raise RuntimeError('test-secret-value')
+    def bad(name, peer, cancel): raise RuntimeError('test-secret-value')
     _, platform, journal, driver = setup(bad)
     with pytest.raises(PermanentTunnelError) as exc:
         driver.connect('office', threading.Event())
@@ -139,3 +139,47 @@ def test_uncertain_install_and_probe_errors_never_leak_secrets():
         driver.connect('office', threading.Event())
     assert held.value.retry is True and len(platform.attempts) == 2
     assert journal.entries() == {'office': held.value.handle.name}
+
+
+def test_service_reports_connecting_until_office_handshake_is_verified():
+    from cslvpn_client.service_profile import ServiceProfileStore
+    from cslvpn_client.service_runtime import ServiceApplication
+    from cslvpn_client.settings import ClientState, NetworkProfile
+    from test_service_owned_wireguard import wait
+
+    class StoreBackend:
+        def __init__(self): self.raw = None
+        def read(self): return self.raw
+        def write(self, raw): self.raw = raw
+        def write_durable(self, raw): self.raw = raw
+
+    state = ClientState(auto_connect=False)
+    state.networks['office'] = NetworkProfile(slug='office', member_id=1,
+        agent_token='test-token', vpn_ip='10.93.0.4', network_cidr='10.93.0.0/24',
+        office_host='10.254.100.252', configs={'wireguard': {'config': CONFIG}})
+    store = ServiceProfileStore(StoreBackend(), lambda: state)
+    platform, journal = PlatformCapture(), TunnelOwnershipJournal(Backend())
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+    def probe(name, peer, cancel):
+        assert peer == PUBLIC
+        calls.append(name)
+        if len(calls) == 1: return 'timeout'
+        entered.set()
+        release.wait(2)
+        return 'verified'
+    app = ServiceApplication(store, tunnel_driver_factory=lambda get_profile:
+        AutoOwnedWireGuardDriver(journal, platform, lambda slug: get_profile(slug)[1], probe=probe))
+    try:
+        app.set_tunnel_desired('office', True)
+        assert entered.wait(1)
+        assert app.snapshot()['networks'][0]['tunnel']['state'] == 'connecting'
+        assert len(platform.attempts) == 2
+        assert 'Endpoint = 10.254.100.252:51821' in platform.attempts[-1][1]
+        release.set()
+        wait(lambda: app.snapshot()['networks'][0]['tunnel']['state'] == 'connected')
+        assert store.read().networks['office'].configs['wireguard']['config'] == CONFIG
+    finally:
+        release.set()
+        app.close()
+    assert not journal.entries() and not platform.services and not platform.configs

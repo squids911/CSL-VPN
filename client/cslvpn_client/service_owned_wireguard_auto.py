@@ -12,7 +12,17 @@ from __future__ import annotations
 from .service_owned_wireguard import OwnedTunnel, OwnedWireGuardDriver
 from .service_tunnels import (AuthorizationRejected, PermanentTunnelError,
                               TemporaryTunnelError, TunnelCleanupRequired)
-from .service_wireguard import auto_wireguard_configs
+from .service_wireguard import _key, auto_wireguard_configs
+
+
+def _canonical_peer(config):
+    # Only consume the already validated canonical configuration; never pass
+    # the private key or whole configuration to a handshake observer.
+    keys = [line[len('PublicKey = '):] for line in config.splitlines()
+            if line.startswith('PublicKey = ')]
+    if len(keys) != 1:
+        raise ValueError('invalid canonical peer')
+    return _key(keys[0])
 
 
 class AutoOwnedWireGuardDriver(OwnedWireGuardDriver):
@@ -42,6 +52,9 @@ class AutoOwnedWireGuardDriver(OwnedWireGuardDriver):
                 raise ValueError('unsupported or unavailable protocol')
             public, office = auto_wireguard_configs(profile.configs['wireguard']['config'],
                 vpn_ip=profile.vpn_ip, network_cidr=profile.network_cidr, office_host=profile.office_host)
+            peer = _canonical_peer(public)
+            if _canonical_peer(office) != peer:
+                raise ValueError('candidate peer mismatch')
         except (KeyError, TypeError, ValueError):
             raise PermanentTunnelError('invalid automatic WireGuard profile') from None
         if cancel.is_set():
@@ -59,7 +72,7 @@ class AutoOwnedWireGuardDriver(OwnedWireGuardDriver):
                 self._platform.install(name, config)
                 if cancel.is_set():
                     raise TemporaryTunnelError('connection cancelled')
-                outcome = self._probe(name, cancel)
+                outcome = self._probe(name, peer, cancel)
                 if cancel.is_set():
                     raise TemporaryTunnelError('connection cancelled')
                 if outcome not in ('verified', 'timeout', 'unknown') or type(outcome) is not str:
