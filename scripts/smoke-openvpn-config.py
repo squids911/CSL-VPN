@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'client'))
 from cslvpn_client.service_certificate import certificate_fingerprint
 from cslvpn_client.service_openvpn_config import OpenVpnConfig, render_openvpn_config
 from cslvpn_client.service_openvpn_management import OpenVpnManagement
+from cslvpn_client.service_openvpn_framing import OpenVpnManagementFramer
 
 binary = os.environ.get('CSL_OPENVPN_BIN') or shutil.which('openvpn')
 openssl = shutil.which('openssl')
@@ -133,22 +134,14 @@ verb 3
             if channel is None: raise RuntimeError('management port unavailable')
             machine = OpenVpnManagement(management_secret, cfg.login, cfg.password)
             received_credentials_request = False
-            buffer = b''
+            framer = OpenVpnManagementFramer()
             with channel:
                 channel.settimeout(1)
                 while time.monotonic() < deadline and machine.state != 'connected':
                     try: chunk = channel.recv(4096)
                     except socket.timeout: continue
                     if not chunk: raise RuntimeError('management socket closed')
-                    buffer += chunk
-                    if len(buffer) > 16384: raise RuntimeError('management message too long')
-                    while buffer:
-                        if buffer.startswith(b'ENTER PASSWORD:'):
-                            line, buffer = 'ENTER PASSWORD:', buffer[len(b'ENTER PASSWORD:'):]
-                        elif b'\n' in buffer:
-                            raw, buffer = buffer.split(b'\n', 1)
-                            line = raw.rstrip(b'\r').decode('utf-8')
-                        else: break
+                    for line in framer.feed(chunk):
                         if line == ">PASSWORD:Need 'Auth' username/password": received_credentials_request = True
                         for command in machine.feed(line): channel.sendall(command.encode('utf-8'))
                 if machine.state != 'connected' or not received_credentials_request:
