@@ -17,6 +17,17 @@ try {
             $trace.PSObject.Properties | Where-Object Name -Like 'RasTrace*' |
                 Sort-Object Name | ForEach-Object { Write-Host ($_.Name + '=' + $_.Value) }
         }
+        # Disposable CI runner only. Distinguish a missing/unhealthy WAN
+        # miniport from an application-level RAS bug without collecting user
+        # names, phonebook entries, network addresses or credentials.
+        try {
+            Get-PnpDevice -Class Net -PresentOnly -ErrorAction Stop |
+                Where-Object { $_.FriendlyName -like 'WAN Miniport*' } |
+                Sort-Object FriendlyName |
+                ForEach-Object { Write-Host ('CI miniport: ' + $_.FriendlyName + ' status=' + $_.Status) }
+            $rasman = Get-Service RasMan -ErrorAction Stop
+            Write-Host ('CI RasMan status=' + $rasman.Status)
+        } catch { Write-Warning 'CI WAN miniport diagnostics unavailable' }
         throw ('L2TP all-user profile test failed: ' + $result.Result)
     }
     (Get-Service $name).WaitForStatus('Running', [TimeSpan]::FromSeconds(120))
