@@ -84,7 +84,11 @@ def main():
     original = config_path.read_text(encoding='utf-8')
     if original.count('Endpoint = 127.0.0.1:51889') != 1 or original.count('AllowedIPs = 10.239.253.18/32') != 1:
         raise RuntimeError('unexpected CI test configuration')
-    config = original.replace('AllowedIPs = 10.239.253.18/32',
+    # Production profile validation intentionally forbids ListenPort. The
+    # client can use an ephemeral port; B learns it from the authenticated peer.
+    if original.count('ListenPort = 51888') != 1: raise RuntimeError('unexpected CI listen port')
+    config = original.replace('ListenPort = 51888\n', '')
+    config = config.replace('AllowedIPs = 10.239.253.18/32',
                             'AllowedIPs = 10.239.253.0/24, 10.239.254.0/24')
     # Keep the correct port, but make the public trial unreachable. The office
     # variant substitutes 10.239.254.1, a CI-only loopback alias of the same VM.
