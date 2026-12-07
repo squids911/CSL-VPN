@@ -208,3 +208,20 @@ def test_pending_hangup_retries_until_handle_becomes_visible():
     session = start(api)
     session.close(timeout=1)
     assert len(hangs) == 2 and session.closed()
+
+
+def test_terminal_633_alone_does_not_prove_unobservable_attempt_was_cleaned_up():
+    # Observed on Windows CI: OpenPort callback, error 633, then status=6
+    # and hangup=668. A failure notification ends the dial, but does not
+    # document successful release of the non-NULL RAS handle or its effects.
+    api = FakeRas(state=0)
+    session = start(api)
+    session._callback(0, 0, api.handle, 0, 0, 633, 0)
+    assert session._terminal == (0, 633)
+    with pytest.raises(TemporaryTunnelError):
+        session.wait_connected(threading.Event(), 1)
+    api.invalid = True
+    api.hang_error = 668
+    with pytest.raises(TemporaryTunnelError):
+        session.close(timeout=.001)
+    assert not session.closed() and api.hangs >= 1
