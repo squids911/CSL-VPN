@@ -299,6 +299,31 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
+  # Independent disposable runner: failures in RAS do not hide the real
+  # automatic WireGuard experiment, and this does not replace any RAS gate.
+  office-wireguard-smoke:
+    name: Автоматический WireGuard (изолированный CI)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          architecture: x64
+      - name: Установить WireGuard на временный CI runner
+        shell: pwsh
+        run: |
+          $msi = Join-Path $env:RUNNER_TEMP 'wireguard-ci.msi'
+          Invoke-WebRequest -Uri 'https://download.wireguard.com/windows-client/wireguard-amd64-0.5.3.msi' -OutFile $msi
+          if ((Get-AuthenticodeSignature $msi).Status -ne 'Valid') { throw 'WireGuard MSI signature invalid' }
+          $p = Start-Process msiexec.exe -ArgumentList @('/i', ('"' + $msi + '"'), '/qn', '/norestart') -PassThru
+          if (-not $p.WaitForExit(120000)) { throw 'WireGuard CI installation timed out' }
+          if ($p.ExitCode -notin @(0, 3010)) { throw 'WireGuard CI installation failed' }
+      - name: Handshake и выбор офисного endpoint
+        shell: pwsh
+        run: ./scripts/smoke-wireguard-loopback.ps1
+
   # ---------------------------------------------------------------------------
   # Пакеты Linux: .deb (Ubuntu) и .rpm (Rocky)
   # ---------------------------------------------------------------------------
