@@ -82,8 +82,35 @@ def callback(identifier, subentry, handle, message, state, error, extended):
 
 
 session._callback = callback
+if '--observe' in sys.argv:
+    # Only the calling thread will request hang-up in this experiment.
+    with lock: info['armed'] = False
+started = time.monotonic()
 session.start(str(platform.phonebook), name, config.username, config.password)
-if callback_cancel:
+if '--observe' in sys.argv:
+    print('DIAGNOSTIC scenario: cancellation requested immediately, wait for observable status', flush=True)
+    deadline = time.monotonic() + 12
+    status_seen = False
+    while time.monotonic() < deadline:
+        try:
+            if session._status() is not None:
+                status_seen = True
+                break
+        except OSError:
+            break
+        with session._state_lock:
+            terminal = session._terminal
+        if terminal and terminal[1]: break
+        time.sleep(.02)
+    print('DIAGNOSTIC status became valid:', status_seen)
+    print('DIAGNOSTIC wait duration ms:', int((time.monotonic() - started) * 1000))
+    try:
+        # Even when unobservable, still attempt hang-up; never assert cleanup.
+        session.close(timeout=15)
+        print('DIAGNOSTIC close returned; session.closed:', session.closed())
+    except Exception:
+        print('DIAGNOSTIC close uncertain; session.closed:', session.closed())
+elif callback_cancel:
     print('DIAGNOSTIC scenario: cancellation from first callback', flush=True)
     if not done.wait(15):
         # No callback: disarm before any calling-thread cancellation.
