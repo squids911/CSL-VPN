@@ -146,7 +146,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [delayed, immediate]
+        mode: [delayed, immediate, callback]
     runs-on: windows-latest
     timeout-minutes: 8
     steps:

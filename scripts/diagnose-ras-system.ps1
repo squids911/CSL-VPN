@@ -9,8 +9,8 @@ $script = (Resolve-Path './scripts/diagnose-ras-callback.py').Path
 $pyQuoted = $py.Replace("'", "''")
 $scriptQuoted = $script.Replace("'", "''")
 $scenario = $env:CSL_RAS_DIAG_MODE
-if ($scenario -notin @('delayed', 'immediate')) { throw 'Invalid CI diagnostic scenario' }
-$argument = if ($scenario -eq 'immediate') { '--immediate' } else { '' }
+if ($scenario -notin @('delayed', 'immediate', 'callback')) { throw 'Invalid CI diagnostic scenario' }
+$argument = if ($scenario -eq 'immediate') { '--immediate' } elseif ($scenario -eq 'callback') { '--callback-cancel' } else { '' }
 $logQuoted = $log.Replace("'", "''")
 $command = @"
 `$ErrorActionPreference = 'Stop'

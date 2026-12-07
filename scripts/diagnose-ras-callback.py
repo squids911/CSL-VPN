@@ -48,16 +48,18 @@ hang_gate = threading.Lock()
 done = threading.Event()
 info = {'armed': True, 'count': 0, 'error': 0, 'handle': None, 'hangup': None,
         'callback_skipped': False, 'caller_hangup': None}
+callback_cancel = '--callback-cancel' in sys.argv
 
 
 @type(original_callback)
 def callback(identifier, subentry, handle, message, state, error, extended):
     with lock:
         info['count'] += 1
-        if error:
+        if error or callback_cancel:
             info['error'] = int(error)
             info['handle'] = handle
-    if error and handle:
+        should_cancel = bool(error or (callback_cancel and info['count'] == 1))
+    if should_cancel and handle:
         # Never wait in a callback for an outside RasHangUp: that call itself
         # might be waiting for this callback to return. Skip rather than race.
         if hang_gate.acquire(blocking=False):
@@ -72,14 +74,37 @@ def callback(identifier, subentry, handle, message, state, error, extended):
         else:
             with lock: info['callback_skipped'] = True
     result = original_callback(identifier, subentry, handle, message, state, error, extended)
-    if error:
+    if error or (callback_cancel and should_cancel):
         done.set()
     return result
 
 
 session._callback = callback
 session.start(str(platform.phonebook), name, config.username, config.password)
-if '--immediate' in sys.argv:
+if callback_cancel:
+    print('DIAGNOSTIC scenario: cancellation from first callback', flush=True)
+    if not done.wait(15):
+        # No callback: disarm before any calling-thread cancellation.
+        with hang_gate:
+            with lock: info['armed'] = False
+        try:
+            session.close(timeout=15)
+            print('DIAGNOSTIC no callback; ordinary cancellation returned')
+        except Exception:
+            print('DIAGNOSTIC no callback; ordinary cancellation uncertain')
+    else:
+        # A signalled event is not a callback-return barrier. This is an
+        # observation, not authorization to release any production resource.
+        time.sleep(3.5)
+        status = _Status(); status.size = c.sizeof(status)
+        raw_status = int(session._api.RasGetConnectStatusW(session._handle, c.byref(status))) if session._handle.value else -1
+        with lock: values = dict(info)
+        print('DIAGNOSTIC callback-cancel count:', values['count'])
+        print('DIAGNOSTIC callback-cancel error:', values['error'])
+        print('DIAGNOSTIC callback-cancel same handle:', values['handle'] == session._handle.value)
+        print('DIAGNOSTIC callback-cancel hangup:', values['hangup'])
+        print('DIAGNOSTIC callback-cancel status after:', raw_status)
+elif '--immediate' in sys.argv:
     print('DIAGNOSTIC scenario: immediate cancellation', flush=True)
     deadline = time.monotonic() + 15
     attempts = 0
