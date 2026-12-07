@@ -225,3 +225,36 @@ def test_terminal_633_alone_does_not_prove_unobservable_attempt_was_cleaned_up()
     with pytest.raises(TemporaryTunnelError):
         session.close(timeout=.001)
     assert not session.closed() and api.hangs >= 1
+
+
+def test_close_gives_starting_handle_bounded_grace_before_hangup():
+    api = FakeRas(state=0)
+    original = api.RasGetConnectStatusW
+    status_calls = []
+    def starting(handle, ptr):
+        status_calls.append(1)
+        if len(status_calls) <= 2: return ras._INVALID_HANDLE
+        return original(handle, ptr)
+    api.RasGetConnectStatusW = starting
+    original_hangup = api.RasHangUpW
+    def hangup(handle):
+        assert len(status_calls) >= 3, 'hung up before initial status became observable'
+        return original_hangup(handle)
+    api.RasHangUpW = hangup
+    session = start(api)
+    session.close(timeout=1)
+    assert session.closed() and api.hangs == 1
+
+
+def test_close_still_attempts_hangup_if_grace_never_produces_status():
+    api = FakeRas(state=0); api.invalid = True; api.hang_error = 668
+    session = start(api)
+    with pytest.raises(TemporaryTunnelError): session.close(timeout=.02)
+    assert api.hangs >= 1 and not session.closed()
+
+
+def test_status_error_during_grace_does_not_prevent_hangup():
+    api = FakeRas(state=0); api.status_error = 5
+    session = start(api)
+    with pytest.raises(TemporaryTunnelError): session.close(timeout=.02)
+    assert api.hangs == 1 and not session.closed()

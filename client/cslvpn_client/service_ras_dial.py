@@ -177,6 +177,24 @@ class RasDialSession:
         if timeout <= 0: raise ValueError('invalid RAS timeout')
         if not self._handle.value: return
         deadline = time.monotonic() + timeout
+        # A CI-observed Windows RAS race: calling RasHangUp while a just
+        # returned handle is not yet observable coincided with 633/668.
+        # Give startup a short bounded chance to become observable, while the
+        # caller's cancellation remains requested. This is not evidence of
+        # cleanup and does not wait indefinitely or skip the required hang-up.
+        # Reserve at least half the supplied timeout for the actual hang-up.
+        grace_end = min(deadline, time.monotonic() + min(0.5, timeout / 2))
+        while not self._hung_up and not self._status_observed:
+            try:
+                if self._status() is not None: break
+            except OSError:
+                break  # unknown status must not prevent a hang-up attempt
+            with self._state_lock:
+                terminal = self._terminal
+            if terminal and (terminal[1] or terminal[0] == _DISCONNECTED): break
+            remaining = grace_end - time.monotonic()
+            if remaining <= 0: break
+            time.sleep(min(0.02, remaining))
         while not self._hung_up:
             # During asynchronous startup a 668/invalid result can precede a
             # valid status. Retry, retaining the handle; do not infer absence
