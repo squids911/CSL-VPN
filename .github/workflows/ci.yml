@@ -140,6 +140,21 @@ jobs:
           CSL_RAS_DISPOSABLE_CI: '1'
         run: python scripts/diagnose-ras-callback.py
 
+  ras-system-callback-diagnostic:
+    if: github.ref == 'refs/heads/feature/windows-service'
+    name: RAS SYSTEM callback experiment (disposable CI only)
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          architecture: x64
+      - name: Run diagnostic under LocalSystem on isolated VM
+        shell: pwsh
+        run: ./scripts/diagnose-ras-system.ps1
+
   # ---------------------------------------------------------------------------
   # Windows-клиент: PyInstaller → Inno Setup (Setup.exe).
   # Артефакты: CSL-VPN.exe, CSL-VPN-Setup-*.exe

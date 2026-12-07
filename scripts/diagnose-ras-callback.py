@@ -14,10 +14,20 @@ if (os.name != 'nt' or os.environ.get('GITHUB_ACTIONS') != 'true'
     raise SystemExit('requires disposable GitHub-hosted Windows CI')
 
 import ctypes as c
+import subprocess
 from pathlib import Path
 import secrets
 import threading
 import time
+
+if '--system' in sys.argv:
+    # Refuse to silently call an interactive-user experiment a SYSTEM test.
+    identity = subprocess.run(['whoami.exe', '/user'], capture_output=True, timeout=10, check=True)
+    if b'S-1-5-18' not in identity.stdout:
+        raise RuntimeError('diagnostic did not run as LocalSystem')
+    print('DIAGNOSTIC context: LocalSystem', flush=True)
+else:
+    print('DIAGNOSTIC context: runner user', flush=True)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'client'))
 from cslvpn_client.service_l2tp_config import L2tpConfig
