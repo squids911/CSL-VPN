@@ -120,6 +120,26 @@ jobs:
         if: failure()
         run: tail -60 /tmp/cslvpn-ci/uvicorn.log || true
 
+  # Isolated exploratory experiment only; the existing Windows release gate
+  # below still requires the immediate-cancellation test to pass unchanged.
+  # The hosted VM is disposable and contains only a fake test VPN profile.
+  ras-callback-diagnostic:
+    if: github.ref == 'refs/heads/feature/windows-service'
+    name: RAS callback experiment (disposable CI only)
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          architecture: x64
+      - name: Observe callback hang-up (not a release gate)
+        shell: pwsh
+        env:
+          CSL_RAS_DISPOSABLE_CI: '1'
+        run: python scripts/diagnose-ras-callback.py
+
   # ---------------------------------------------------------------------------
   # Windows-клиент: PyInstaller → Inno Setup (Setup.exe).
   # Артефакты: CSL-VPN.exe, CSL-VPN-Setup-*.exe
