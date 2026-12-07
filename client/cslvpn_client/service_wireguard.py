@@ -146,3 +146,17 @@ def safe_wireguard_config(text, *, vpn_ip, network_cidr, office_mode=False, offi
     lines += [f'{_PEER_KEYS[key]} = {value}' for key, value in peer.items()]
     checked = '\n'.join(lines) + '\n'
     return office_wireguard_config(checked, office_host, str(network), str(address)) if office_mode else checked
+
+
+def auto_wireguard_configs(text, *, vpn_ip, network_cidr, office_host):
+    """Build both validated variants for an experimental automatic policy.
+
+    The returned configurations contain keys: never log or expose them. No
+    changes are made to the saved server profile. Both variants must validate
+    before either is used; this function does not manage or start a tunnel.
+    """
+    if type(office_host) is not str:
+        raise ValueError('invalid office address')
+    public = safe_wireguard_config(text, vpn_ip=vpn_ip, network_cidr=network_cidr)
+    office = office_wireguard_config(public, office_host, network_cidr, vpn_ip)
+    return public, office
