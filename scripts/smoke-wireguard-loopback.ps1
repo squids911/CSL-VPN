@@ -79,10 +79,11 @@ Endpoint = 127.0.0.1:51888
     $loopback = Get-NetIPInterface -InterfaceIndex 1 -AddressFamily IPv4 -ErrorAction Stop
     if (Get-NetIPAddress -IPAddress '10.239.254.1' -ErrorAction SilentlyContinue) { throw 'CI alias already exists' }
     if (Get-NetRoute -DestinationPrefix '192.0.2.1/32' -ErrorAction SilentlyContinue) { throw 'CI route already exists' }
-    New-NetIPAddress -InterfaceIndex $loopback.InterfaceIndex -IPAddress '10.239.254.1' -PrefixLength 32 -SkipAsSource $true -ErrorAction Stop | Out-Null
+    # Mark intent before the call: a failed cmdlet can still leave side effects.
     $createdAlias = $true
-    New-NetRoute -InterfaceIndex $loopback.InterfaceIndex -DestinationPrefix '192.0.2.1/32' -NextHop '0.0.0.0' -PolicyStore ActiveStore -ErrorAction Stop | Out-Null
+    New-NetIPAddress -InterfaceIndex $loopback.InterfaceIndex -IPAddress '10.239.254.1' -PrefixLength 32 -SkipAsSource $true -PolicyStore ActiveStore -ErrorAction Stop | Out-Null
     $createdRoute = $true
+    New-NetRoute -InterfaceIndex $loopback.InterfaceIndex -DestinationPrefix '192.0.2.1/32' -NextHop '0.0.0.0' -PolicyStore ActiveStore -ErrorAction Stop | Out-Null
     python scripts/smoke-wireguard-auto.py (Join-Path $dir 'csl-ciwga.conf')
     if ($LASTEXITCODE -ne 0) { throw 'Automatic office selection smoke failed' }
 } finally {
@@ -107,10 +108,16 @@ Endpoint = 127.0.0.1:51888
     foreach ($name in $attempted) { if ($name -in $interfaces) { $cleanupFailed = $true } }
     # Retain test files on uncertain cleanup; the disposable VM will be destroyed.
     if ($createdRoute) {
-        try { Remove-NetRoute -DestinationPrefix '192.0.2.1/32' -InterfaceIndex 1 -Confirm:$false -ErrorAction Stop } catch { $cleanupFailed = $true }
+        if (Get-NetRoute -DestinationPrefix '192.0.2.1/32' -InterfaceIndex 1 -ErrorAction SilentlyContinue) {
+            try { Remove-NetRoute -DestinationPrefix '192.0.2.1/32' -InterfaceIndex 1 -Confirm:$false -ErrorAction Stop } catch { $cleanupFailed = $true }
+        }
+        if (Get-NetRoute -DestinationPrefix '192.0.2.1/32' -InterfaceIndex 1 -ErrorAction SilentlyContinue) { $cleanupFailed = $true }
     }
     if ($createdAlias) {
-        try { Remove-NetIPAddress -IPAddress '10.239.254.1' -InterfaceIndex 1 -Confirm:$false -ErrorAction Stop } catch { $cleanupFailed = $true }
+        if (Get-NetIPAddress -IPAddress '10.239.254.1' -InterfaceIndex 1 -ErrorAction SilentlyContinue) {
+            try { Remove-NetIPAddress -IPAddress '10.239.254.1' -InterfaceIndex 1 -Confirm:$false -ErrorAction Stop } catch { $cleanupFailed = $true }
+        }
+        if (Get-NetIPAddress -IPAddress '10.239.254.1' -InterfaceIndex 1 -ErrorAction SilentlyContinue) { $cleanupFailed = $true }
     }
     if ($cleanupFailed) { throw 'CI test tunnel or network cleanup could not be confirmed' }
     if (Test-Path $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
