@@ -124,7 +124,7 @@ jobs:
   # below still requires the immediate-cancellation test to pass unchanged.
   # The hosted VM is disposable and contains only a fake test VPN profile.
   ras-callback-diagnostic:
-    if: github.ref == 'refs/heads/feature/windows-service'
+    if: github.ref == 'refs/heads/feature/windows-service' && github.event_name == 'workflow_dispatch'
     name: RAS callback experiment (disposable CI only)
     runs-on: windows-latest
     timeout-minutes: 8
@@ -141,7 +141,7 @@ jobs:
         run: python scripts/diagnose-ras-callback.py
 
   ras-system-callback-diagnostic:
-    if: github.ref == 'refs/heads/feature/windows-service'
+    if: github.ref == 'refs/heads/feature/windows-service' && github.event_name == 'workflow_dispatch'
     name: RAS SYSTEM callback experiment (${{ matrix.mode }}, disposable CI only)
     strategy:
       fail-fast: false
