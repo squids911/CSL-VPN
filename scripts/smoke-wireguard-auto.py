@@ -104,7 +104,10 @@ def main():
         def send():
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
                 s.settimeout(2)
-                return s.sendto(b'CSL CI auto endpoint probe', ('10.239.253.18', 59991)) > 0
+                # .18 is assigned locally to B; Windows may deliver to B
+                # without traversing A. An unassigned address in A's allowed
+                # prefix forces the packet into A and triggers its handshake.
+                return s.sendto(b'CSL CI auto endpoint probe', ('10.239.253.19', 59991)) > 0
         def read():
             cmd = [str(platform.wg), 'show', name, 'latest-handshakes']
             result = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -116,6 +119,7 @@ def main():
         outcome = observe_attempt(cancel, send_probe=send, read_handshake=read,
                                   timeout=6, interval=1)
         results.append(outcome)
+        print('CI candidate', len(results), 'handshake outcome:', outcome, flush=True)
         return outcome
 
     driver = AutoOwnedWireGuardDriver(journal, platform, lambda _: profile, probe=probe)
