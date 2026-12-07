@@ -68,7 +68,9 @@ def callback(identifier, subentry, handle, message, state, error, extended):
                     armed = info['armed'] and info['caller_hangup'] != 0
                 if armed:
                     result = int(session._api.RasHangUpW(handle))
-                    with lock: info['hangup'] = result
+                    with lock:
+                        info['hangup'] = result
+                        if result == 0: info['armed'] = False
             finally:
                 hang_gate.release()
         else:
