@@ -44,6 +44,20 @@ class OpenVpnManagement:
         return self._state
 
     def feed(self, line):
+        try:
+            return self._feed(line)
+        except (PermanentTunnelError, AuthorizationRejected):
+            # A caller must tear down the authenticated channel after any
+            # protocol error. Poison this machine too, so catching an error
+            # cannot accidentally resend cached credentials or report a stale
+            # CONNECTED state. Python strings cannot be reliably zeroed.
+            self._phase = 'failed'
+            if self._state not in ('auth-failed', 'fatal'):
+                self._state = 'failed'
+            self._management_password = self._username = self._password = None
+            raise
+
+    def _feed(self, line):
         if (type(line) is not str or len(line) > 4096 or '\x00' in line
                 or '\r' in line or '\n' in line):
             raise PermanentTunnelError('invalid OpenVPN management message')

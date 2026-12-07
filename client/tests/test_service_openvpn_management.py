@@ -67,3 +67,23 @@ def test_auth_failure_state_blocks_cached_credential_resend():
         machine.feed('>STATE:123,RECONNECTING,auth-failure,,,,')
     with pytest.raises(PermanentTunnelError):
         machine.feed(">PASSWORD:Need 'Auth' username/password")
+
+
+@pytest.mark.parametrize('bad', ['ERROR: failed', 'bad\nline', '>STATE:bad,CONNECTED,SUCCESS', '>FATAL:error'])
+def test_any_protocol_error_poisoned_and_forgets_cached_credentials(bad):
+    machine = ready('sensitive-user', 'sensitive-password')
+    machine.feed('>STATE:123,CONNECTED,SUCCESS,,,')
+    with pytest.raises(PermanentTunnelError) as exc:
+        machine.feed(bad)
+    assert 'sensitive' not in str(exc.value)
+    assert machine.state in ('failed', 'fatal')
+    assert machine._username is None and machine._password is None and machine._management_password is None
+    with pytest.raises(PermanentTunnelError):
+        machine.feed(">PASSWORD:Need 'Auth' username/password")
+
+
+def test_auth_rejection_forgets_cached_credentials():
+    machine = ready('user', 'sensitive-password')
+    with pytest.raises(AuthorizationRejected):
+        machine.feed(">PASSWORD:Verification Failed: 'Auth'")
+    assert machine.state == 'auth-failed' and machine._username is None and machine._password is None
