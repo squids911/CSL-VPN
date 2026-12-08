@@ -266,6 +266,7 @@ jobs:
           if (-not $setup) { throw "Setup.exe не собран" }
 
       - name: Проверка сохранения профиля при удалении Setup.exe
+        id: setup_preservation
         shell: pwsh
         run: ./scripts/smoke-setup-preserve.ps1
 
@@ -292,6 +293,19 @@ jobs:
       - name: WireGuard handshake двух локальных тестовых адаптеров (CI)
         shell: pwsh
         run: ./scripts/smoke-wireguard-loopback.ps1
+
+      # Diagnostic Setup only when its own preservation smoke passed but a
+      # later Windows gate failed. This does not change the failed run or
+      # qualify the installer for release; it is not available on main.
+      - name: Экспериментальный Setup после успешной проверки установки
+        if: failure() && github.ref == 'refs/heads/feature/windows-service' && steps.setup_preservation.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
+        with:
+          name: experimental-setup-only-not-release
+          path: packaging/windows/dist/CSL-VPN-Setup-*.exe
+          if-no-files-found: error
+          retention-days: 2
 
       - name: Артефакты
         uses: actions/upload-artifact@v6
