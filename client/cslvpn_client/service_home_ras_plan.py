@@ -51,7 +51,6 @@ def unresolved_blockers():
         'bounded-native-calls-and-fail-closed-cleanup',
         'crash-and-reboot-recovery',
         'administrator-confirmation-and-execution-mechanism',
-        'windows-vm-before-home',
     )
 
 

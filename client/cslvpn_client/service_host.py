@@ -20,8 +20,17 @@ def idle_worker(stop_event: threading.Event, ready) -> None:
     stop_event.wait()
 
 
-def dispatch(worker=idle_worker) -> int:
-    """Run under the Windows Service Control Manager, blocking until stopped."""
+def _service_identity(home_ras_test_id=None):
+    """Derive the private HOME test identity, never an arbitrary service name."""
+    if home_ras_test_id is None:
+        return SERVICE_NAME
+    from .service_home_ras_plan import make_plan
+    return make_plan(home_ras_test_id).service_name
+
+
+def dispatch(worker=idle_worker, *, _home_ras_test_id=None) -> int:
+    """Run under SCM. HOME identity support alone does not install or enable a test."""
+    service_name = _service_identity(_home_ras_test_id)
     import ctypes as c
     from ctypes import wintypes as w
 
@@ -84,7 +93,7 @@ def dispatch(worker=idle_worker) -> int:
     @MAIN
     def main(_argc, _argv):
         nonlocal handle
-        handle = register(SERVICE_NAME, control, None)
+        handle = register(service_name, control, None)
         if not handle:
             logging.error("RegisterServiceCtrlHandlerExW failed: %s", c.get_last_error())
             return
@@ -102,7 +111,7 @@ def dispatch(worker=idle_worker) -> int:
             set_status(1, code)  # STOPPED
 
     table = (ServiceTableEntry * 2)()
-    table[0] = ServiceTableEntry(SERVICE_NAME, main)
+    table[0] = ServiceTableEntry(service_name, main)
     table[1] = ServiceTableEntry(None, MAIN())
     if not dispatcher(table):
         error = c.get_last_error()

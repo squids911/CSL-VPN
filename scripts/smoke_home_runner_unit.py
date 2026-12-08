@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'client'))
 from cslvpn_client import service_ras_dial as ras
 from cslvpn_client import service_pipe
 from cslvpn_client.service_home_ras_plan import make_plan, require_actual_test_enabled, unresolved_blockers
+from cslvpn_client.service_home_ras_host import run_status_service
 from cslvpn_client.service_tunnels import TemporaryTunnelError
 from cslvpn_client.service_wireguard_auto import AutoEndpointPolicy
 from cslvpn_client.service_wireguard_probe import handshake_advanced
@@ -82,6 +83,17 @@ def main():
     assert plan.service_name != 'CslVpnClient' and plan.ras_entry == 'cslv-0123456789abcdef0123'
     assert service_pipe._pipe_identity() == (service_pipe.PIPE_NAME, 'CslVpnClient')
     assert service_pipe._pipe_identity(plan.test_id) == (plan.pipe_name, plan.service_name)
+    seen = []
+    def fake_dispatch(worker, **kwargs):
+        assert kwargs == {'_home_ras_test_id': plan.test_id}
+        worker(threading.Event(), lambda: seen.append('ready'))
+        return 0
+    def fake_pipe(_stop, **kwargs):
+        assert set(kwargs) == {'ready', '_home_ras_test_id'}
+        assert kwargs['_home_ras_test_id'] == plan.test_id
+        kwargs['ready']()
+    assert run_status_service(plan.test_id, _dispatch=fake_dispatch, _run_pipe=fake_pipe) == 0
+    assert seen == ['ready']
     try:
         service_pipe._query('set_server', _home_ras_test_id=plan.test_id)
     except ValueError:
