@@ -89,9 +89,24 @@ def _win():
     return kernel, advapi
 
 
+def _pipe_identity(home_ras_test_id=None):
+    """Derive both endpoints together; arbitrary paths or service names forbidden."""
+    if home_ras_test_id is None:
+        return PIPE_NAME, 'CslVpnClient'
+    from .service_home_ras_plan import make_plan
+    plan = make_plan(home_ras_test_id)
+    return plan.pipe_name, plan.service_name
+
+
 def run_pipe(stop: threading.Event, snapshot_provider=None, preferences=None, ready=None,
-             application=None, local_readers=False, _test_default_owner=False) -> None:
-    """Serve serial queries until stopped; no unbounded blocking calls."""
+             application=None, local_readers=False, _test_default_owner=False,
+             *, _home_ras_test_id=None) -> None:
+    """Serve serial queries until stopped; no unbounded blocking calls.
+
+    The private HOME namespace is groundwork only: this does not install a
+    service, authorize a test, isolate RAS, or supply a test-service host.
+    """
+    pipe_name, _service_name = _pipe_identity(_home_ras_test_id)
     kernel, advapi = _win()
     descriptor = c.c_void_p()
     sddl = PIPE_SDDL_LOCAL_READERS if local_readers else PIPE_SDDL
@@ -106,7 +121,7 @@ def run_pipe(stop: threading.Event, snapshot_provider=None, preferences=None, re
         sa = SecurityAttributes(c.sizeof(SecurityAttributes), descriptor, False)
         # DUPLEX | FIRST_PIPE_INSTANCE, MESSAGE | READMODE_MESSAGE | NOWAIT |
         # REJECT_REMOTE_CLIENTS. One instance with small bounded messages.
-        handle = kernel.CreateNamedPipeW(PIPE_NAME, 0x3 | 0x80000, 0x4 | 0x2 | 0x1 | 0x8,
+        handle = kernel.CreateNamedPipeW(pipe_name, 0x3 | 0x80000, 0x4 | 0x2 | 0x1 | 0x8,
                                          1, MAX_MESSAGE, MAX_MESSAGE, 0, c.byref(sa))
     finally:
         kernel.LocalFree(descriptor)
@@ -240,8 +255,9 @@ class TokenUser(c.Structure):
     _fields_ = [("user", SidAndAttributes)]
 
 
-def _verify_server(handle, kernel, advapi) -> None:
+def _verify_server(handle, kernel, advapi, *, _home_ras_test_id=None) -> None:
     """Fail closed before sending any request to an unverified pipe server."""
+    _pipe_name, service_name = _pipe_identity(_home_ras_test_id)
     pid = w.DWORD()
     if not kernel.GetNamedPipeServerProcessId(handle, c.byref(pid)) or not pid.value:
         raise OSError(c.get_last_error(), "cannot identify service pipe server")
@@ -249,7 +265,7 @@ def _verify_server(handle, kernel, advapi) -> None:
     if not manager:
         raise OSError(c.get_last_error(), "cannot query service manager")
     try:
-        service = advapi.OpenServiceW(manager, "CslVpnClient", 0x4)  # SERVICE_QUERY_STATUS
+        service = advapi.OpenServiceW(manager, service_name, 0x4)  # SERVICE_QUERY_STATUS
         if not service:
             raise OSError(c.get_last_error(), "cannot query service")
         try:
@@ -298,24 +314,31 @@ def _verify_pipe_owner(handle, kernel, advapi) -> None:
 
 
 def _query(method: str, timeout: float = 3.0, changes=None, *, slug=None, enabled=None,
-           job_id=None, server=None, protocol=None, enrollment=None) -> dict:
-    """Query an authenticated local service. Call outside the GUI thread."""
+           job_id=None, server=None, protocol=None, enrollment=None, _home_ras_test_id=None) -> dict:
+    """Query an authenticated local service. Call outside the GUI thread.
+
+    A private test identity only permits the non-mutating status request.
+    """
+    if _home_ras_test_id is not None and (method != 'status' or changes is not None
+            or any(value is not None for value in (slug, enabled, job_id, server, protocol, enrollment))):
+        raise ValueError('HOME test pipe only permits status')
+    pipe_name, _service_name = _pipe_identity(_home_ras_test_id)
     kernel, advapi = _win()
     deadline = time.monotonic() + max(0.1, min(timeout, 10.0))
     invalid = c.c_void_p(-1).value
     while True:
         # Only identity-level impersonation is needed by the service. A fake
         # pipe cannot borrow the client's privileges before verification.
-        handle = kernel.CreateFileW(PIPE_NAME, PIPE_CLIENT_ACCESS, 0, None, 3,
+        handle = kernel.CreateFileW(pipe_name, PIPE_CLIENT_ACCESS, 0, None, 3,
                                     0x00100000 | 0x00010000, None)  # SQOS | IDENTIFICATION
         if handle != invalid:
             break
         error = c.get_last_error()
         if error != 231 or time.monotonic() >= deadline:  # ERROR_PIPE_BUSY
             raise OSError(error, "service unavailable or access denied")
-        kernel.WaitNamedPipeW(PIPE_NAME, max(1, min(100, int((deadline - time.monotonic()) * 1000))))
+        kernel.WaitNamedPipeW(pipe_name, max(1, min(100, int((deadline - time.monotonic()) * 1000))))
     try:
-        _verify_server(handle, kernel, advapi)
+        _verify_server(handle, kernel, advapi, _home_ras_test_id=_home_ras_test_id)
         mode = w.DWORD(0x2 | 0x1)  # PIPE_READMODE_MESSAGE | PIPE_NOWAIT
         if not kernel.SetNamedPipeHandleState(handle, c.byref(mode), None, None):
             raise OSError(c.get_last_error(), "cannot configure service pipe")

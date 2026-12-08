@@ -12,6 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'client'))
 from cslvpn_client import service_ras_dial as ras
+from cslvpn_client import service_pipe
 from cslvpn_client.service_home_ras_plan import make_plan, require_actual_test_enabled, unresolved_blockers
 from cslvpn_client.service_tunnels import TemporaryTunnelError
 from cslvpn_client.service_wireguard_auto import AutoEndpointPolicy
@@ -79,6 +80,14 @@ def main():
 
     plan = make_plan('0123456789abcdef0123456789abcdef')
     assert plan.service_name != 'CslVpnClient' and plan.ras_entry == 'cslv-0123456789abcdef0123'
+    assert service_pipe._pipe_identity() == (service_pipe.PIPE_NAME, 'CslVpnClient')
+    assert service_pipe._pipe_identity(plan.test_id) == (plan.pipe_name, plan.service_name)
+    try:
+        service_pipe._query('set_server', _home_ras_test_id=plan.test_id)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('mutating request allowed on HOME test pipe')
     assert 'isolated-phonebook-identity-and-cross-process-lock' in unresolved_blockers()
     try:
         require_actual_test_enabled()
