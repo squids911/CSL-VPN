@@ -163,3 +163,34 @@ from all crash and RAS ownership states. Do not use the tray status as proof of
 VPN availability. Fake-driver unit/GUI tests cannot establish real Windows tray,
 sleep, network roaming, handshake, traffic, or WORK/HOME behavior. These remain
 release gates together with the existing protocol and RAS requirements.
+
+### Disposable CI RAS cleanup observations
+
+The application-level RAS smoke uses fake profiles and an SSTP loopback TCP
+listener, not a VPN server. After IPC disconnect, terminal `error` and `blocked`
+are accepted alongside `idle` only when `desired` is false: the tunnel
+controller's inactive contract requires that it hold no handle. `connecting`,
+`disconnecting`, `cleanup` and `retrying` do not qualify. Shutdown still must
+complete and the RAS ownership journal must be empty; changing the expected UI
+state does not authorize dropping a handle or bypass that check. Fake-driver
+unit tests cover these controller invariants, not OS behavior.
+
+A previous run timed out at `disconnect` with SSTP `disconnecting`; that is not
+explained by the separate inactive-error assertion. Disposable CI-only tracing
+now records fixed numeric operation stages and return codes for each test RAS
+session, without logging identities, credentials, handle values or exception
+text. It does not issue extra native status calls; a stuck stage is a hint, not
+a proof of which underlying Windows component is responsible. Consecutive
+successful CI runs do not prove the intermittent condition fixed.
+
+Microsoft documents that a non-null `RasDial` handle requires `RasHangUp` even
+after an error, and recommends waiting for `RasGetConnectStatus` to return
+`ERROR_INVALID_HANDLE` after hangup. Here an initially invalid status has been
+observed before a later valid status, so an isolated invalid result without
+established lifecycle evidence cannot be treated as proof of cleanup. See
+https://learn.microsoft.com/en-us/windows/win32/rras/disconnecting and
+https://learn.microsoft.com/en-us/windows/win32/api/ras/nf-ras-rashangupa.
+The journal continues to block unknown ownership across a crash, and native
+RAS calls may themselves block despite Python polling deadlines. These and
+phonebook ACL/identity races remain release blockers; no production RAS
+recovery guarantee is implied by the CI smoke.

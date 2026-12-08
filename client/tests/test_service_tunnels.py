@@ -88,6 +88,7 @@ def test_authorization_denial_blocks_retries_until_explicit_request():
     try:
         wait_for(lambda: ctl.status('office')['state'] == 'blocked')
         assert ctl.status('office')['desired'] is False
+        assert ctl.inactive('office')
         time.sleep(.05)
         assert len(driver.started) == 1 and 'secret' not in str(ctl.status('office'))
         ctl.set_desired('office', True)
@@ -112,6 +113,7 @@ def test_temporary_failure_retries_but_permanent_failure_does_not():
         time.sleep(.05)
         assert driver.started.count('transient') == 2
         assert driver.started.count('permanent') == 1
+        assert ctl.status('permanent')['desired'] is False and ctl.inactive('permanent')
         assert 'private-key' not in str(ctl.status('permanent'))
     finally:
         assert ctl.close(2)
@@ -148,6 +150,27 @@ def test_cleanup_failure_keeps_handle_and_blocks_new_connection_until_removed():
         wait_for(lambda: ctl.status('office')['state'] == 'idle')
         assert driver.attempts == 2 and len(driver.disconnected) == 1
     finally:
+        assert ctl.close(2)
+
+
+def test_cleanup_in_progress_is_not_inactive_even_after_manual_disconnect():
+    entered, gate = threading.Event(), threading.Event()
+    class SlowDown(Driver):
+        def disconnect(self, slug, handle):
+            entered.set()
+            gate.wait(2)
+            super().disconnect(slug, handle)
+    ctl = TunnelController({'office': True}, SlowDown(), health_interval=10)
+    try:
+        wait_for(lambda: ctl.status('office')['state'] == 'connected')
+        ctl.set_desired('office', False)
+        assert entered.wait(1)
+        assert ctl.status('office') == {'state': 'disconnecting', 'desired': False}
+        assert not ctl.inactive('office')
+        gate.set()
+        wait_for(lambda: ctl.inactive('office'))
+    finally:
+        gate.set()
         assert ctl.close(2)
 
 
