@@ -48,6 +48,7 @@ class _Network:
     after_cleanup_retry: bool = False
     after_cleanup_error: bool = False
     after_cleanup_blocked: bool = False
+    recovery_retry: bool = False
     cancel: threading.Event = field(default_factory=threading.Event)
     retry_at: float = 0.0
     attempts: int = 0
@@ -168,6 +169,7 @@ class TunnelController:
                 state.after_cleanup_retry = False
                 state.after_cleanup_error = False
                 state.after_cleanup_blocked = False
+                state.recovery_retry = False
                 state.phase = 'connecting' if desired else ('disconnecting' if state.handle or state.phase == 'connecting' else 'idle')
             self._condition.notify_all()
             return {'state': state.phase, 'desired': state.desired}
@@ -179,6 +181,21 @@ class TunnelController:
             if self._closed:
                 raise RuntimeError('controller closed')
             self._auto_reconnect = enabled
+            if not enabled:
+                for state in self._states.values():
+                    # Cleanup must still finish even if reconnection is disabled.
+                    if state.after_cleanup_retry:
+                        state.after_cleanup_retry = False
+                        state.after_cleanup_error = True
+                    # Stop an automatic recovery waiting for its retry deadline.
+                    # A connect already in progress is allowed to complete; on
+                    # failure it will not schedule another automatic retry.
+                    if state.recovery_retry and state.phase == 'retrying' and state.handle is None:
+                        state.desired = False
+                        state.phase = 'error'
+                        state.retry_at = 0.0
+                        state.recovery_retry = False
+            self._condition.notify_all()
 
     def close(self, timeout=None):
         """Cancel, disconnect and join. False means work is still in flight.
@@ -287,7 +304,12 @@ class TunnelController:
                         state.desired = False
                         state.phase = 'blocked'
                     elif isinstance(exc, TemporaryTunnelError):
-                        self._retry(state)
+                        if state.recovery_retry and not self._auto_reconnect:
+                            state.desired = False
+                            state.recovery_retry = False
+                            state.phase = 'error'
+                        else:
+                            self._retry(state)
                     else:
                         state.desired = False
                         state.phase = 'error'
@@ -306,6 +328,7 @@ class TunnelController:
                         state.phase = 'connected'
                         state.attempts = 0
                         state.retry_at = 0.0
+                        state.recovery_retry = False
                 elif action == 'disconnect':
                     state.handle = None
                     state.handle_generation = -1
@@ -320,6 +343,7 @@ class TunnelController:
                         state.phase = 'error'
                     elif state.after_cleanup_retry and state.desired and not self._closed:
                         state.after_cleanup_retry = False
+                        state.recovery_retry = True
                         self._retry(state)
                     else:
                         state.attempts = 0

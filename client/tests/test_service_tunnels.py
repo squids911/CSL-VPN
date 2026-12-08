@@ -316,3 +316,73 @@ def test_cli_control_only_via_service(monkeypatch, capsys):
     assert cli.main(['connect', '--protocol', 'l2tp-ipsec']) == 2
     assert cli.main(['--json', 'status']) == 0
     assert '"state": "connected"' in capsys.readouterr().out
+
+
+def test_disabling_auto_reconnect_cancels_waiting_recovery_but_not_manual_connect():
+    driver = Driver()
+    ctl = TunnelController({'office': True}, driver, delays=(.4,), health_interval=.01)
+    try:
+        wait_for(lambda: ctl.status('office')['state'] == 'connected')
+        driver.alive_value = False
+        wait_for(lambda: ctl.status('office')['state'] == 'retrying')
+        ctl.set_auto_reconnect(False)
+        assert ctl.status('office') == {'state': 'error', 'desired': False}
+        driver.alive_value = True
+        time.sleep(.45)
+        assert len(driver.started) == 1
+        ctl.set_desired('office', True)
+        wait_for(lambda: ctl.status('office')['state'] == 'connected')
+        assert len(driver.started) == 2
+    finally:
+        assert ctl.close(2)
+
+
+def test_disabling_auto_reconnect_during_cleanup_still_removes_owned_handle():
+    entered, gate = threading.Event(), threading.Event()
+    class SlowDown(Driver):
+        def disconnect(self, slug, handle):
+            entered.set()
+            gate.wait(2)
+            super().disconnect(slug, handle)
+    driver = SlowDown()
+    ctl = TunnelController({'office': True}, driver, delays=(.01,), health_interval=.01)
+    try:
+        wait_for(lambda: ctl.status('office')['state'] == 'connected')
+        driver.alive_value = False
+        assert entered.wait(1)
+        ctl.set_auto_reconnect(False)
+        gate.set()
+        wait_for(lambda: ctl.status('office')['state'] == 'error')
+        assert len(driver.disconnected) == 1 and len(driver.started) == 1
+        assert ctl.status('office')['desired'] is False
+    finally:
+        gate.set()
+        assert ctl.close(2)
+
+
+def test_disabling_auto_reconnect_during_retry_in_flight_blocks_next_retry():
+    entered, gate = threading.Event(), threading.Event()
+    class SlowRetry(Driver):
+        def connect(self, slug, cancel):
+            self.started.append(slug)
+            if len(self.started) == 2:
+                entered.set()
+                gate.wait(2)
+                raise TemporaryTunnelError('network unavailable')
+            return object()
+    driver = SlowRetry()
+    ctl = TunnelController({'office': True}, driver, delays=(.02,), health_interval=.01)
+    try:
+        wait_for(lambda: ctl.status('office')['state'] == 'connected')
+        driver.alive_value = False
+        assert entered.wait(1)
+        ctl.set_auto_reconnect(False)
+        gate.set()
+        wait_for(lambda: ctl.status('office')['state'] == 'error')
+        time.sleep(.06)
+        assert len(driver.started) == 2
+        assert len(driver.disconnected) == 1
+        assert ctl.status('office')['desired'] is False
+    finally:
+        gate.set()
+        assert ctl.close(2)

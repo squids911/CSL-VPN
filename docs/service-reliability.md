@@ -1,0 +1,39 @@
+# Experimental Windows service: status and reliability
+
+These changes are limited to the experimental service branch and are not a
+released client. They do not change the production VPN or prove connectivity.
+
+## Status and diagnostics
+
+The service window can copy an allowlisted diagnostic summary. It contains no
+profile names, network addresses, server URLs, credentials, configs, exception
+text or logs. It reports tunnel lifecycle state and explicitly says that server
+reachability, WireGuard handshake and packet flow have not been checked.
+
+When a system tray is available, the experimental UI has an icon and menu to
+open or exit the UI. Exit does not stop the service or disconnect a tunnel.
+Close hides the window only when the service-provided minimize preference is on;
+without a working tray, it closes normally. Preferences belong to the service.
+The tooltip indicates an unverified running tunnel, not a verified connection.
+Warnings are limited to state transitions and throttled; no notifications are
+sent if settings are unavailable or disabled. Missing/partial service state is
+shown as unknown.
+
+## Reconnection and limitations
+
+The tunnel controller serializes operations per network and cleans up an owned
+handle before a retry. Disabling auto-reconnect stops a queued recovery attempt
+and prevents subsequent automatic retries after an in-flight recovery failure;
+it never skips mandatory cleanup. A connection already in progress may finish.
+Explicit manual connect remains possible. Startup autoconnect settings take
+effect when the service next starts; manual disconnect is retained only until
+that restart.
+
+Current Windows WireGuard health checks inspect service state, not a fresh
+handshake or traffic. An apparently running tunnel may have no usable network.
+There is no integrated physical-network change/sleep-resume provider, trusted
+handshake probe, production automatic endpoint selection or verified recovery
+from all crash and RAS ownership states. Do not use the tray status as proof of
+VPN availability. Fake-driver unit/GUI tests cannot establish real Windows tray,
+sleep, network roaming, handshake, traffic, or WORK/HOME behavior. These remain
+release gates together with the existing protocol and RAS requirements.

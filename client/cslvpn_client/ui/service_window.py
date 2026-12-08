@@ -9,10 +9,14 @@ import time
 
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit,
-                               QMessageBox, QPushButton, QScrollArea, QVBoxLayout, QWidget)
+                               QMenu, QMessageBox, QPushButton, QScrollArea, QSystemTrayIcon,
+                               QVBoxLayout, QWidget)
 
 from ..service_diagnostics import diagnostic_report
+from ..service_preferences import validate as validate_preferences
+from ..service_tray_status import tray_summary
 from ..service_pipe import (get_service_app_settings, query_application_snapshot,
+                            set_service_preferences,
                             set_service_app_settings, set_service_network_auto_connect,
                             start_service_discovery, service_discovery_status,
                             get_service_server, set_service_server, set_service_network_office,
@@ -42,6 +46,11 @@ class ServiceWindow(QWidget):
         self._polling_tunnels = False
         self._diagnosing = False
         self._busy = False
+        self._preferences = None
+        self._tray_category = None
+        self._last_notification = None
+        self._really_quit = False
+        self.tray = None
         self._server_change_allowed = False
         self._enrollment_supported = False
         self._enrollment_clear = False
@@ -70,11 +79,18 @@ class ServiceWindow(QWidget):
         server_row.addWidget(self.server_input)
         server_row.addWidget(self.server_button)
         layout.addLayout(server_row)
-        self.auto_connect = QCheckBox('Автоматически подключать сети')
+        self.auto_connect = QCheckBox('Автоматически подключать сети при запуске службы')
         self.auto_reconnect = QCheckBox('Переподключаться при обрыве')
         layout.addWidget(self.auto_connect)
         layout.addWidget(self.auto_reconnect)
-        layout.addWidget(QLabel('Автоподключение отдельных сетей:'))
+        self.notifications = QCheckBox('Уведомлять о проблемах подключения')
+        self.minimize_to_tray = QCheckBox('Сворачивать окно в трей')
+        self.preferences_button = QPushButton('Сохранить настройки трея')
+        self.preferences_button.clicked.connect(self.save_preferences)
+        layout.addWidget(self.notifications)
+        layout.addWidget(self.minimize_to_tray)
+        layout.addWidget(self.preferences_button)
+        layout.addWidget(QLabel('Автоподключение отдельных сетей (при следующем запуске службы):'))
         self.network_layout = QVBoxLayout()
         layout.addLayout(self.network_layout)
         self.save_button = QPushButton('Сохранить')
@@ -116,6 +132,7 @@ class ServiceWindow(QWidget):
         self.discover_button.clicked.connect(self.discover)
         self.save_button.clicked.connect(self.save)
         self.refresh_button.clicked.connect(self.refresh)
+        self._build_tray()
         self._enable(False)
         self._tunnel_timer = QTimer(self)
         self._tunnel_timer.setInterval(2000)
@@ -126,6 +143,10 @@ class ServiceWindow(QWidget):
     def _enable(self, enabled):
         self.auto_connect.setEnabled(enabled)
         self.auto_reconnect.setEnabled(enabled)
+        prefs_enabled = enabled and self._preferences is not None
+        self.notifications.setEnabled(prefs_enabled)
+        self.minimize_to_tray.setEnabled(prefs_enabled and self.tray is not None)
+        self.preferences_button.setEnabled(prefs_enabled)
         self.save_button.setEnabled(enabled)
         self.refresh_button.setEnabled(enabled)
         self.discover_button.setEnabled(enabled)
@@ -153,6 +174,82 @@ class ServiceWindow(QWidget):
             mode.setEnabled(enabled)
             host.setEnabled(enabled and mode.isChecked())
             button.setEnabled(enabled)
+
+    def _build_tray(self):
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        from .window import make_icon
+        self.tray = QSystemTrayIcon(make_icon('off'), self)
+        menu = QMenu(self)
+        menu.addAction('Открыть окно', self._show_from_tray)
+        menu.addSeparator()
+        menu.addAction('Выход из интерфейса', self._quit_from_tray)
+        self.tray.setContextMenu(menu)
+        self.tray.setToolTip('CSL-VPN — состояние службы неизвестно')
+        self.tray.activated.connect(self._tray_activated)
+        self.tray.show()
+
+    def _tray_activated(self, reason):
+        if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
+            self._show_from_tray()
+
+    def _show_from_tray(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def _quit_from_tray(self):
+        # This closes only the UI: it must not disconnect or stop the service.
+        self._really_quit = True
+        self.close()
+
+    def _apply_snapshot_preferences(self, snapshot):
+        try:
+            prefs = validate_preferences(snapshot.get('preferences'))
+        except (AttributeError, ValueError, TypeError):
+            self._preferences = None
+            return
+        self._preferences = prefs
+        self.notifications.setChecked(prefs['notifications'])
+        self.minimize_to_tray.setChecked(prefs['minimize_to_tray'])
+
+    def _update_tray(self, snapshot):
+        category, icon, tooltip = tray_summary(snapshot)
+        previous, self._tray_category = self._tray_category, category
+        if self.tray is None:
+            return
+        from .window import make_icon
+        self.tray.setIcon(make_icon(icon))
+        self.tray.setToolTip(tooltip)
+        now = time.monotonic()
+        if (previous is not None and previous not in {'problem', 'unknown'}
+                and category in {'problem', 'unknown'} and self._preferences is not None
+                and self._preferences['notifications']
+                and (self._last_notification is None or now - self._last_notification >= 60)):
+            self._last_notification = now
+            self.tray.showMessage('CSL-VPN', tooltip.removeprefix('CSL-VPN — '),
+                                  QSystemTrayIcon.MessageIcon.Warning, 5000)
+
+    def save_preferences(self):
+        if self._closed or self._busy or self._preferences is None:
+            return
+        values = {'notifications': self.notifications.isChecked(),
+                  'minimize_to_tray': (self.minimize_to_tray.isChecked() if self.tray is not None
+                                       else self._preferences['minimize_to_tray'])}
+        changes = {key: value for key, value in values.items() if value != self._preferences[key]}
+        if not changes:
+            return
+        self._busy = True
+        self._enable(False)
+        self.status.setText('Сохранение настроек трея…')
+        def done(prefs):
+            if self._closed:
+                return
+            self._busy = False
+            self._apply_snapshot_preferences({'preferences': prefs})
+            self._enable(self._baseline is not None)
+            self.status.setText('Настройки трея сохранены службой.')
+        run_async(set_service_preferences, changes, invoker=self.invoker, on_done=done, on_error=self._failed)
 
     def copy_diagnostics(self):
         if self._closed or self._diagnosing:
@@ -207,6 +304,8 @@ class ServiceWindow(QWidget):
             if self._closed:
                 return
             snapshot, settings, server, supported, recovery, self._remove_supported, self._tunnel_supported = result
+            self._apply_snapshot_preferences(snapshot)
+            self._update_tray(snapshot)
             self._enrollment_supported = supported
             self._enrollment_clear = bool(supported and recovery.get('state') == 'clear')
             self._enrollment_saved = bool(supported and recovery.get('state') == 'saved')
@@ -556,13 +655,14 @@ class ServiceWindow(QWidget):
                   on_done=done, on_error=self._failed)
 
     def _poll_tunnel_status(self):
-        if self._closed or self._busy or self._polling_tunnels or not self._tunnel_controls:
+        if self._closed or self._busy or self._polling_tunnels or (not self._tunnel_controls and self.tray is None):
             return
         self._polling_tunnels = True
         def done(snapshot):
             self._polling_tunnels = False
             if self._closed:
                 return
+            self._update_tray(snapshot)
             networks = snapshot.get('networks', []) if type(snapshot) is dict else []
             if type(networks) is not list:
                 return
@@ -572,6 +672,7 @@ class ServiceWindow(QWidget):
         def failed(_error):
             self._polling_tunnels = False
             if not self._closed:
+                self._update_tray(None)
                 for label, button in self._tunnel_controls.values():
                     label.setText('Состояние службы недоступно')
                     button.setEnabled(False)
@@ -674,10 +775,19 @@ class ServiceWindow(QWidget):
         if not self._closed:
             self._busy = False
             self._baseline = None
+            self._update_tray(None)
             self.status.setText('Служба недоступна или отказала в доступе.')
             self._enable(False)
             self.refresh_button.setEnabled(True)
 
     def closeEvent(self, event):  # noqa: N802
+        if (not self._really_quit and self.tray is not None and self._preferences is not None
+                and self._preferences['minimize_to_tray']):
+            event.ignore()
+            self.hide()
+            return
         self._closed = True
+        self._tunnel_timer.stop()
+        if self.tray is not None:
+            self.tray.hide()
         event.accept()

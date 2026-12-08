@@ -50,6 +50,50 @@ assert 'недоступна или отказала' in report and 'secret-toke
 ui.query_application_snapshot = original_snapshot
 button.click()
 assert commands == [('office', True), ('office', False)]
+
+# Simulate the platform tray: no real desktop, VPN, or Windows notifications.
+class FakeTray:
+    def __init__(self): self.tips, self.messages, self.hidden = [], [], False
+    def setIcon(self, icon): pass
+    def setToolTip(self, text): self.tips.append(text)
+    def showMessage(self, *args): self.messages.append(args)
+    def hide(self): self.hidden = True
+tray = FakeTray()
+window.tray = tray
+window._apply_snapshot_preferences({'preferences': {'notifications': True, 'minimize_to_tray': True}})
+window._enable(True)
+saved_preferences = []
+def save_preferences(changes):
+    saved_preferences.append(changes)
+    return {'notifications': changes.get('notifications', True), 'minimize_to_tray': True}
+ui.set_service_preferences = save_preferences
+window.notifications.setChecked(False)
+window.preferences_button.click()
+assert saved_preferences == [{'notifications': False}] and window._preferences['notifications'] is False
+window.notifications.setChecked(True)
+window.preferences_button.click()
+assert saved_preferences[-1] == {'notifications': True} and window._preferences['notifications'] is True
+window._update_tray(original_snapshot())
+assert 'не проверен' in tray.tips[-1] or 'отключение' in tray.tips[-1]
+state.update(state='connected', desired=True)
+window._update_tray(original_snapshot())
+assert 'handshake не проверен' in tray.tips[-1]
+state.update(state='retrying', desired=True)
+window._update_tray(original_snapshot())
+assert len(tray.messages) == 1
+window._update_tray(original_snapshot())
+assert len(tray.messages) == 1
+state.update(state='connected', desired=True)
+window._update_tray(original_snapshot())
+window._last_notification = None
+window._preferences['notifications'] = False
+state.update(state='error', desired=False)
+window._update_tray(original_snapshot())
+assert len(tray.messages) == 1  # disabled preference suppresses warnings
 window.close()
+assert not window._closed  # minimise to tray; service remains untouched
+window._quit_from_tray()
+assert window._closed and tray.hidden
+assert commands == [('office', True), ('office', False)]
 app.processEvents()
-print('Service tunnel GUI control with simulated driver: OK')
+print('Service tunnel and tray GUI with simulated driver: OK')
