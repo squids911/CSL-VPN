@@ -1,0 +1,82 @@
+"""HOME runner: pure simulated checks only, no OS/network/profile operations.
+
+This deliberately exercises production decision code with an injected fake RAS
+API. It is not evidence of a real Windows RAS call, handshake, or VPN traffic.
+"""
+from __future__ import annotations
+
+import ctypes as c
+import sys
+import threading
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'client'))
+from cslvpn_client import service_ras_dial as ras
+from cslvpn_client.service_tunnels import TemporaryTunnelError
+from cslvpn_client.service_wireguard_auto import AutoEndpointPolicy
+from cslvpn_client.service_wireguard_probe import handshake_advanced
+
+
+class FakeRas:
+    def __init__(self):
+        self.invalid = False
+        self.hangs = 0
+
+    def RasDialW(self, extension, book, params, kind, notifier, out):
+        assert kind == 2 and bool(notifier)
+        c.cast(out, c.POINTER(ras.w.HANDLE)).contents.value = 123
+        return 0
+
+    def RasGetConnectStatusW(self, handle, out):
+        if self.invalid:
+            return ras._INVALID_HANDLE
+        value = c.cast(out, c.POINTER(ras._Status)).contents
+        value.state, value.error = ras._CONNECTED, 0
+        return 0
+
+    def RasHangUpW(self, handle):
+        self.hangs += 1
+        self.invalid = True
+        return 0
+
+
+def main():
+    api = FakeRas()
+    session = ras.RasDialSession(api).start('CI-only.pbk', 'cslv-' + 'a' * 20, 'fake', 'fake')
+    session.wait_connected(threading.Event(), timeout=1)
+    session.close(timeout=1)
+    assert session.closed() and api.hangs == 1
+
+    # An initially invalid status remains ambiguous after a successful hang-up.
+    api = FakeRas()
+    session = ras.RasDialSession(api).start('CI-only.pbk', 'cslv-' + 'b' * 20, 'fake', 'fake')
+    api.invalid = True
+    try:
+        session.close(timeout=.01)
+    except TemporaryTunnelError:
+        pass
+    else:
+        raise AssertionError('unobserved RAS handle was incorrectly released')
+    assert not session.closed() and api.hangs == 1
+    api.invalid = False
+    assert session._status() is not None
+    api.invalid = True
+    session.close(timeout=1)
+    assert session.closed() and api.hangs == 1
+
+    policy = AutoEndpointPolicy(trial_seconds=2)
+    public = policy.start(0)
+    assert policy.observe(public, 1, 'sent') is None
+    assert policy.observe(public, 3, 'unknown') is None
+    office = policy.observe(public, 4, 'no_handshake')
+    assert office.endpoint == 'office'
+    assert policy.observe(public, 5, 'verified') is None
+    policy.observe(office, 6, 'verified')
+    assert policy.phase == 'connected'
+    assert handshake_advanced(12, 12) == 'unknown'
+    assert handshake_advanced(12, 13) == 'advanced'
+    print('HOME pure simulated RAS ownership and WireGuard policy: OK; no real VPN tested')
+
+
+if __name__ == '__main__':
+    main()

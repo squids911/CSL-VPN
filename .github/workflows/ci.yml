@@ -43,6 +43,35 @@ jobs:
           Write-Host "::notice::HOME read-only check: service=$state; runner_admin=$admin"
           Write-Host 'No profile, VPN, registry, credentials or network configuration were read or modified.'
 
+  home-pure-tests:
+    name: Логика RAS и WireGuard на HOME (имитация)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.home_readonly == true }}
+    runs-on: [self-hosted, Windows, X64, cslvpn-home-readonly]
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      # Isolated per-run checkout. Never clean an existing workspace, and do
+      # not persist the GitHub credential in the checked-out configuration.
+      - uses: actions/checkout@v6
+        with:
+          path: home-unit-${{ github.run_id }}
+          clean: false
+          persist-credentials: false
+      - name: Проверка без реальных вызовов RAS и VPN
+        shell: powershell
+        working-directory: home-unit-${{ github.run_id }}
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          PYTHONNOUSERSITE: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $python = Get-Command python.exe -ErrorAction SilentlyContinue
+          if ($null -eq $python) { throw 'Python 3.10+ is required; no software was installed' }
+          & $python.Source -B scripts/smoke_home_runner_unit.py
+          if ($LASTEXITCODE -ne 0) { throw 'Pure simulated RAS/WireGuard check failed' }
+          Write-Host '::notice::HOME simulated RAS/WireGuard checks passed; no real VPN tested'
+
   # ---------------------------------------------------------------------------
   # Сервер + клиент: тесты, проверки скриптов и кодировок.
   # Клиентские тесты работают против живого сервера — поднимаем его здесь же
