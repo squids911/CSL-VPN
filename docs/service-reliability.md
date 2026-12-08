@@ -79,6 +79,20 @@ switching and is not a production release. The ordinary migration path remains
 fail-closed; choosing the clean task is not administrator approval of legacy
 contents. No ACLs of the legacy directory are changed.
 
+The currently deployed server code associates an enrollment with the pair
+(network, device ID). An ordinary repeat enrollment from the same machine uses
+its stable machine-derived device ID and normally returns the existing member,
+not a new device. Creating a distinct member would require a distinct persisted
+identity; the client currently stores only one profile per network slug and
+rejects repeat enrollment before issuing a request. Merely removing that check
+is unsafe: the V1 pending-enrollment journal does not identify an old versus a
+new member, and its recovery logic could mistake the existing profile for the
+newly committed one. A future replacement workflow must preserve the previous
+profile securely, bind intent and recovery to the new identity, handle an
+ambiguous server response without blind retry, and explicitly handle the active
+tunnel. No such workflow is enabled yet. Server tests use isolated data; they
+do not change or prove the current contents of any production member database.
+
 `service_legacy_migration.prepare_legacy_candidate` is an **inactive** first
 building block: it parses a single already-captured bounded byte snapshot and
 checks service-store field types, without changing files or registry. It does

@@ -402,3 +402,25 @@ def test_unsupported_protocol_is_rejected_before_enrollment_intent_or_api(monkey
         assert journal_backend.value is None and not app._core.state.networks
     finally:
         app.close()
+
+
+def test_repeat_registration_is_blocked_before_intent_or_network_and_preserves_old_profile(monkeypatch):
+    from cslvpn_client.service_profile import _encode
+    from cslvpn_client.settings import ClientState, NetworkProfile
+    old = ClientState(server='https://example.test')
+    old.networks['office'] = NetworkProfile(slug='office', member_id=23, agent_token='fake-old-token',
+                                           configs={'wireguard': {'config': 'fake-old-private-key'}})
+    original = _encode(old)
+    profile_backend, journal_backend = ProfileBackend(), Backend()
+    profile_backend.value = original
+    app, _, _ = new_app(profile_backend, journal_backend)
+    monkeypatch.setattr('cslvpn_client.service_runtime._service_api',
+                        lambda *args, **kwargs: pytest.fail('repeat registration must not send a request'))
+    try:
+        with pytest.raises(RuntimeError, match='network unavailable'):
+            app.start_enrollment('office', 'wireguard', '', '', '')
+        assert journal_backend.value is None
+        assert profile_backend.value == original
+        assert app._store.read().networks['office'].member_id == 23
+    finally:
+        app.close()

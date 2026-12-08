@@ -90,7 +90,20 @@ class TestPublicApi:
                    "master_password": PW}
         a = client.post("/api/v1/enroll", json=payload).json()
         b = client.post("/api/v1/enroll", json=payload).json()
+        assert a["member_id"] == b["member_id"]
         assert a["vpn_ip"] == b["vpn_ip"]
+
+    def test_distinct_device_identity_creates_another_network_member(self, client, db):
+        # Isolated test database only. Reusing the machine identity must not be
+        # presented as creating a distinct device; a separate identity does.
+        net = _open_network(db)
+        payload = {"network_slug": net.slug, "hostname": "same-machine",
+                   "device_id": "test-distinct-device-one", "master_password": PW}
+        first = client.post("/api/v1/enroll", json=payload)
+        second = client.post("/api/v1/enroll", json={**payload, "device_id": "test-distinct-device-two"})
+        assert first.status_code == second.status_code == 200
+        assert first.json()["member_id"] != second.json()["member_id"]
+        assert first.json()["vpn_ip"] != second.json()["vpn_ip"]
 
     def test_heartbeat_and_me(self, client, db):
         net = _open_network(db)
