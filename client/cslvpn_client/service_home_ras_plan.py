@@ -34,7 +34,7 @@ def make_plan(test_id=None):
         test_id=test_id,
         service_name='CslVpnHomeRasTest-' + test_id,
         pipe_name=r'\\.\pipe\CSL-VPN-Home-RAS-Test-' + test_id,
-        journal_path='SOFTWARE\\CSL\\VPN-Home-RAS-Tests\\' + test_id + r'\Ownership',
+        journal_path='systemprofile/CSL-VPN-Home-RAS/' + test_id + '/ownership.bin',
         # RAS naming accepts 20 hex digits; collision checks remain mandatory.
         ras_entry='cslv-' + test_id[:20],
     )

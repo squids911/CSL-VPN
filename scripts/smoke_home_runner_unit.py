@@ -16,6 +16,7 @@ from cslvpn_client import service_pipe
 from cslvpn_client.service_home_ras_plan import make_plan, require_actual_test_enabled, unresolved_blockers
 from cslvpn_client.service_home_ras_host import run_status_service
 from cslvpn_client.service_home_ras_attempt import HomeRasAttempt
+from cslvpn_client.service_home_ras_journal import HomeRasJournal
 from cslvpn_client.service_tunnels import TemporaryTunnelError
 from cslvpn_client.service_wireguard_auto import AutoEndpointPolicy
 from cslvpn_client.service_wireguard_probe import handshake_advanced
@@ -108,6 +109,27 @@ def main():
     assert attempt.close()['state'] == 'cleanup-required'
     owned.fail_close = False
     assert attempt.close()['state'] == 'finished'
+    class FakeJournalFile:
+        def __init__(self): self.raw, self.flushed, self.closed = None, 0, False
+        def read(self): return self.raw
+        def write_durable(self, raw): self.raw, self.flushed = raw, self.flushed + 1
+        def close(self): self.closed = True
+    journal_file = FakeJournalFile()
+    class FakeExclusivePlatform:
+        def create_only(self, test_id):
+            assert test_id == plan.test_id
+            return journal_file
+    holder = HomeRasJournal(plan.test_id, FakeExclusivePlatform())
+    name = holder.journal.reserve('home-ras-test', available=lambda _: True)
+    holder.journal.begin_create('home-ras-test', name)
+    assert journal_file.flushed == 2 and holder.journal.entries()['home-ras-test']['phase'] == 'creating'
+    try:
+        holder.close()
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError('unresolved HOME journal was closed')
+    assert not journal_file.closed and journal_file.raw
     try:
         service_pipe._query('set_server', _home_ras_test_id=plan.test_id)
     except ValueError:
