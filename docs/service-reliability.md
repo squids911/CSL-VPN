@@ -48,6 +48,25 @@ retry after a separately verified failure, while respecting manual disconnect an
 the auto-reconnect setting. It is not exposed through IPC and has no production
 caller: a network-change event by itself must not call it.
 
+## Legacy profile ACL and Setup
+
+Before touching the installation or stopping any service, the Setup helper checks
+both the existing ProgramData legacy directory and `client.json`. An ordinary
+user-owned or user-writable directory is not a trustworthy source for an
+unattended LocalSystem migration: even a protected file can be replaced via an
+unprotected parent. Setup fails closed and preserves the old profile. A fixed
+non-secret helper exit code allows a future Setup to explain this condition;
+it does not fix it and must not be treated as permission to weaken the guard.
+
+A safe migration for such legacy installations is **not yet implemented**. It
+needs explicit administrator consent, a race-safe open/read of the intended source,
+protection against reparse points and replacement, strict validation of all
+profile data, a protected destination with durable write and a rollback plan.
+Original profiles and existing WireGuard tunnel services must remain intact;
+CI must simulate an ordinary-user-owned directory and adversarial changes before
+using this on real machines. Do not instruct users to change existing ACLs or
+owners without a separately reviewed migration procedure and backup.
+
 ## Pause prototype (not enabled)
 
 The tunnel controller has an in-memory pause gate: it cancels in-flight work,

@@ -81,6 +81,7 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   TempHelper: String;
+  ExitCode: Integer;
 begin
   Result := '';
   { Only a protected machine-wide location may contain the SYSTEM service. }
@@ -91,7 +92,11 @@ begin
   end;
   ExtractTemporaryFile('CSL-VPN-Service.exe');
   TempHelper := ExpandConstant('{tmp}\CSL-VPN-Service.exe');
-  if not RunServiceHelper(TempHelper, '--setup-prepare') then
+  if not Exec(TempHelper, '--setup-prepare', '', SW_HIDE, ewWaitUntilTerminated, ExitCode) then
+    Result := 'Не удалось выполнить проверку установки. Профили не изменены.'
+  else if ExitCode = 20 then
+    Result := 'Обнаружен старый профиль с небезопасными правами доступа. Автоматический перенос остановлен; профили не изменены. Не меняйте права вручную — требуется безопасная миграция.'
+  else if ExitCode <> 0 then
     Result := 'Закройте все экземпляры CSL-VPN. Не удалось безопасно остановить службу или проверить права на файлы. Профили не изменены.';
 end;
 

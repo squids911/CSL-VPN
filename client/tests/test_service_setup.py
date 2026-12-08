@@ -102,3 +102,42 @@ def test_windows_uninstall_guard_fails_closed_on_corrupt_ras_journal(monkeypatch
     monkeypatch.setattr(service_tunnel_journal, 'WindowsTunnelJournalBackend',
                         lambda: pytest.fail('WireGuard cleanup ran despite bad RAS journal'))
     with pytest.raises(ValueError): WindowsServiceSetup.__new__(WindowsServiceSetup).cleanup_tunnels()
+
+
+def test_unsafe_legacy_folder_blocks_before_service_changes_and_is_classified(monkeypatch, tmp_path):
+    from cslvpn_client import service_setup_windows as windows
+    from cslvpn_client.service_setup import UnsafeLegacyProfile
+    platform = object.__new__(windows.WindowsServiceSetup)
+    platform.directory = tmp_path / 'Program Files' / 'CSL-VPN'
+    platform.exe = platform.directory / 'CSL-VPN-Service.exe'
+    platform.legacy = tmp_path / 'ProgramData' / 'CSL-VPN'
+    checked = []
+    def exists(path):
+        return path in (platform.legacy, platform.legacy / 'client.json')
+    def inspect(path, *, directory):
+        checked.append(path)
+        if path == platform.legacy:
+            raise PermissionError('secret path or ACL details')
+    monkeypatch.setattr(windows.os.path, 'lexists', exists)
+    monkeypatch.setattr(windows, '_safe_object', inspect)
+    monkeypatch.setattr(platform, 'legacy_client_running', lambda: pytest.fail('process check must not run'))
+    monkeypatch.setattr(platform, 'service_state', lambda: pytest.fail('service must not be touched'))
+    with pytest.raises(UnsafeLegacyProfile) as err:
+        ServiceSetup(platform).prepare()
+    assert str(err.value) == 'legacy profile security check failed'
+    assert checked == [platform.legacy]
+
+
+def test_unsafe_program_files_is_not_misclassified_as_legacy(monkeypatch, tmp_path):
+    from cslvpn_client import service_setup_windows as windows
+    from cslvpn_client.service_setup import UnsafeLegacyProfile
+    platform = object.__new__(windows.WindowsServiceSetup)
+    platform.directory = tmp_path / 'programs' / 'CSL-VPN'
+    platform.exe = platform.directory / 'CSL-VPN-Service.exe'
+    platform.legacy = tmp_path / 'data' / 'CSL-VPN'
+    monkeypatch.setattr(windows.os.path, 'lexists', lambda p: p == platform.directory)
+    def unsafe(*args, **kwargs): raise PermissionError('bad install path')
+    monkeypatch.setattr(windows, '_safe_object', unsafe)
+    with pytest.raises(PermissionError) as err:
+        ServiceSetup(platform).prepare()
+    assert not isinstance(err.value, UnsafeLegacyProfile)

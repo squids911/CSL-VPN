@@ -9,7 +9,7 @@ from ctypes import wintypes as w
 from pathlib import Path
 
 from .service_host import SERVICE_NAME
-from .service_setup import SetupError
+from .service_setup import SetupError, UnsafeLegacyProfile
 from .service_wireguard_windows import (_api, _ServiceConfig, _ServiceStatus,
                                         _FileAttributes, _INVALID_HANDLE)
 
@@ -150,8 +150,15 @@ class WindowsServiceSetup:
                                            (self.exe, False, not before_copy),
                                            (self.legacy, True, False),
                                            (self.legacy / 'client.json', False, False)):
-            if os.path.lexists(item): _safe_object(item, directory=directory)
-            elif required: raise SetupError('required installation file missing')
+            if os.path.lexists(item):
+                try:
+                    _safe_object(item, directory=directory)
+                except PermissionError:
+                    if item == self.legacy or item == self.legacy / 'client.json':
+                        raise UnsafeLegacyProfile('legacy profile security check failed') from None
+                    raise
+            elif required:
+                raise SetupError('required installation file missing')
 
     def legacy_client_running(self): return _client_running()
 

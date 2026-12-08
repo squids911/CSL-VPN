@@ -11,6 +11,10 @@ class SetupError(RuntimeError):
     pass
 
 
+class UnsafeLegacyProfile(SetupError):
+    """Legacy folder or profile cannot be trusted for elevated migration."""
+
+
 class ServiceSetup:
     def __init__(self, platform):
         self._platform = platform

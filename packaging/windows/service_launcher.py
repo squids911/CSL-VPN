@@ -727,8 +727,12 @@ if __name__ == "__main__":
     if len(sys.argv) == 2 and sys.argv[1] in {'--setup-prepare', '--setup-install', '--setup-uninstall'}:
         try:
             installer_command(sys.argv[1])
-        except Exception:
-            # Setup reports a generic failure. Never print secrets or paths.
+        except Exception as exc:
+            # Fixed, non-secret code for the legacy ACL guard; never include
+            # paths, profile contents or arbitrary exception text in Setup.
+            from cslvpn_client.service_setup import UnsafeLegacyProfile
+            if sys.argv[1] == '--setup-prepare' and isinstance(exc, UnsafeLegacyProfile):
+                raise SystemExit(20)
             raise SystemExit(1)
         raise SystemExit(0)
     if "--ci-l2tp-app" in sys.argv[1:]:
