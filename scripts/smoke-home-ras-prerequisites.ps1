@@ -1,4 +1,4 @@
-# HOME preflight only. Read service state and startup type; never start services,
+﻿# HOME preflight only. Read service state and startup type; never start services,
 # create VPN profiles, change routes, inspect credentials, or dial.
 # A stopped service may be demand-started by Windows; it is not a test failure.
 $ErrorActionPreference = 'Stop'
