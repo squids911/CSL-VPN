@@ -320,12 +320,12 @@ jobs:
           $p = Start-Process msiexec.exe -ArgumentList @('/i', ('"' + $msi + '"'), '/qn', '/norestart') -PassThru
           if (-not $p.WaitForExit(120000)) { throw 'WireGuard CI installation timed out' }
           if ($p.ExitCode -notin @(0, 3010)) { throw 'WireGuard CI installation failed' }
-      - name: Handshake и выбор офисного endpoint
-        shell: pwsh
-        run: ./scripts/smoke-wireguard-loopback.ps1
       - name: Уведомления Windows о сети (изолированный CI)
         shell: pwsh
         run: python scripts/smoke-windows-network-events.py
+      - name: Handshake и выбор офисного endpoint
+        shell: pwsh
+        run: ./scripts/smoke-wireguard-loopback.ps1
 
   # ---------------------------------------------------------------------------
   # Пакеты Linux: .deb (Ubuntu) и .rpm (Rocky)

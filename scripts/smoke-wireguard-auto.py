@@ -66,7 +66,12 @@ class CiWireGuardPlatform:
         if self._exists(name):
             if self._call([str(self.wireguard), '/uninstalltunnelservice', name]) != 0:
                 raise RuntimeError('test tunnel uninstall failed')
-        if self._exists(name): raise RuntimeError('test service remains')
+        # SCM deletion can be deferred after uninstall while handles close.
+        # Keep ownership and do not start another adapter until it disappears.
+        deadline = time.monotonic() + 30
+        while self._exists(name):
+            if time.monotonic() >= deadline: raise RuntimeError('test service remains')
+            time.sleep(.2)
 
     def remove_config(self, name):
         (self.directory / (name + '.conf')).unlink(missing_ok=True)
