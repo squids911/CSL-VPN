@@ -161,3 +161,40 @@ def test_existing_test_directory_is_never_reused(monkeypatch):
     monkeypatch.setattr(filemod, '_descriptor', lambda *_: 1)
     monkeypatch.setattr(filemod, '_safe_object', lambda *_args, **_kwargs: pytest.fail('must refuse before opening existing test directory'))
     with pytest.raises(OSError): filemod._new_directory(k, object(), Path('existing'), may_exist=False)
+
+
+def test_failed_file_close_stays_uncertain_and_never_retries_handle(monkeypatch):
+    monkeypatch.setattr(c, 'get_last_error', lambda: 6, raising=False)
+    k = Kernel()
+    calls = []
+    k.CloseHandle = lambda handle: calls.append(handle) or 0
+    backend = filemod._FileJournalBackend(k, 123)
+    holder = HomeRasJournal(TEST_ID, Platform(backend))
+    with pytest.raises(OSError):
+        holder.close()
+    assert calls == [123]
+    with pytest.raises(RuntimeError, match='uncertain'):
+        holder.close()
+    with pytest.raises(RuntimeError):
+        holder.journal
+    with pytest.raises(RuntimeError):
+        backend.read()
+    with pytest.raises(RuntimeError, match='uncertain'):
+        backend.close()
+    assert calls == [123]
+
+
+def test_holder_never_reports_success_after_unknown_backend_close():
+    class FailedBackend:
+        calls = 0
+        def read(self): return None
+        def close(self):
+            self.calls += 1
+            raise OSError('unknown close outcome')
+    backend = FailedBackend()
+    holder = HomeRasJournal(TEST_ID, Platform(backend))
+    with pytest.raises(OSError):
+        holder.close()
+    with pytest.raises(RuntimeError, match='uncertain'):
+        holder.close()
+    assert backend.calls == 1

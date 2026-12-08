@@ -98,10 +98,11 @@ class _FileJournalBackend:
     """Bounded, write-through-by-flush file; failure means unknown outcome."""
     def __init__(self, kernel, handle):
         self._k, self._handle = kernel, handle
+        self._close_failed = False
 
     def _require_open(self):
-        if self._handle is None:
-            raise RuntimeError('HOME journal file is closed')
+        if self._handle is None or self._close_failed:
+            raise RuntimeError('HOME journal file is closed or close is uncertain')
 
     def _seek_start(self):
         self._require_open()
@@ -139,6 +140,15 @@ class _FileJournalBackend:
             raise OSError(c.get_last_error(), 'cannot flush HOME journal')
 
     def close(self):
-        handle, self._handle = self._handle, None
-        if handle is not None and not self._k.CloseHandle(handle):
-            raise OSError(c.get_last_error(), 'cannot close HOME journal')
+        if self._close_failed:
+            raise RuntimeError('HOME journal close is uncertain')
+        if self._handle is not None:
+            try:
+                if not self._k.CloseHandle(self._handle):
+                    raise OSError(c.get_last_error(), 'cannot close HOME journal')
+            except BaseException:
+                # The result is uncertain; never retry on a handle that might
+                # have been closed and subsequently reused by the OS.
+                self._close_failed = True
+                raise
+            self._handle = None

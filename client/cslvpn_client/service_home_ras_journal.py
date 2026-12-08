@@ -43,21 +43,30 @@ class HomeRasJournal:
             backend.close()
             raise
         self._backend, self._journal, self._closed = backend, journal, False
+        self._close_failed = False
         self.test_id = plan.test_id
 
     @property
     def journal(self):
-        if self._closed:
-            raise RuntimeError('HOME RAS journal is closed')
+        if self._closed or self._close_failed:
+            raise RuntimeError('HOME RAS journal is closed or close is uncertain')
         return self._journal
 
     def close(self):
         """Close only a healthy empty journal; never discard unresolved ownership."""
+        if self._close_failed:
+            # A failed close has unknown outcome. Never turn a retry into a
+            # false proof of release or reuse a potentially invalid handle.
+            raise RuntimeError('HOME RAS journal close is uncertain')
         if not self._closed:
             # A poisoned journal or any reservation means cleanup is unresolved.
             # Keep the handle and owner process alive; callers must not turn an
             # uncertain RAS operation into an apparently clean shutdown.
             if self._journal.entries():
                 raise RuntimeError('HOME RAS ownership remains unresolved')
+            try:
+                self._backend.close()
+            except BaseException:
+                self._close_failed = True
+                raise
             self._closed = True
-            self._backend.close()

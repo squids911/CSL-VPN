@@ -116,3 +116,52 @@ def test_untrusted_snapshot_fields_are_sanitized_and_stop_before_start_blocks_st
     until(lambda: controller.snapshot()['state'] == 'blocked')
     assert b'fake-password' not in controller.handle(STATUS)
     assert b'fake-psk' not in controller.handle(STATUS)
+
+
+def test_connect_thread_construction_failure_is_blocked(monkeypatch):
+    from cslvpn_client import service_home_ras_control as control
+    def fail(**_kwargs):
+        raise RuntimeError('thread constructor failed')
+    controller = HomeRasController(TEST_ID)
+    monkeypatch.setattr(control.threading, 'Thread', fail)
+    assert response(controller, request())['error'] == 'operation_unavailable'
+    assert controller.snapshot()['state'] == 'blocked'
+    assert not controller._starting
+    response(controller, STOP)
+    assert not controller.shutdown_safe()
+
+
+def test_cleanup_thread_construction_failure_can_retry(monkeypatch):
+    from cslvpn_client import service_home_ras_control as control
+    fake = FakeTest()
+    controller = HomeRasController(TEST_ID, _factory=lambda *_: fake)
+    assert response(controller, request())['accepted']
+    until(lambda: controller.snapshot()['state'] == 'connected' and not controller._starting)
+    original = control.threading.Thread
+    def fail(**_kwargs): raise RuntimeError('thread constructor failed')
+    monkeypatch.setattr(control.threading, 'Thread', fail)
+    assert response(controller, STOP)['error'] == 'operation_unavailable'
+    assert controller._test is fake and not controller._cleaning
+    assert not controller.shutdown_safe()
+    monkeypatch.setattr(control.threading, 'Thread', original)
+    assert response(controller, STOP)['accepted']
+    until(controller.shutdown_safe)
+    assert fake.released and fake.disconnects == 1
+
+
+def test_cleanup_thread_start_uncertainty_cannot_spawn_second_worker(monkeypatch):
+    from cslvpn_client import service_home_ras_control as control
+    fake = FakeTest()
+    controller = HomeRasController(TEST_ID, _factory=lambda *_: fake)
+    assert response(controller, request())['accepted']
+    until(lambda: controller.snapshot()['state'] == 'connected' and not controller._starting)
+    calls = []
+    class UncertainThread:
+        def __init__(self, **kwargs): calls.append(kwargs['name'])
+        def start(self): raise RuntimeError('thread start outcome unknown')
+    monkeypatch.setattr(control.threading, 'Thread', UncertainThread)
+    assert response(controller, STOP)['error'] == 'operation_unavailable'
+    assert controller.snapshot()['state'] == 'blocked'
+    assert response(controller, STOP)['accepted']
+    assert calls == ['home-ras-cleanup'] and controller._test is fake
+    assert not controller.shutdown_safe() and not fake.released

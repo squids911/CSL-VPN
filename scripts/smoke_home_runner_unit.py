@@ -18,6 +18,7 @@ from cslvpn_client.service_home_ras_plan import make_plan, require_actual_test_e
 from cslvpn_client.service_home_ras_host import run_status_service
 from cslvpn_client.service_home_ras_attempt import HomeRasAttempt
 from cslvpn_client.service_home_ras_journal import HomeRasJournal
+from cslvpn_client.service_home_ras_file import _FileJournalBackend
 from cslvpn_client.service_home_ras_control import HomeRasController
 from cslvpn_client.service_tunnels import TemporaryTunnelError
 from cslvpn_client.service_wireguard_auto import AutoEndpointPolicy
@@ -132,6 +133,26 @@ def main():
     else:
         raise AssertionError('unresolved HOME journal was closed')
     assert not journal_file.closed and journal_file.raw
+    class FailedCloseKernel:
+        def __init__(self): self.calls = 0
+        def CloseHandle(self, _handle):
+            self.calls += 1
+            raise OSError('synthetic unknown close')
+    failed_kernel = FailedCloseKernel()
+    failed_backend = _FileJournalBackend(failed_kernel, 123)
+    class FailedClosePlatform:
+        def create_only(self, _test_id): return failed_backend
+    # Use a minimal synthetic empty read; never touch an actual handle.
+    failed_backend.read = lambda: None
+    failed_holder = HomeRasJournal(plan.test_id, FailedClosePlatform())
+    for _ in range(2):
+        try:
+            failed_holder.close()
+        except (OSError, RuntimeError):
+            pass
+        else:
+            raise AssertionError('uncertain close was reported successful')
+    assert failed_kernel.calls == 1
     controller = HomeRasController(plan.test_id)
     assert json.loads(controller.handle(b'{"version":1,"method":"stop"}'))['accepted'] is True
     fake_request = json.dumps({'version': 1, 'method': 'start', 'server': 'vpn.example',

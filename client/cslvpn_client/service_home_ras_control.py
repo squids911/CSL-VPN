@@ -90,8 +90,8 @@ class HomeRasController:
                 return False
             self._started = self._starting = True
             self._final = {'state': 'starting', 'outcome': 'not-run', 'traffic': 'not-run'}
-        worker = threading.Thread(target=self._connect_worker, args=(request,), name='home-ras-connect', daemon=False)
         try:
+            worker = threading.Thread(target=self._connect_worker, args=(request,), name='home-ras-connect', daemon=False)
             worker.start()
         except BaseException:
             with self._lock:
@@ -148,11 +148,19 @@ class HomeRasController:
             if self._faulted or self._cleaning or self._starting or self._test is None:
                 return
             self._cleaning = True
-        worker = threading.Thread(target=self._cleanup_worker, name='home-ras-cleanup', daemon=False)
+        try:
+            worker = threading.Thread(target=self._cleanup_worker, name='home-ras-cleanup', daemon=False)
+        except BaseException:
+            # Construction failed before any worker existed; a later stop can
+            # safely retry. The owner is still retained.
+            with self._lock: self._cleaning = False
+            raise
         try:
             worker.start()
         except BaseException:
-            with self._lock: self._cleaning = False
+            # Starting a thread can have an uncertain outcome. Do not allow a
+            # second cleanup worker to race it or claim a safe shutdown.
+            with self._lock: self._faulted = True
             raise
 
     def _cleanup_worker(self):
