@@ -49,11 +49,16 @@
       <ol class="steps">
         <li>Скачайте установщик: <a class="btn small" href="{{ latest_prefix }}/windows-setup">CSL-VPN-Setup.exe</a>
             {% set win = artifacts.get('windows-setup') %}{% if win %}<span class="hint">v{{ win.version_text }}</span>{% endif %}
-            <span class="hint">· также: <a href="{{ latest_prefix }}/windows-msi">MSI</a>,
-            <a href="{{ latest_prefix }}/windows-portable">портативный exe</a></span></li>
+            <span class="hint">· также: <a href="{{ latest_prefix }}/windows-portable">портативный exe</a></span></li>
         <li>Запустите от имени администратора (WireGuard установится автоматически).</li>
         <li>В мастере выберите сеть из выпадающего меню и нажмите «Зарегистрировать и подключиться».</li>
       </ol>
+      {% if win and win.version and win.version >= (0, 3, 2) %}
+      <p><strong>Ограничения Windows-службы:</strong> OpenVPN и SoftEther UDP пока не поддерживаются.
+         Успешное VPN-соединение и запуск после перезагрузки для этой версии ещё не проверены.
+         При неопределённом состоянии RAS после сбоя может потребоваться ручное восстановление.
+         Перед массовой установкой проверьте обновление на отдельном компьютере и сохраните профиль.</p>
+      {% endif %}
     </section>
 
     <section class="card" id="ubuntu">

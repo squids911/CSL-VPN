@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 from .api import ApiError, ServerApi
 from .logs import ClientLog
+from .office import office_wireguard_config
 from .settings import (ClientState, NetworkProfile, data_dir, device_id, hostname, platform_arch,
                        platform_os)
 from .speedtest import PeerListener, peer_test, probe, server_test
@@ -81,12 +82,17 @@ class NetworkSession:
 
 class ClientCore:
     def __init__(self, state: ClientState | None = None, events: ClientEvents | None = None,
-                 heartbeat_interval: int = 30, log: ClientLog | None = None):
-        self.state = state or ClientState.load()
+                 heartbeat_interval: int = 30, log: ClientLog | None = None,
+                 state_store=None, api_factory=None):
+        if state is not None and state_store is not None:
+            raise ValueError("state and state_store are mutually exclusive")
+        self._state_store = state_store
+        self.state = state_store.read() if state_store is not None else (state or ClientState.load())
         self.events = events or ClientEvents()
         self.log = log or ClientLog()
         self._log_sent_at: dict[str, float] = {}
-        self.api = ServerApi(self.state.server, log=self.log)
+        self._api_factory = api_factory or ServerApi
+        self.api = self._api_factory(self.state.server, log=self.log)
         self.heartbeat_interval = heartbeat_interval
         self.sessions: dict[str, NetworkSession] = {}
         for slug, profile in self.state.networks.items():
@@ -101,9 +107,17 @@ class ClientCore:
     # ------------------------------------------------------------------ #
     # Служебное
     # ------------------------------------------------------------------ #
-    def _save(self) -> None:
+    def save(self) -> None:
+        """Serialize profile writes made through this core instance.
+
+        This is not cross-process locking: a service-backed GUI must not write
+        the local profile directly or run another ClientCore.
+        """
         with self._save_lock:
-            self.state.save()
+            if self._state_store is None:
+                self.state.save()
+            else:
+                self._state_store.replace(self.state)
 
     def _register_secrets(self) -> None:
         """Секреты профилей не должны попадать в журнал."""
@@ -158,8 +172,8 @@ class ClientCore:
     # ------------------------------------------------------------------ #
     def set_server(self, url: str) -> None:
         self.state.server = url.rstrip("/")
-        self.api = ServerApi(self.state.server, log=self.log)
-        self._save()
+        self.api = self._api_factory(self.state.server, log=self.log)
+        self.save()
 
     def load_networks(self) -> list[dict]:
         try:
@@ -212,7 +226,7 @@ class ClientCore:
         if result.get("android"):
             self.state.platform = "android"
         self._register_secrets()
-        self._save()
+        self.save()
         self.log.info("core", f"устройство зарегистрировано: сеть «{profile.name}», "
                               f"адрес {profile.vpn_ip}, протокол {profile.protocol}")
         if self.events.on_enrolled:
@@ -228,7 +242,7 @@ class ClientCore:
         if bundle.get("speedtest_url"):
             profile.speedtest_url = bundle["speedtest_url"]
         self._register_secrets()
-        self._save()
+        self.save()
         return bundle
 
     def remove_network(self, slug: str) -> None:
@@ -236,7 +250,7 @@ class ClientCore:
         self.disconnect(slug)
         self.state.networks.pop(slug, None)
         self.sessions.pop(slug, None)
-        self._save()
+        self.save()
         self.log.info("core", f"сеть {slug} удалена из профилей")
 
     def android_provisioning(self, slug: str | None = None) -> dict:
@@ -351,6 +365,8 @@ class ClientCore:
             return None, f"Сервер не выдал конфигурацию для {protocol}"
         tunnel = make_tunnel(protocol, slug)
         params = _softether_params(cfg["config"])
+        if profile.office_mode and protocol != "wireguard":
+            return None, "Режим офиса пока доступен только для WireGuard"
         if protocol == "wireguard":
             tunnel.write_config(cfg["config"])
             return tunnel, None
@@ -471,6 +487,17 @@ class ClientCore:
             self.log.warn("core", f"[{slug}] сервер недоступен ({exc}) — "
                                   "использую сохранённый профиль")
             configs = profile.configs
+        if profile.office_mode and profile.protocol == "wireguard":
+            try:
+                wg = configs["wireguard"]
+                local_config = office_wireguard_config(wg["config"], profile.office_host,
+                                                       profile.network_cidr, profile.vpn_ip)
+                configs = {**configs, "wireguard": {**wg, "config": local_config}}
+            except (KeyError, ValueError) as exc:
+                st = Status("error", f"Режим офиса: {exc}")
+                self._status(slug, st)
+                self._auto_upload_log(slug)
+                return st
         tunnel, error = self._prepare_tunnel(slug, configs, profile.protocol)
         if tunnel is None:
             st = Status("error", error)
@@ -499,7 +526,7 @@ class ClientCore:
         session.reconnect_attempts = 0
         session.next_retry_at = 0.0
         profile.last_error = ""
-        self._save()
+        self.save()
         st = Status("connected", f"Подключено · {profile.name} · {profile.vpn_ip}",
                     meta={"protocol": profile.protocol, "vpn_ip": profile.vpn_ip})
         self._status(slug, st)

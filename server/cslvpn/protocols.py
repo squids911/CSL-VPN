@@ -855,11 +855,16 @@ class SoftEtherAdapter:
         if kind == "openvpn":
             return self._openvpn_profile(host=host, port=port, login=login,
                                          username=username, password=password)
+        # Preserve old key/value readers: certificate lines are comments. The
+        # service requires this exact server leaf before enabling verification;
+        # no certificate means the new client must fail closed, not use TOFU.
+        cert = self.server_cert_pem()
+        cert_lines = "".join(f"# CSL-Server-Cert: {line}\n" for line in cert.splitlines()) if len(cert) <= 12000 else ""
         return (
             f"# CSL-VPN · профиль SoftEther VPN Client\n"
             f"AccountName=CSL-VPN {self.hub}\nHostname={host}\nPort={port}\n"
             f"Hub={self.hub}\nUsername={username}\nPassword={password}\n"
-            f"Encrypt=1\nCipher={cipher}\n"
+            f"Encrypt=1\nCipher={cipher}\n" + cert_lines
         )
 
     def _openvpn_profile(self, *, host: str, port: int, login: str,

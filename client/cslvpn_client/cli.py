@@ -21,7 +21,7 @@ from pathlib import Path
 
 from .api import ApiError
 from .core import ClientCore
-from .settings import APP_NAME, PROTOCOLS, ClientState, data_dir
+from .settings import APP_NAME, PROTOCOLS, ClientState, data_dir, is_windows
 from .tunnel import WIREGUARD_WINDOWS_URL, platform_banner, protocol_label
 
 WIREGUARD_HINT = f"скачайте {WIREGUARD_WINDOWS_URL} (wireguard-amd64.msi)"
@@ -240,11 +240,229 @@ def _print_speedtest(result) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if not is_windows():
+        return _run_local(args)
+    from .core_lease import CoreInUse, WindowsCoreLease
+    from .service_presence import service_registered
+    try:
+        if service_registered():
+            return _run_service(args)
+        lease = WindowsCoreLease()
+    except (CoreInUse, OSError, RuntimeError):
+        print("Не удалось проверить единственного владельца ядра CSL-VPN.", file=sys.stderr)
+        return 2
+    try:
+        return _run_local(args)
+    finally:
+        lease.close()
+
+
+def _run_service(args) -> int:
+    """Supported service commands never construct ClientCore or touch client.json."""
+    if args.cmd not in {"status", "networks", "enroll", "connect", "disconnect"} or args.server or args.debug:
+        print("Эта команда пока не поддерживается службой; локальное ядро не запускается.", file=sys.stderr)
+        return 2
+    if args.cmd == 'networks':
+        return _service_networks(args)
+    if args.cmd == 'enroll':
+        return _service_enroll(args)
+    if args.cmd in {'connect', 'disconnect'}:
+        return _service_tunnel_command(args)
+    from .service_pipe import query_application_snapshot, query_status
+    try:
+        status = query_status()
+        if (status.get("service") != "running"
+                or "app_snapshot" not in status.get("capabilities", [])):
+            raise ValueError("application service unavailable")
+        snapshot = query_application_snapshot()
+        networks = snapshot.get("networks")
+        if not isinstance(networks, list) or len(networks) > 8:
+            raise ValueError("invalid snapshot")
+        rows = []
+        for item in networks:
+            if not isinstance(item, dict):
+                raise ValueError("invalid snapshot")
+            row = {name: item.get(name, "") for name in ("slug", "name", "vpn_ip", "protocol")}
+            if any(type(value) is not str or len(value) > 64 for value in row.values()):
+                raise ValueError("invalid snapshot")
+            tunnel = item.get('tunnel')
+            states = {'idle': 'Не подключено', 'connecting': 'Подключение', 'connected': 'Туннель запущен',
+                      'disconnecting': 'Отключение', 'cleanup': 'Ожидание очистки', 'retrying': 'Повтор подключения',
+                      'blocked': 'Доступ запрещён сервером', 'error': 'Ошибка туннеля'}
+            state = tunnel.get('state') if type(tunnel) is dict else None
+            if type(state) is not str or state not in states:
+                state = 'unknown'
+            rows.append({"network": row["slug"], "name": row["name"], "vpn_ip": row["vpn_ip"],
+                         "protocol": row["protocol"], "state": state,
+                         "text": states.get(state, "Состояние VPN пока недоступно через службу")})
+        if args.json:
+            _print_json(rows)
+        elif rows:
+            for row in rows:
+                print(f"{_safe_terminal(row['name'])} · {_safe_terminal(row['vpn_ip'])} · {row['text']}")
+        else:
+            print("В профиле нет сетей")
+        if snapshot.get("truncated") is True:
+            print("Показана только часть сетей.", file=sys.stderr)
+        return 0 if rows else 1
+    except (OSError, RuntimeError, ValueError, TypeError):
+        print("Служба недоступна или отказала в доступе; локальное ядро не запускается.", file=sys.stderr)
+        return 2
+
+
+def _console_print(text: str, *, file=None) -> None:
+    """Write safely to legacy Windows code pages without changing stream config."""
+    stream = file if file is not None else sys.stdout
+    encoding = getattr(stream, 'encoding', None)
+    if encoding:
+        text = text.encode(encoding, errors='backslashreplace').decode(encoding)
+    print(text, file=stream)
+
+
+def _service_tunnel_command(args) -> int:
+    """Submit a typed service request; this does not imply a VPN handshake."""
+    from .service_pipe import query_application_snapshot, query_status, set_service_tunnel_desired
+    from .service_runtime import valid_network_id
+    if args.cmd == 'connect' and (args.protocol is not None or args.foreground):
+        print('Смените протокол отдельно; служба работает в фоне.', file=sys.stderr)
+        return 2
+    try:
+        if 'set_tunnel_desired' not in query_status().get('capabilities', []):
+            raise ValueError('tunnel control unavailable')
+        snapshot = query_application_snapshot()
+        networks = snapshot.get('networks')
+        if type(networks) is not list or len(networks) > 8:
+            raise ValueError('invalid snapshot')
+        if args.all:
+            if args.network is not None or snapshot.get('truncated') is not False:
+                raise ValueError('incomplete network list')
+            slugs = [item['slug'] for item in networks if type(item) is dict and item.get('enrolled') is True]
+        elif args.network is not None:
+            slugs = [args.network]
+        else:
+            slugs = [item['slug'] for item in networks if type(item) is dict and item.get('enrolled') is True][:1]
+        if not slugs or any(not valid_network_id(slug) for slug in slugs) or len(slugs) != len(set(slugs)):
+            raise ValueError('network unavailable')
+        result = []
+        for slug in slugs:
+            tunnel = set_service_tunnel_desired(slug, args.cmd == 'connect')
+            result.append({'network': slug, **tunnel})
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError):
+        # A previous command in --all may already have succeeded. Never claim
+        # this batch is atomic; status must be queried to learn actual state.
+        _console_print('Не все команды выполнены. Проверьте состояние службы и сетей; локальное ядро не запускается.', file=sys.stderr)
+        return 2
+    # A display/encoding failure must not be reported as a failed IPC command:
+    # the service may already have acted on the request.
+    if args.json:
+        _console_print(json.dumps(result, ensure_ascii=True, indent=2))
+    else:
+        for item in result:
+            _console_print(f"{item['network']}: команда принята ({item['state']}); handshake не проверен")
+    return 0
+
+
+def _safe_terminal(value: str) -> str:
+    return ''.join(ch for ch in value if ord(ch) >= 32 and not 127 <= ord(ch) <= 159)
+
+
+def _service_networks(args) -> int:
+    from .service_pipe import query_status, start_service_discovery, service_discovery_status
+    from .service_runtime import _public_networks
+    try:
+        capabilities = query_status().get('capabilities', [])
+        if not all(item in capabilities for item in ('start_discovery', 'discovery_status')):
+            raise ValueError('discovery unavailable')
+        job_id = start_service_discovery()
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            job = service_discovery_status(job_id)
+            if job['state'] == 'error':
+                raise RuntimeError('discovery failed')
+            if job['state'] == 'complete':
+                result = job.get('result')
+                if type(result) is not dict:
+                    raise ValueError('invalid discovery result')
+                public = _public_networks(result.get('networks'))
+                rows = public['networks']
+                if args.json:
+                    _print_json(rows)
+                else:
+                    for row in rows:
+                        mark = '🔒' if row['requires_password'] else '  '
+                        print(f"{mark} {row['slug']} · {_safe_terminal(row['name'])} · {row['cidr']}")
+                if public['truncated'] or result.get('truncated') is True:
+                    print('Показана только часть сетей.', file=sys.stderr)
+                return 0
+            time.sleep(.2)
+        raise TimeoutError('discovery timed out')
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError):
+        print('Служба не смогла получить список сетей; локальное ядро не запускается.', file=sys.stderr)
+        return 2
+
+
+def _service_enroll(args) -> int:
+    from .service_pipe import (query_status, query_application_snapshot, service_enrollment_recovery,
+                               start_service_enrollment, service_enrollment_status)
+    if args.android or (args.device_os and args.device_os != 'windows'):
+        print('Регистрация Android пока не поддерживается службой.', file=sys.stderr)
+        return 2
+    try:
+        caps = query_status().get('capabilities', [])
+        if not all(name in caps for name in ('start_enrollment', 'enrollment_status', 'enrollment_recovery')):
+            raise ValueError('enrollment unavailable')
+        if service_enrollment_recovery()['state'] != 'clear':
+            print('Предыдущая регистрация требует восстановления; повторный запрос заблокирован.', file=sys.stderr)
+            return 2
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError):
+        print('Служба недоступна; локальное ядро не запускается.', file=sys.stderr)
+        return 2
+    password = args.password
+    if not password and not args.token:
+        try:
+            password = getpass.getpass('Мастер-пароль сети: ')
+        except (EOFError, OSError):
+            password = ''
+    try:
+        job_id = start_service_enrollment(args.network, args.protocol, args.token, args.email, password)
+        deadline = time.monotonic() + 35
+        while time.monotonic() < deadline:
+            job = service_enrollment_status(job_id)
+            if job['state'] == 'complete':
+                if job['result']['outcome'] != 'complete':
+                    raise RuntimeError('unknown enrollment outcome')
+                # The result is durable, even if the following display query fails.
+                try:
+                    snapshot = query_application_snapshot()
+                    item = next(row for row in snapshot['networks'] if row['slug'] == args.network)
+                    fields = {key: item.get(key, '') for key in ('name', 'vpn_ip', 'protocol')}
+                    if any(type(v) is not str or len(v) > 64 for v in fields.values()):
+                        raise ValueError('invalid snapshot')
+                    result = {'network': args.network, **fields}
+                except (OSError, RuntimeError, ValueError, KeyError, TypeError, StopIteration):
+                    result = {'network': args.network}
+                if args.json:
+                    _print_json(result)
+                else:
+                    print('Устройство зарегистрировано службой:', _safe_terminal(result['network']))
+                return 0
+            if job['state'] == 'error':
+                break
+            time.sleep(.2)
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError):
+        pass
+    print('Результат регистрации неизвестен: устройство могло быть создано на сервере. '
+          'Не повторяйте запрос; требуется восстановление.', file=sys.stderr)
+    return 2
+
+
+def _run_local(args) -> int:
     state = ClientState.load()
     if args.server:
         state.server = args.server
-        state.save()
     core = ClientCore(state=state)
+    if args.server:
+        core.save()
     if args.debug:
         core.log.set_debug(True, data_dir() / "logs")
 
@@ -404,7 +622,7 @@ def main(argv: list[str] | None = None) -> int:
                         print(f"Неизвестный протокол: {args.protocol}", file=sys.stderr)
                         return 2
                     profile.protocol = args.protocol
-                    core._save()  # noqa: SLF001
+                    core.save()
                 st = core.connect(slug)
                 print(st.text)
                 if not args.foreground:

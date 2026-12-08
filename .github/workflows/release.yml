@@ -1,6 +1,6 @@
 name: Release
 
-# Сборка релиза по тегу vX.Y.Z: Windows (MSI + Setup.exe) и Linux (.deb + .rpm)
+# Сборка релиза по тегу vX.Y.Z: Windows (Setup.exe) и Linux (.deb + .rpm)
 # прикрепляются к GitHub Release. Тег можно поставить с ПК:
 #   git tag v0.1.0 && git push origin v0.1.0
 # или руками в GitHub → Releases → Draft a new release.
@@ -26,16 +26,23 @@ jobs:
       version: ${{ steps.v.outputs.version }}
       tag: ${{ steps.v.outputs.tag }}
     steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
       - id: v
         shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
             tag="${GITHUB_REF_NAME}"
             version="${tag#v}"
           else
-            version="${{ inputs.version }}"
+            version="${INPUT_VERSION}"
             tag="v${version}"
           fi
+          python scripts/check-release-version.py "$version"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
           echo "Версия: ${version} (тег ${tag})"
@@ -56,22 +63,33 @@ jobs:
         run: |
           choco install innosetup --no-progress -y
           if ($LASTEXITCODE -ne 0) { Write-Host "::warning::choco innosetup не установился ($LASTEXITCODE) — Setup.exe не будет" }
-      # WiX v7 требует OSMF-EULA (WIX7015) — фиксируем v5, как в CI.
-      - name: Установить WiX v5
-        shell: pwsh
-        run: |
-          dotnet tool install --global wix --version 5.0.2
-          if ($LASTEXITCODE -ne 0) { throw "dotnet tool install wix не удался ($LASTEXITCODE)" }
-          "$env:USERPROFILE\.dotnet\tools" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Сборка
         shell: pwsh
         run: ./scripts/build-client-windows.ps1 -Version "${{ needs.version.outputs.version }}" -ServerUrl "https://v.csl.by"
+      - name: Проверка Setup и сохранения профиля
+        shell: pwsh
+        run: ./scripts/smoke-setup-preserve.ps1
+      - name: Проверка SCM-службы Windows
+        shell: pwsh
+        run: ./scripts/smoke-windows-service.ps1
+      - name: Проверка SYSTEM RAS и управления через IPC
+        shell: pwsh
+        run: |
+          ./scripts/smoke-real-l2tp-profile.ps1
+          ./scripts/smoke-real-l2tp-driver.ps1
+          ./scripts/smoke-real-l2tp-app.ps1
+      - name: Проверка реального адаптера WireGuard без handshake
+        shell: pwsh
+        run: ./scripts/smoke-real-wireguard.ps1
+      - name: Проверка наличия Setup.exe
+        shell: pwsh
+        run: |
+          if (@(Get-ChildItem 'packaging/windows/dist/CSL-VPN-Setup-*.exe').Count -ne 1) { throw 'Setup.exe missing or ambiguous' }
       - name: Артефакты Windows
         uses: actions/upload-artifact@v6
         with:
           name: windows
           path: |
-            packaging/windows/dist/*.msi
             packaging/windows/dist/*.exe
             packaging/windows/CSL-VPN.exe
           if-no-files-found: error
@@ -125,14 +143,24 @@ jobs:
 
             **Windows 10/11/Server 2016+**
             * `CSL-VPN-Setup-<версия>.exe` — установщик (Inno Setup), рекомендован
-            * `CSL-VPN-Client-<версия>-x64.msi` — MSI для групповой установки
             * `CSL-VPN.exe` — портативный вариант (без установки)
 
             **Ubuntu 24.04/26.04** — `cslvpn-client_<версия>_amd64.deb`
             **Rocky Linux 9/10** — `cslvpn-client-<версия>-*.rpm`
 
-            Клиент подключается к `https://v.csl.by`. При первом запуске: выбор сети из
-            списка, мастер-пароль сети, протокол (WireGuard / SSTP / L2TP/IPsec / OpenVPN).
-            Нативный L2TP/IPsec работает без установки дополнительного ПО.
+            **Ограничения службы Windows:** Setup устанавливает службу для WireGuard,
+            SSTP и L2TP/IPsec. OpenVPN и SoftEther UDP в службе **ещё не поддерживаются**;
+            выбор этих протоколов отключён. Служебный интерфейс ограничен по сравнению
+            с прежним. Закройте старые экземпляры клиента перед обновлением.
+
+            Реальные VPN handshake и трафик для этой сборки, а также запуск до входа
+            после физической перезагрузки не проверены. При неопределённом состоянии
+            RAS после сбоя служба может заблокировать запуск/удаление до восстановления;
+            автоматического инструмента восстановления пока нет. Перед массовой
+            установкой проверьте обновление на отдельной машине и сохраните старый
+            установщик и резервные копии профилей.
+
+            Клиент подключается к `https://v.csl.by`. Нативные SSTP и L2TP/IPsec
+            используют Windows RAS и не требуют SoftEther VPN Client.
           files: |
             dist/*

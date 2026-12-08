@@ -118,6 +118,15 @@ def check_file(path: Path) -> list[str]:
         if fref and fref not in file_ids:
             problems.append(f"CustomAction Id={ca.get('Id')!r}: FileRef={fref!r} не найден")
 
+    # MSI не должен запускать вложенные установщики в ходе транзакции.
+    for ca in root.iter(rel("CustomAction")):
+        fref = ca.get("FileRef", "")
+        file_element = next((el for el in root.iter(rel("File")) if el.get("Id") == fref), None)
+        source = file_element.get("Source", "") if file_element is not None else ""
+        command = " ".join(ca.get(attr, "") for attr in ("ExeCommand", "Directory", "Property"))
+        if source.lower().endswith(".msi") or "msiexec" in command.lower():
+            problems.append(f"CustomAction {ca.get('Id')!r}: вложенный MSI запрещён")
+
     return problems
 
 

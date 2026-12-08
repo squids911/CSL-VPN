@@ -16,6 +16,8 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDia
 
 from ..api import ApiError
 from ..settings import APP_NAME, CLIENT_VERSION, PROTOCOLS, data_dir, is_windows
+from ..office import office_address
+from ..service_pipe import get_service_preferences, set_service_preferences
 from ..logs import LEVEL_NAMES
 from ..tunnel import (SOFTETHER_WINDOWS_URL, WIREGUARD_WINDOWS_URL, dry_run, hidden_subprocess_kwargs,
                       is_admin, platform_banner,
@@ -461,6 +463,8 @@ class SettingsDialog(QDialog):
         self.tray.setChecked(state.minimize_to_tray)
         self.notify = QCheckBox("Показывать уведомления в трее")
         self.notify.setChecked(state.notifications)
+        self._initial_service_preferences = {"minimize_to_tray": state.minimize_to_tray,
+                                             "notifications": state.notifications}
         self.speedtest = QCheckBox("Принимать тесты скорости от участников сети")
         self.speedtest.setChecked(state.speedtest_enabled)
         for box in (self.auto_connect, self.auto_reconnect, self.tray, self.notify, self.speedtest):
@@ -542,6 +546,36 @@ class SettingsDialog(QDialog):
         dialog.exec()
 
     def accept(self) -> None:
+        if os.getenv("CSLVPN_EXPERIMENTAL_SERVICE") == "1":
+            current = {"notifications": self.notify.isChecked(),
+                       "minimize_to_tray": self.tray.isChecked()}
+            changes = {key: value for key, value in current.items()
+                       if self._initial_service_preferences.get(key) != value}
+            self.setEnabled(False)
+
+            def done(saved):
+                self.setEnabled(True)
+                parent = self.parent()
+                if parent is not None and hasattr(parent, "_service_preferences_changed"):
+                    parent._service_preferences_changed(saved)
+                self._accept_settings(saved)
+
+            def failed(_exc):
+                self.setEnabled(True)
+                QMessageBox.warning(self, APP_NAME,
+                                    "Служба недоступна: настройки не сохранены. "
+                                    "Проверьте службу и права администратора.")
+
+            if changes:
+                run_async(set_service_preferences, changes, invoker=self.invoker,
+                          on_done=done, on_error=failed)
+            else:
+                run_async(get_service_preferences, invoker=self.invoker,
+                          on_done=done, on_error=failed)
+            return
+        self._accept_settings()
+
+    def _accept_settings(self, service_preferences=None) -> None:
         state = self.core.state
         self.core.set_server(self.server.text().strip() or state.server)
         state.debug_mode = self.debug.isChecked()
@@ -549,11 +583,13 @@ class SettingsDialog(QDialog):
         self.core.log.set_level(state.log_level)
         state.auto_connect = self.auto_connect.isChecked()
         state.auto_reconnect = self.auto_reconnect.isChecked()
-        state.minimize_to_tray = self.tray.isChecked()
-        state.notifications = self.notify.isChecked()
+        state.minimize_to_tray = (service_preferences["minimize_to_tray"]
+                                  if service_preferences is not None else self.tray.isChecked())
+        state.notifications = (service_preferences["notifications"]
+                               if service_preferences is not None else self.notify.isChecked())
         state.speedtest_enabled = self.speedtest.isChecked()
         state.peers_interval = self.interval.value()
-        state.save()
+        self.core.save()
         super().accept()
 
 
@@ -605,6 +641,28 @@ class NetworkDialog(QDialog):
         proto_layout.addWidget(self.auto)
         root.addWidget(proto_box)
 
+        office = QGroupBox("Подключение из офиса")
+        office_layout = QVBoxLayout(office)
+        self.office_mode = QCheckBox("В офисе — использовать внутренний адрес сервера")
+        self.office_mode.setChecked(profile.office_mode)
+        office_layout.addWidget(self.office_mode)
+        office_row = QHBoxLayout()
+        office_row.addWidget(QLabel("IPv4 сервера:"))
+        self.office_host = QLineEdit(profile.office_host)
+        self.office_host.setPlaceholderText("10.254.100.252")
+        self.office_host.setEnabled(profile.office_mode)
+        self.office_mode.toggled.connect(self.office_host.setEnabled)
+        office_row.addWidget(self.office_host, 1)
+        self.office_apply = QPushButton("Применить")
+        self.office_apply.clicked.connect(self._apply_office)
+        office_row.addWidget(self.office_apply)
+        office_layout.addLayout(office_row)
+        office_layout.addWidget(_muted(
+            "Только для WireGuard, этой сети и этого устройства. Маршрут VPN к подсети "
+            "с внутренним адресом исключается — эта подсеть доступна напрямую. "
+            "Вне офиса выключите режим. При применении сеть переподключится."))
+        root.addWidget(office)
+
         tools = QGroupBox("Инструменты")
         tools_layout = QHBoxLayout(tools)
         speed = QPushButton("Тест скорости до сервера")
@@ -633,8 +691,46 @@ class NetworkDialog(QDialog):
     # ------------------------------------------------------------------ #
     def _auto_changed(self, value: bool) -> None:
         self.core.state.networks[self.slug].auto_connect = value
-        self.core.state.save()
+        self.core.save()
         self.changed.emit()
+
+    def _apply_office(self) -> None:
+        profile = self.core.state.networks[self.slug]
+        enabled = self.office_mode.isChecked()
+        host = self.office_host.text().strip()
+        if enabled:
+            try:
+                host = str(office_address(host))
+            except ValueError as exc:
+                self.status.setText(f"Режим офиса: {exc}")
+                return
+        if enabled == profile.office_mode and (not enabled or host == profile.office_host):
+            return
+        profile.office_mode = enabled
+        if host:
+            profile.office_host = host
+        self.core.save()
+        self.changed.emit()
+        label = "включён" if enabled else "выключен"
+        if not self.core.is_connected(self.slug):
+            self.status.setText(f"Режим офиса {label}; настройки сохранены.")
+            return
+        self.office_apply.setEnabled(False)
+        self.status.setText(f"Режим офиса {label}. Переподключение…")
+
+        def reconnect():
+            self.core.disconnect(self.slug)
+            return self.core.connect(self.slug, reconnect=True)
+
+        def done(status):
+            self.office_apply.setEnabled(True)
+            self.status.setText(status.text)
+
+        def failed(exc):
+            self.office_apply.setEnabled(True)
+            self.status.setText(f"Ошибка переподключения: {exc}")
+
+        run_async(reconnect, invoker=self.invoker, on_done=done, on_error=failed)
 
     def _apply_protocol(self) -> None:
         protocol = self.protocol.currentData()
@@ -642,7 +738,7 @@ class NetworkDialog(QDialog):
         if not protocol or protocol == profile.protocol:
             return
         profile.protocol = protocol
-        self.core.state.save()
+        self.core.save()
         self.changed.emit()
         if self.core.is_connected(self.slug):
             self.status.setText(f"Переподключаюсь через {protocol_label(protocol)}…")
@@ -824,7 +920,7 @@ class L2tpDialog(QDialog):
     def _connect_native(self) -> None:
         profile = self.core.state.networks[self.slug]
         profile.protocol = getattr(self, "_protocol", "l2tp-ipsec")
-        self.core.state.save()
+        self.core.save()
         self.status.setText("Подключаю…")
 
         def done(status) -> None:

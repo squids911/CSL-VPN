@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QHB
 
 from ..core import ClientCore, Status
 from ..settings import APP_NAME, CLIENT_VERSION, data_dir, hostname, is_windows
+from ..service_pipe import query_application_snapshot as query_service_status
 from ..tunnel import dry_run, protocol_label
 from .dialogs import (AboutDialog, AddNetworkDialog, Invoker, NetworkDialog, SettingsDialog,
                       SpeedTestDialog, run_async)
@@ -93,6 +94,15 @@ class MainWindow(QMainWindow):
         self._tray_hint_shown = False
         self._wire_core()
         self._build_ui()
+        self._service_probe_running = False
+        self._service_prefs_epoch = 0
+        self.service_timer = None
+        if self.service_label is not None:
+            self.service_timer = QTimer(self)
+            self.service_timer.setInterval(15_000)
+            self.service_timer.timeout.connect(self._check_service_status)
+            self.service_timer.start()
+            QTimer.singleShot(100, self._check_service_status)
         self._build_tray()
         self._restore_geometry()
         self.log.set_level(self.state.log_level)
@@ -121,6 +131,40 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ #
     # Связь с ядром
     # ------------------------------------------------------------------ #
+    def _check_service_status(self) -> None:
+        if self.service_label is None or self._service_probe_running or self._really_quit:
+            return
+        self._service_probe_running = True
+        epoch = self._service_prefs_epoch
+
+        def done(result):
+            self._service_probe_running = False
+            if not self._really_quit:
+                prefs = result.get("preferences", {})
+                if isinstance(prefs, dict) and epoch == self._service_prefs_epoch:
+                    for name in ("notifications", "minimize_to_tray"):
+                        if type(prefs.get(name)) is bool:
+                            setattr(self.state, name, prefs[name])
+                count = result.get("total_networks", 0)
+                if type(count) is not int or count < 0:
+                    count = 0
+                self.service_label.setText(
+                    f"Экспериментальная служба: доступна (без управления VPN); сетей: {count}")
+
+        def failed(_exc):
+            self._service_probe_running = False
+            if not self._really_quit:
+                self.service_label.setText("Экспериментальная служба: недоступна")
+
+        run_async(query_service_status, invoker=self.invoker, on_done=done, on_error=failed)
+
+    def _service_preferences_changed(self, prefs: dict) -> None:
+        # Ignore older snapshots still in flight after a successful write.
+        self._service_prefs_epoch += 1
+        for name in ("notifications", "minimize_to_tray"):
+            if type(prefs.get(name)) is bool:
+                setattr(self.state, name, prefs[name])
+
     def _wire_core(self) -> None:
         events = self.core.events
         events.on_status = lambda slug, st: self.bridge.status.emit(slug, st)
@@ -174,6 +218,13 @@ class MainWindow(QMainWindow):
         self.update_pill.clicked.connect(self._open_update_dialog)
         top.addWidget(self.update_pill, 0, Qt.AlignmentFlag.AlignTop)
         root.addWidget(self.topbar)
+        self.service_label = None
+        # Only for developer/CI testing. The service cannot manage connections yet.
+        if os.getenv("CSLVPN_EXPERIMENTAL_SERVICE") == "1":
+            self.service_label = QLabel("Экспериментальная служба: проверка…")
+            self.service_label.setObjectName("muted")
+            self.service_label.setToolTip("Проверка связи; эта служба пока не управляет VPN.")
+            root.addWidget(self.service_label)
 
         content = QWidget()
         layout = QVBoxLayout(content)
@@ -492,7 +543,7 @@ class MainWindow(QMainWindow):
 
     def _set_debug(self, enabled: bool) -> None:
         self._apply_debug(enabled)
-        self.state.save()
+        self.core.save()
 
     # ------------------------------------------------------------------ #
     # Действия
@@ -728,7 +779,7 @@ class MainWindow(QMainWindow):
         # напоминаем один раз на версию: в приложении (пилюля) и из трея
         if info.version != self.state.last_notified_version:
             self.state.last_notified_version = info.version
-            self.state.save()
+            self.core.save()
             self._notify("Обновление",
                          f"Вышла новая версия {info.version} — нажмите «⬆ {info.version}» "
                          "вверху окна или «Система → Проверить обновление».")
@@ -782,8 +833,10 @@ class MainWindow(QMainWindow):
     def _shutdown(self) -> None:
         self._really_quit = True
         self.probe_timer.stop()
+        if self.service_timer is not None:
+            self.service_timer.stop()
         self._save_geometry()
-        self.state.save()
+        self.core.save()
         self.core.shutdown()
         self._pool.shutdown(wait=False)
         if self.tray is not None:
@@ -815,9 +868,31 @@ def run(setup_only: bool = False) -> None:
     app.setStyleSheet(STYLESHEET)
     if is_windows():
         app.setFont(QFont("Segoe UI", 10))
-    window = MainWindow(setup_only=setup_only, tray_only=tray_only)
-    if not (tray_only and window.tray is not None):
+    from ..service_presence import use_service_ui
+    if use_service_ui(is_windows(), "--experimental-service-ui" in sys.argv[1:]):
+        # A registered or inaccessible service never falls back to a local core.
+        # This interface is deliberately limited until full parity is available.
+        from .service_window import ServiceWindow
+        window = ServiceWindow()
         window.show()
-    if setup_only:
-        window.raise_()
-    sys.exit(app.exec())
+        sys.exit(app.exec())
+    lease = None
+    if is_windows():
+        from ..core_lease import CoreInUse, WindowsCoreLease
+        try:
+            lease = WindowsCoreLease()
+        except (CoreInUse, OSError, RuntimeError):
+            QMessageBox.warning(None, APP_NAME,
+                                "Не удалось запустить ядро: другой экземпляр работает "
+                                "или защита единственного владельца недоступна.")
+            return
+    try:
+        window = MainWindow(setup_only=setup_only, tray_only=tray_only)
+        if not (tray_only and window.tray is not None):
+            window.show()
+        if setup_only:
+            window.raise_()
+        sys.exit(app.exec())
+    finally:
+        if lease is not None:
+            lease.close()

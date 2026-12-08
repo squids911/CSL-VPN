@@ -213,6 +213,23 @@ class TestClientProfiles:
             host="v.csl.by", port=4443, username="u123", password="p456", protocol="softether-sstp")
         assert "Server=v.csl.by:4443" in text and "Hub=CSL_TEST" in text
 
+    def test_native_client_profile_includes_cert_as_comments(self, tmp_path, set_setting):
+        adapter = self._adapter(tmp_path, set_setting)
+        (tmp_path / "softether").mkdir(exist_ok=True)
+        (tmp_path / "softether" / "server_cert.pem").write_text(
+            "-----BEGIN CERTIFICATE-----\nQUJDRA==\n-----END CERTIFICATE-----", encoding="utf-8")
+        text = adapter.render_client_profile(
+            host="v.csl.by", port=5555, username="u123", password="p456", protocol="softether-udp")
+        assert "# CSL-Server-Cert: -----BEGIN CERTIFICATE-----\n" in text
+        assert "# CSL-Server-Cert: QUJDRA==\n" in text
+        assert "# CSL-Server-Cert: -----END CERTIFICATE-----\n" in text
+        assert "Password=p456\n" in text
+
+    def test_native_client_profile_without_cert_has_no_fake_certificate(self, tmp_path, set_setting):
+        text = self._adapter(tmp_path, set_setting).render_client_profile(
+            host="v.csl.by", port=5555, username="u123", password="p456", protocol="softether-udp")
+        assert "CSL-Server-Cert" not in text
+
     def test_openvpn_profile_without_cert(self, tmp_path, set_setting):
         text = self._adapter(tmp_path, set_setting).render_client_profile(
             host="v.csl.by", port=1194, username="u123", password="p456",

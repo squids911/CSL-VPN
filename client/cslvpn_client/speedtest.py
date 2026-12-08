@@ -122,7 +122,8 @@ class _Handler(socketserver.BaseRequestHandler):
     def _readline(self, limit: int = 128) -> str:
         data = b""
         while b"\n" not in data and len(data) < limit:
-            chunk = self.request.recv(64)
+            # Never consume binary payload or the next command after the newline.
+            chunk = self.request.recv(1)
             if not chunk:
                 break
             data += chunk
@@ -323,7 +324,9 @@ class PeerListener:
 def _recv_line(sock: socket.socket, limit: int = 128) -> str:
     data = b""
     while b"\n" not in data and len(data) < limit:
-        chunk = sock.recv(64)
+        # DATA header and binary payload can arrive in the same TCP packet.
+        # Read only the line; a larger recv would discard bytes of the payload.
+        chunk = sock.recv(1)
         if not chunk:
             break
         data += chunk

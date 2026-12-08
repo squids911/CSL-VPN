@@ -15,7 +15,7 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 APP_NAME = "CSL-VPN"
-CLIENT_VERSION = "0.3.1"
+CLIENT_VERSION = "0.3.2"
 
 # Каталог протоколов (единый для GUI и CLI; порядок = порядок в интерфейсе).
 PROTOCOLS = [
@@ -117,6 +117,8 @@ class NetworkProfile:
     protocol: str = "wireguard"
     network_cidr: str = ""          # подсеть сети: единственный маршрут по умолчанию
     extra_routes: str = ""          # доп. маршруты через VPN (через запятую), без 0.0.0.0/0
+    office_mode: bool = False       # локальное подключение к серверу из офиса
+    office_host: str = "10.254.100.252"  # внутренний IPv4-адрес сервера
     configs: dict = field(default_factory=dict)
     protocol_info: dict = field(default_factory=dict)
     speedtest_url: str = ""         # адрес панели внутри туннеля (тест скорости до сервера)
