@@ -29,6 +29,11 @@ Explicit manual connect remains possible. Startup autoconnect settings take
 effect when the service next starts; manual disconnect is retained only until
 that restart.
 
+An internal `request_verified_recovery` primitive can serialize a cleanup and
+retry after a separately verified failure, while respecting manual disconnect and
+the auto-reconnect setting. It is not exposed through IPC and has no production
+caller: a network-change event by itself must not call it.
+
 Current Windows WireGuard health checks inspect service state, not a fresh
 handshake or traffic. An apparently running tunnel may have no usable network.
 There is no integrated physical-network change/sleep-resume provider, trusted

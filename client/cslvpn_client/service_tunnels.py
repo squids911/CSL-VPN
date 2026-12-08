@@ -174,6 +174,35 @@ class TunnelController:
             self._condition.notify_all()
             return {'state': state.phase, 'desired': state.desired}
 
+    def request_verified_recovery(self, slug):
+        """Schedule recovery for a connected, owned tunnel after verified failure.
+
+        This is an internal primitive, not an IPC operation or a network-change
+        detector. Its caller must independently establish a failed data path with
+        a trustworthy, adapter-bound probe; adapter status, stale handshake or a
+        network-change event alone are insufficient. No production caller exists.
+        Never resurrect a manually disconnected or permanently blocked network.
+        """
+        with self._condition:
+            if self._closed:
+                raise RuntimeError('controller closed')
+            state = self._states.get(slug)
+            if state is None:
+                raise ValueError('unknown network')
+            if (not self._auto_reconnect or not state.desired or state.phase != 'connected'
+                    or state.handle is None or state.handle_generation != state.generation):
+                return False
+            state.generation += 1
+            state.cancel.set()
+            state.cancel = threading.Event()
+            state.after_cleanup_retry = True
+            state.after_cleanup_error = False
+            state.after_cleanup_blocked = False
+            state.retry_at = 0.0
+            state.phase = 'cleanup'
+            self._condition.notify_all()
+            return True
+
     def set_auto_reconnect(self, enabled):
         if type(enabled) is not bool:
             raise ValueError('invalid auto-reconnect setting')

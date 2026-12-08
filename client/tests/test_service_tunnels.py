@@ -386,3 +386,87 @@ def test_disabling_auto_reconnect_during_retry_in_flight_blocks_next_retry():
     finally:
         gate.set()
         assert ctl.close(2)
+
+
+def test_verified_recovery_cleans_owned_handle_before_one_reconnect():
+    events = []
+    class Recorded(Driver):
+        def connect(self, slug, cancel):
+            events.append('connect')
+            return super().connect(slug, cancel)
+        def disconnect(self, slug, handle):
+            events.append('disconnect')
+            super().disconnect(slug, handle)
+    ctl = TunnelController({'office': True}, Recorded(), delays=(.01,), health_interval=10)
+    try:
+        wait_for(lambda: ctl.status('office')['state'] == 'connected')
+        assert ctl.request_verified_recovery('office') is True
+        assert ctl.request_verified_recovery('office') is False
+        wait_for(lambda: len(events) == 3 and ctl.status('office')['state'] == 'connected')
+        assert events == ['connect', 'disconnect', 'connect']
+    finally:
+        assert ctl.close(2)
+
+
+def test_verified_recovery_never_restarts_manual_disconnect_or_when_disabled():
+    driver = Driver()
+    ctl = TunnelController({'office': True}, driver, health_interval=10)
+    try:
+        wait_for(lambda: ctl.status('office')['state'] == 'connected')
+        ctl.set_auto_reconnect(False)
+        assert ctl.request_verified_recovery('office') is False
+        ctl.set_desired('office', False)
+        wait_for(lambda: ctl.status('office')['state'] == 'idle')
+        ctl.set_auto_reconnect(True)
+        assert ctl.request_verified_recovery('office') is False
+        assert len(driver.started) == 1
+        with pytest.raises(ValueError):
+            ctl.request_verified_recovery('unknown')
+    finally:
+        assert ctl.close(2)
+
+
+def test_manual_disconnect_during_verified_recovery_wins():
+    entered, gate = threading.Event(), threading.Event()
+    class SlowDown(Driver):
+        def disconnect(self, slug, handle):
+            entered.set()
+            gate.wait(2)
+            super().disconnect(slug, handle)
+    driver = SlowDown()
+    ctl = TunnelController({'office': True}, driver, delays=(.01,), health_interval=10)
+    try:
+        wait_for(lambda: ctl.status('office')['state'] == 'connected')
+        assert ctl.request_verified_recovery('office')
+        assert entered.wait(1)
+        ctl.set_desired('office', False)
+        gate.set()
+        wait_for(lambda: ctl.status('office')['state'] == 'idle')
+        time.sleep(.05)
+        assert len(driver.started) == 1 and len(driver.disconnected) == 1
+    finally:
+        gate.set()
+        assert ctl.close(2)
+
+
+def test_disable_auto_reconnect_during_verified_recovery_cleans_without_restarting():
+    entered, gate = threading.Event(), threading.Event()
+    class SlowDown(Driver):
+        def disconnect(self, slug, handle):
+            entered.set()
+            gate.wait(2)
+            super().disconnect(slug, handle)
+    driver = SlowDown()
+    ctl = TunnelController({'office': True}, driver, delays=(.01,), health_interval=10)
+    try:
+        wait_for(lambda: ctl.status('office')['state'] == 'connected')
+        assert ctl.request_verified_recovery('office')
+        assert entered.wait(1)
+        ctl.set_auto_reconnect(False)
+        gate.set()
+        wait_for(lambda: ctl.status('office')['state'] == 'error')
+        time.sleep(.05)
+        assert len(driver.started) == 1 and len(driver.disconnected) == 1
+    finally:
+        gate.set()
+        assert ctl.close(2)
