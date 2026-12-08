@@ -437,39 +437,37 @@ def ci_real_l2tp_application_worker(stop, ready):
                     original_start(session, name, config)
                     slugs = [slug for slug, record in journal.entries().items() if record['name'] == name]
                     if len(slugs) != 1: raise RuntimeError('CI RAS attempt ownership mismatch')
-                    if slugs[0] == 'sstp':
-                        # CI-only numeric diagnosis: no server, username, password,
-                        # or exception text. Retrying isn't evidence of TCP reach.
-                        original_wait = session.wait_connected
-                        def traced_wait(cancel, timeout=60.0):
+                    # Only this disposable CI mode uses numeric tracing. No
+                    # additional RAS queries are made for diagnostics: a native
+                    # call may itself block, and tracing must not lose ownership.
+                    from cslvpn_client.service_ras_ci_trace import trace_session
+                    prefix = {'native': 'NativeRas', 'soft': 'SoftRas', 'sstp': 'SstpRas'}[slugs[0]]
+                    def record(field, value):
+                        winreg.SetValueEx(key, prefix + field, 0, winreg.REG_DWORD, value)
+                    trace_session(session, record)
+                    original_wait = session.wait_connected
+                    def traced_wait(cancel, timeout=60.0):
+                        try:
+                            return original_wait(cancel, timeout=timeout)
+                        except Exception as exc:
                             try:
-                                return original_wait(cancel, timeout=timeout)
-                            except Exception as exc:
-                                try:
-                                    with session._state_lock:
-                                        terminal = session._terminal
-                                    state = session._status()
-                                    from cslvpn_client.service_ras_dial import _Status
-                                    import ctypes as c
-                                    raw_status = _Status(); raw_status.size = c.sizeof(raw_status)
-                                    handle_exists = bool(session._handle.value)
-                                    raw_result = int(session._api.RasGetConnectStatusW(session._handle, c.byref(raw_status))) if handle_exists else 0xffffffff
-                                    reasons = {'RAS dial failed': 1, 'RAS dial cancelled': 2,
-                                               'RAS dial timed out': 3, 'RAS authentication rejected': 4}
-                                    fields = {'SstpRasReason': reasons.get(str(exc), 0),
-                                              'SstpRasHandle': int(handle_exists),
-                                              'SstpRasRawStatus': raw_result,
-                                              'SstpRasDialError': int(session._dial_error),
-                                              'SstpRasCallbackState': int(terminal[0]) if terminal else 0xffffffff,
-                                              'SstpRasCallbackError': int(terminal[1]) if terminal else 0xffffffff,
-                                              'SstpRasStatusState': int(state[0]) if state else 0xffffffff,
-                                              'SstpRasStatusError': int(state[1]) if state else 0xffffffff}
-                                    for field, value in fields.items():
-                                        winreg.SetValueEx(key, field, 0, winreg.REG_DWORD, value)
-                                except Exception:
-                                    pass  # diagnostics cannot change cleanup behavior
-                                raise
-                        session.wait_connected = traced_wait
+                                with session._state_lock:
+                                    terminal = session._terminal
+                                reasons = {'RAS dial failed': 1, 'RAS dial cancelled': 2,
+                                           'RAS dial timed out': 3, 'RAS authentication rejected': 4}
+                                fields = {'Reason': reasons.get(str(exc), 0),
+                                          'Handle': int(bool(session._handle.value)),
+                                          'DialError': int(session._dial_error),
+                                          'CallbackState': int(terminal[0]) if terminal else 0x7fffffff,
+                                          'CallbackError': int(terminal[1]) if terminal else 0x7fffffff}
+                                for field, value in fields.items():
+                                    if 0 <= value <= 0x7fffffff:
+                                        try: record(field, value)
+                                        except Exception: pass
+                            except Exception:
+                                pass
+                            raise
+                    session.wait_connected = traced_wait
                     winreg.SetValueEx(key, 'Attempt-' + slugs[0], 0, winreg.REG_DWORD, 1)
                 platform.start = start
                 def factory(get_profile):

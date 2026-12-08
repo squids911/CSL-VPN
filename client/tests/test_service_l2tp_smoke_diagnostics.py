@@ -57,6 +57,21 @@ def test_report_accepts_only_fixed_numeric_registry_fields(smoke, monkeypatch, c
     assert 'secret' not in out and 'SstpRasHandle' not in out and 'SstpRasRawStatus' not in out
 
 
+def test_disconnected_keeps_uncertain_cleanup_blocked(smoke):
+    module, _ = smoke
+    states = {'native': {'state': 'error', 'desired': False},
+              'soft': {'state': 'idle', 'desired': False},
+              'sstp': {'state': 'blocked', 'desired': False}}
+    assert module.disconnected(states)
+    for phase in ('connecting', 'connected', 'disconnecting', 'cleanup', 'retrying'):
+        states['sstp']['state'] = phase
+        assert not module.disconnected(states)
+    states['sstp'] = {'state': 'idle', 'desired': True}
+    assert not module.disconnected(states)
+    del states['sstp']
+    assert not module.disconnected(states)
+
+
 def test_rejects_dynamic_phase_before_printing(smoke, capsys):
     module, _ = smoke
     with pytest.raises(ValueError): module.wait(lambda: False, 'secret-phase', seconds=0)

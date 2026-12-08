@@ -10,8 +10,10 @@ from cslvpn_client.service_pipe import query_status, query_application_snapshot,
 KEY = r'SOFTWARE\CSL\VPN-Service\L2tpApplicationCIOnly'
 SLUGS = ('native', 'soft', 'sstp')
 PHASES = frozenset(('attempt-native', 'attempt-soft', 'attempt-sstp', 'sstp-tcp', 'disconnect'))
-RAS_FIELDS = ('SstpRasReason', 'SstpRasHandle', 'SstpRasRawStatus', 'SstpRasDialError',
-              'SstpRasCallbackState', 'SstpRasCallbackError', 'SstpRasStatusState', 'SstpRasStatusError')
+RAS_FIELDS = tuple(prefix + suffix for prefix in ('NativeRas', 'SoftRas', 'SstpRas')
+                   for suffix in ('Reason', 'Handle', 'DialError', 'CallbackState', 'CallbackError',
+                                  'Stage', 'StatusValid', 'StatusState', 'StatusError', 'StatusObserved',
+                                  'HangResult', 'HungUp', 'Listed', 'CloseResult'))
 STATES = frozenset(('idle', 'connecting', 'connected', 'disconnecting', 'blocked', 'error', 'retrying'))
 
 
@@ -70,6 +72,14 @@ def sstp_tcp_reached():
         return winreg.QueryValueEx(key, 'SstpTcpReached')[0] == 1
 
 
+def disconnected(current):
+    # The controller preserves a terminal error or authorization rejection
+    # after a failed connection. These states have no retained handle; cleanup
+    # and disconnecting must never count as complete.
+    return all(current.get(slug, {}).get('desired') is False
+               and current[slug].get('state') in {'idle', 'error', 'blocked'} for slug in SLUGS)
+
+
 def main():
     assert 'set_tunnel_desired' in query_status()['capabilities']
     # All enabled networks must attempt an actual RAS dial, not just a fake driver.
@@ -78,7 +88,7 @@ def main():
     wait(sstp_tcp_reached, 'sstp-tcp')
     for slug in SLUGS:
         assert set_service_tunnel_desired(slug, False)['desired'] is False
-    wait(lambda: all(statuses()[slug] == {'state': 'idle', 'desired': False} for slug in SLUGS), 'disconnect')
+    wait(lambda: disconnected(statuses()), 'disconnect')
     print('L2TP and SSTP auto-started; SSTP reached loopback TCP 4443; IPC disconnect: OK (no VPN handshake)')
 
 
