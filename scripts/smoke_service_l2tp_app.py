@@ -28,12 +28,12 @@ def report_timeout(phase):
     """Report only an allowlist of states and numeric CI test observations."""
     if phase not in PHASES:
         raise ValueError('invalid CI phase')
-    print('CI L2TP timeout phase:', phase, flush=True)
+    print('::notice::CI L2TP timeout phase:', phase, flush=True)
     try:
         current = statuses()
         for slug in SLUGS:
             value = current.get(slug, {}).get('state')
-            print('CI tunnel state:', slug, value if type(value) is str and value in STATES else 'unknown', flush=True)
+            print('::notice::CI tunnel state:', slug, value if type(value) is str and value in STATES else 'unknown', flush=True)
     except Exception:
         print('CI tunnel state: unavailable', flush=True)
     try:
@@ -42,7 +42,7 @@ def report_timeout(phase):
                 try:
                     value, _ = winreg.QueryValueEx(key, field)
                     if type(value) is int and 0 <= value <= 0xffffffff:
-                        print('CI RAS:', field, value, flush=True)
+                        print('::notice::CI RAS:', field, value, flush=True)
                 except OSError:
                     pass
     except OSError:

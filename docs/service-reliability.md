@@ -90,6 +90,15 @@ obtained independently, and a match cannot authenticate peers or historical
 profile contents. It does not examine inactive protocol configurations, approve
 the candidate, write state, contact the server or integrate with Setup.
 
+The inactive Windows capture prototype opens the final directory and file with
+no write/delete sharing, rejects reparse points on those two objects and rejects
+multi-link files; it holds the handles while producing a bounded copy. This is
+not an authenticated or race-proof migration: ancestors have not been fully
+verified here, pre-existing writable mappings are not excluded, and contents may
+have been altered before capture. A disposable-VM smoke exercises handle
+sharing, links and size bounds; it cannot prove provenance or safety against all
+Windows filesystem attacks. Setup does not use this prototype.
+
 ## Pause prototype (not enabled)
 
 The tunnel controller has an in-memory pause gate: it cancels in-flight work,

@@ -200,6 +200,10 @@ jobs:
         shell: pwsh
         run: python scripts/smoke-windows-job.py
 
+      - name: Прототип захвата профиля (только временные CI-файлы)
+        shell: pwsh
+        run: python scripts/smoke-legacy-capture-windows.py
+
       - name: Установить Inno Setup
         shell: pwsh
         run: |
