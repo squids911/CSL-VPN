@@ -9,11 +9,11 @@
 #
 # Если скрипта на сервере ещё нет (ставите прямо по SSH):
 #   # публичный репозиторий
-#   sudo git clone --depth 1 -b arena/4ce070d3-csl-vpn https://github.com/squids911/CSL-VPN.git /opt/cslvpn
+#   sudo git clone --depth 1 -b main https://github.com/squids911/CSL-VPN.git /opt/cslvpn
 #   # приватный (это ваш репозиторий) — со своим токеном, токен в историю не попадает:
 #   read -rsp 'GitHub token: ' GH_TOKEN; echo
 #   sudo GIT_ASKPASS=/bin/true git -c credential.helper= clone --depth 1 \
-#        -b arena/4ce070d3-csl-vpn "https://x-access-token:$GH_TOKEN@github.com/squids911/CSL-VPN.git" /opt/cslvpn
+#        -b main "https://x-access-token:$GH_TOKEN@github.com/squids911/CSL-VPN.git" /opt/cslvpn
 #   unset GH_TOKEN
 #   sudo bash /opt/cslvpn/scripts/install-server.sh --domain v.csl.by --no-certbot
 #
@@ -31,6 +31,25 @@ CODE_READY="${CSLVPN_CODE_READY:-0}"
 
 DOMAIN="${CSLVPN_DOMAIN:-v.csl.by}"
 EMAIL="${CSLVPN_EMAIL:-admin@csl.by}"
+
+APPDIR="${CSLVPN_APPDIR:-/opt/cslvpn}"
+# Адрес репозитория НЕ перетираем: если в /opt/cslvpn уже настроен origin
+# (например git@github.com:… с deploy key), работаем с ним. Явный --repo
+# имеет приоритет, https — только значение по умолчанию для чистого каталога.
+REPO="${CSLVPN_REPO:-}"
+REPO_EXPLICIT=0
+[[ -n "$REPO" ]] && REPO_EXPLICIT=1
+[[ -n "$REPO" ]] || REPO="https://github.com/squids911/CSL-VPN.git"
+WG_PORT_BASE="${CSLVPN_WG_PORT:-51820}"
+# Основная ветка по умолчанию; явный аргумент имеет приоритет над окружением.
+BRANCH="${CSLVPN_BRANCH:-main}"
+WITH_SOFTETHER="${CSLVPN_SOFTETHER:-1}"
+WITH_CERTBOT="${CSLVPN_CERTBOT:-1}"
+# 0 — никогда не трогать git (код уже на месте: залит с ПК или распакован вручную)
+WITH_GIT="${CSLVPN_GIT:-1}"
+GIT_SSH_KEY="${CSLVPN_GIT_SSH_KEY:-}"
+# 1 — обновить код из git, даже если стоит маркер «залито с ПК» (.cslvpn-source)
+REFETCH="${CSLVPN_REFETCH:-0}"
 
 # Разбор аргументов: --domain, --email, --branch, --no-certbot, --no-softether
 while [[ $# -gt 0 ]]; do
@@ -54,24 +73,6 @@ while [[ $# -gt 0 ]]; do
        exit 2 ;;
   esac
 done
-APPDIR="${CSLVPN_APPDIR:-/opt/cslvpn}"
-# Адрес репозитория НЕ перетираем: если в /opt/cslvpn уже настроен origin
-# (например git@github.com:… с deploy key), работаем с ним. Явный --repo
-# имеет приоритет, https — только значение по умолчанию для чистого каталога.
-REPO="${CSLVPN_REPO:-}"
-REPO_EXPLICIT=0
-[[ -n "$REPO" ]] && REPO_EXPLICIT=1
-[[ -n "$REPO" ]] || REPO="https://github.com/squids911/CSL-VPN.git"
-WG_PORT_BASE="${CSLVPN_WG_PORT:-51820}"
-# Ветка репозитория: по умолчанию рабочая ветка проекта (в main код ещё не слит)
-BRANCH="${CSLVPN_BRANCH:-arena/4ce070d3-csl-vpn}"
-WITH_SOFTETHER="${CSLVPN_SOFTETHER:-1}"
-WITH_CERTBOT="${CSLVPN_CERTBOT:-1}"
-# 0 — никогда не трогать git (код уже на месте: залит с ПК или распакован вручную)
-WITH_GIT="${CSLVPN_GIT:-1}"
-GIT_SSH_KEY="${CSLVPN_GIT_SSH_KEY:-}"
-# 1 — обновить код из git, даже если стоит маркер «залито с ПК» (.cslvpn-source)
-REFETCH="${CSLVPN_REFETCH:-0}"
 if [[ -n "$GIT_SSH_KEY" ]]; then
   [[ -f "$GIT_SSH_KEY" ]] || { echo "нет ключа $GIT_SSH_KEY" >&2; exit 2; }
   # sudo вычищает окружение, поэтому GIT_SSH_COMMAND задаём здесь, а не снаружи

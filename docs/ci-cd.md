@@ -9,12 +9,10 @@
 | **CI** (`.github/workflows/ci.yml`) | каждый `push` и pull request | тесты + артефакты сборки Windows и Linux |
 | **Release** (`.github/workflows/release.yml`) | тег `v*` или ручной запуск | файлы, прикреплённые к GitHub Release |
 
-> **Важно про ветки.** GitHub запускает workflow только если файл `.github/workflows/*.yml`
-> есть в **той ветке, куда идёт push**. Рабочая ветка `arena/4ce070d3-csl-vpn`
-> содержит `ci.yml`, поэтому CI на ней работает. `release.yml` появится в списке
-> Actions только после слияния ветки в `main` (или пушем по `main`); до слияния
-> релиз собирается кнопкой **Actions → CI → Run workflow** — установщики лежат
-> в Artifacts.
+> **Важно про ветки.** CI проверяет код выбранной ветки; экспериментальные
+> сборки `feature/windows-service` не являются готовым релизом. Даже зелёный CI
+> не заменяет проверки реального VPN, восстановления RAS и WORK/HOME. Не
+> публикуйте релиз до прохождения этих проверок и согласования версии.
 
 Артефакты CI (вкладка **Actions → нужный запуск → Artifacts**):
 
@@ -25,19 +23,20 @@
 ## Как получить установщик Windows
 
 **Вариант 1 — без тега (быстро):**
-1. GitHub → **Actions** → **CI** → **Run workflow** (ветка `arena/4ce070d3-csl-vpn`).
+1. GitHub → **Actions** → **CI** → **Run workflow** (нужная ветка: `main` или `feature/windows-service`).
 2. Дождаться зелёного «Сборка Windows-клиента» (~10 минут).
 3. Внизу страницы запуска — **Artifacts → cslvpn-windows-client**.
 
-**Вариант 2 — релиз (постоянная ссылка):** после слияния ветки в `main`
+**Вариант 2 — релиз (постоянная ссылка):** только после согласованных проверок, с версией выше установленной и соответствующей версии проекта:
 ```bash
-git tag v0.1.0
-git push origin v0.1.0
+# VERSION задаётся только после согласования и проверки соответствия проекта
+VERSION=""   # подставьте проверенную версию, например X.Y.Z
+[ -n "$VERSION" ] && git tag "v$VERSION" && git push origin "v$VERSION"
 ```
-Через ~15 минут: GitHub → **Releases** → `CSL-VPN 0.1.0` с файлами.
+Через ~15 минут: GitHub → **Releases** → выбранная версия с файлами.
 Ссылка вида `https://github.com/squids911/CSL-VPN/releases/latest` остаётся постоянной.
 
-Версию можно задать и без тега: **Actions → Release → Run workflow** → ввести `0.1.0`
+Версию можно задать и без тега: **Actions → Release → Run workflow** → ввести проверенную версию проекта
 (кнопка доступна, когда `release.yml` есть в ветке по умолчанию — см. врезку выше).
 
 ## Как файлы попадают на сервер
@@ -47,7 +46,7 @@ git push origin v0.1.0
 
 ```bash
 bash scripts/upload-client-artifacts.sh -H 37.17.55.196 -p 55777 -u root -k ~/.ssh/cslvpn \
-  --branch arena/4ce070d3-csl-vpn --domain v.csl.by
+  --branch main --domain v.csl.by
 ```
 
 Скрипт берёт последний зелёный запуск CI, скачивает артефакты, проверяет состав и
@@ -58,14 +57,14 @@ bash scripts/upload-client-artifacts.sh -H 37.17.55.196 -p 55777 -u root -k ~/.s
 
 | Шаг | Что ловит |
 |---|---|
-| серверные тесты (110) | логика API, панели, IPAM |
-| клиентские тесты (37) | работа против **живого** сервера, который CI поднимает сам |
+| серверные тесты | логика API, панели, IPAM |
+| клиентские тесты | работа против **живого** сервера, который CI поднимает сам |
 | `check-ps1.py` | `.ps1` без BOM/CRLF, «умные кавычки», непарные скобки |
 | `check-env-quoting.py` | пароли со спецсимволами в `server.env` (bash + systemd) |
 | `bash -n` по всем `.sh` | синтаксис bash-скриптов |
 | `check-wxs.py` | ссылки MSI на файлы, `ComponentRef`, KeyPath, парность `<?if?>` |
 | `make check-upload` | синтаксис и `--help` скрипта выгрузки на сервер |
-| `smoke_gui.py` | все окна GUI строятся (Tkinter-заглушки, без дисплея) |
+| `smoke_gui.py` | все окна GUI строятся (PySide6 offscreen, без дисплея) |
 
 Те же проверки локально:
 

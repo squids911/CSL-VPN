@@ -29,7 +29,7 @@ param(
     [string]$User = "root",
     [string]$Key = "",
     [string]$Repo = "squids911/CSL-VPN",
-    [string]$Ref = "arena/4ce070d3-csl-vpn",
+    [string]$Ref = "main",
     [string]$FromEnv = "",
     [switch]$Verify,
     [switch]$StrictHostKey

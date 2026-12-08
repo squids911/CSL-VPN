@@ -54,7 +54,7 @@ param(
     [Parameter(ParameterSetName = 'Deploy')][switch]$Deploy,
     [Parameter(ParameterSetName = 'Deploy')][string]$Domain = "v.csl.by",
     [Parameter(ParameterSetName = 'Deploy')][string]$Email = "admin@csl.by",
-    [Parameter(ParameterSetName = 'Deploy')][string]$Branch = "arena/4ce070d3-csl-vpn",
+    [Parameter(ParameterSetName = 'Deploy')][string]$Branch = "main",
 
     [Parameter(ParameterSetName = 'Command', Mandatory = $true)][string]$Command,
 

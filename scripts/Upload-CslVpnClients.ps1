@@ -22,7 +22,7 @@
 .EXAMPLE
     # узел сам скачает последний зелёный CI (токен уже в ~/.cslvpn-gh-token)
     .\scripts\Upload-CslVpnClients.ps1 -Server 10.254.100.252 `
-        -Branch arena/4ce070d3-csl-vpn -UseServerToken
+        -Branch main -UseServerToken
 
 .EXAMPLE
     # только проверить, что получится (ничего не меняет на узле)

@@ -51,7 +51,7 @@ param(
     [string]$User = "root",
     [int]$Port = 22,
     [string]$IdentityFile,
-    [string]$Branch = "arena/4ce070d3-csl-vpn",
+    [string]$Branch = "main",
     [switch]$SkipTls
 )
 

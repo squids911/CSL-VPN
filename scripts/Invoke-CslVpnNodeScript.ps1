@@ -26,7 +26,7 @@
 .EXAMPLE
     # посмотреть, что уже лежит в каталоге выгрузки на узле
     .\scripts\Invoke-CslVpnNodeScript.ps1 -Server 10.254.100.252 `
-        -Script upload-client-artifacts.sh -ScriptArgs '--branch arena/4ce070d3-csl-vpn --list'
+        -Script upload-client-artifacts.sh -ScriptArgs '--branch main --list'
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Server,
@@ -36,7 +36,7 @@ param(
     [string]$User = "root",
     [string]$Key = "",
     [string]$Repo = "squids911/CSL-VPN",
-    [string]$Ref = "arena/4ce070d3-csl-vpn",
+    [string]$Ref = "main",
     [switch]$StrictHostKey,
     [switch]$AskPassword,
     [switch]$LocalOnly,

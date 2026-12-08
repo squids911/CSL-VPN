@@ -35,7 +35,7 @@ type $env:USERPROFILE\.ssh\cslvpn.pub | ssh -p 55777 root@37.17.55.196 "mkdir -p
 $env:GH_TOKEN = "<токен>"
 bash scripts/upload-client-artifacts.sh `
   -H 37.17.55.196 -p 55777 -u root -k "$env:USERPROFILE\.ssh\cslvpn" `
-  --branch arena/4ce070d3-csl-vpn --domain v.csl.by
+  --branch main --domain v.csl.by
 ```
 
 Что произойдёт:
@@ -65,7 +65,7 @@ cd E:\!Github\CSL-VPN-repo
 
 # ВАРИАНТ 1: узел сам скачает последний зелёный CI (токен уже в ~/.cslvpn-gh-token)
 .\scripts\Upload-CslVpnClients.ps1 -Server 10.254.100.252 `
-    -Branch arena/4ce070d3-csl-vpn -UseServerToken
+    -Branch main -UseServerToken
 
 # ВАРИАНТ 2: вы скачали zip в браузере (Actions -> запуск -> Artifacts)
 # можно несколько сразу; имена можно не указывать — возьмутся свежие
@@ -174,11 +174,11 @@ read -rsp "GitHub token: " t && printf '%s' "$t" > ~/.cslvpn-gh-token; echo; uns
 
 # 2. посмотреть, что есть (необязательно)
 GH_TOKEN=$(cat ~/.cslvpn-gh-token) bash /tmp/upload.sh \
-  --list --branch arena/4ce070d3-csl-vpn --run 47124959717
+  --list --branch main --run 47124959717
 
 # 3. скачать последний зелёный CI и разложить в каталог выгрузки
 GH_TOKEN=$(cat ~/.cslvpn-gh-token) bash /tmp/upload.sh \
-  --branch arena/4ce070d3-csl-vpn --domain v.csl.by
+  --branch main --domain v.csl.by
 ```
 
 Скрипт сам определит каталог выгрузки по юниту `cslvpn-server.service`

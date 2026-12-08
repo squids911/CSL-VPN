@@ -19,11 +19,11 @@
 #   A) с ПК/CI — скачать из GitHub и положить на сервер:
 #      GH_TOKEN=<токен> ./scripts/upload-client-artifacts.sh \
 #          -H 37.17.55.196 -p 55777 -u root -k ~/.ssh/cslvpn --domain v.csl.by \
-#          --branch arena/4ce070d3-csl-vpn
+#          --branch main
 #
 #   B) НА САМОМ VPN-УЗЛЕ (srv-vpn) — скрипт скачает артефакты из GitHub API и
 #      разложит их в каталог выгрузки. Без -H режим локальный (--local) сам:
-#        bash /tmp/upload-client-artifacts.sh --branch arena/4ce070d3-csl-vpn \
+#        bash /tmp/upload-client-artifacts.sh --branch main \
 #             --token-file ~/.cslvpn-gh-token --domain v.csl.by
 #
 #      токен: один раз создать файл ~/.cslvpn-gh-token (скрипт берёт его сам);

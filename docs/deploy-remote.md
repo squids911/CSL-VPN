@@ -134,7 +134,7 @@ CSL-VPN\
 
 ```powershell
 # вариант через Git (если git установлен)
-git clone -b arena/4ce070d3-csl-vpn https://github.com/squids911/CSL-VPN.git
+git clone -b main https://github.com/squids911/CSL-VPN.git
 cd CSL-VPN
 .\scripts\Deploy-CslVpn.ps1 -Server 37.17.55.196 -Port 55777 -Domain v.csl.by -Email admin@csl.by
 ```
@@ -207,15 +207,14 @@ PowerShell 5.1 падал бы с «Непредвиденная лексема�
 ## 0.6b. «Имя ".\scripts\Bootstrap-CslVpn.ps1" не распознано» — что это значит
 
 `CommandNotFoundException` — это **не** ошибка скрипта: PowerShell не нашёл файл по
-указанному пути. Скрипт лежит в ветке `arena/4ce070d3-csl-vpn`, а `main` — пустая
-заготовка с одним `README.md`, поэтому после `git pull` в ветке `main` папки `scripts\`
-просто нет.
+указанному пути. Проверьте, что вы открыли корень актуального клона и выбрали
+ветку, в которой присутствует `scripts\Bootstrap-CslVpn.ps1`. Основная ветка — `main`.
 
 Проверка в текущей папке:
 
 ```powershell
 Test-Path .\scripts\Bootstrap-CslVpn.ps1   # False → вы не в той папке/ветке
-git rev-parse --abbrev-ref HEAD            # должно быть arena/4ce070d3-csl-vpn
+git rev-parse --abbrev-ref HEAD            # должно быть main
 ```
 
 Лечение — перейти в папку проекта и на нужную ветку:
@@ -223,7 +222,7 @@ git rev-parse --abbrev-ref HEAD            # должно быть arena/4ce070d
 ```powershell
 cd E:\!Github\CSL-VPN-repo
 git fetch origin
-git checkout arena/4ce070d3-csl-vpn
+git checkout main
 git pull
 Test-Path .\scripts\Bootstrap-CslVpn.ps1   # True
 .\scripts\Bootstrap-CslVpn.ps1 -Server 37.17.55.196 -Port 55777 -AdminPassword "Ex4mple*(+"
@@ -352,10 +351,10 @@ GitHub → ваш репозиторий → **Settings → Deploy keys → Add 
 ```bash
 # порт 22 иногда закрыт у хостера — тогда через 443:
 GIT_SSH_COMMAND='ssh -i /root/.ssh/cslvpn_deploy -o IdentitiesOnly=yes' \
-git clone --depth 1 -b arena/4ce070d3-csl-vpn git@github.com:squids911/CSL-VPN.git /opt/cslvpn
+git clone --depth 1 -b main git@github.com:squids911/CSL-VPN.git /opt/cslvpn
 # если 22 недоступен:
 GIT_SSH_COMMAND='ssh -i /root/.ssh/cslvpn_deploy -o IdentitiesOnly=yes -p 443' \
-git clone --depth 1 -b arena/4ce070d3-csl-vpn ssh://git@ssh.github.com:443/squids911/CSL-VPN.git /opt/cslvpn
+git clone --depth 1 -b main ssh://git@ssh.github.com:443/squids911/CSL-VPN.git /opt/cslvpn
 ```
 
 Дальше обновления — `git -C /opt/cslvpn pull` без паролей.
@@ -365,7 +364,7 @@ git clone --depth 1 -b arena/4ce070d3-csl-vpn ssh://git@ssh.github.com:443/squid
 ```bash
 read -rsp 'GitHub token: ' GH_TOKEN; echo            # токен не попадает в историю
 sudo GIT_ASKPASS=/bin/true git -c credential.helper= clone --depth 1 \
-     -b arena/4ce070d3-csl-vpn \
+     -b main \
      "https://x-access-token:$GH_TOKEN@github.com/squids911/CSL-VPN.git" /opt/cslvpn
 unset GH_TOKEN
 ```
@@ -411,8 +410,8 @@ cd /opt/cslvpn
 git init
 git remote add origin git@github.com:squids911/CSL-VPN.git
 GIT_SSH_COMMAND='ssh -i /root/.ssh/cslvpn_deploy -o IdentitiesOnly=yes' \
-  git fetch --depth 1 origin arena/4ce070d3-csl-vpn
-git checkout -f -B arena/4ce070d3-csl-vpn FETCH_HEAD
+  git fetch --depth 1 origin main
+git checkout -f -B main FETCH_HEAD
 git log --oneline -1        # видно коммит → всё получилось
 ```
 
@@ -421,7 +420,7 @@ git log --oneline -1        # видно коммит → всё получил�
 ```bash
 cd /opt && mv cslvpn cslvpn.old.$(date +%s)     # не удаляем, а отодвигаем
 GIT_SSH_COMMAND='ssh -i /root/.ssh/cslvpn_deploy -o IdentitiesOnly=yes' \
-  git clone --depth 1 -b arena/4ce070d3-csl-vpn git@github.com:squids911/CSL-VPN.git /opt/cslvpn
+  git clone --depth 1 -b main git@github.com:squids911/CSL-VPN.git /opt/cslvpn
 ```
 
 Проверка ключа, если `git fetch` ругается на `Permission denied (publickey)`:
@@ -443,7 +442,7 @@ ssh -i /root/.ssh/cslvpn_deploy -T git@github.com     # ждём: "Hi squids911/
 ```bash
 # скачать и запустить (подтянет ветку и сразу поставит)
 curl -fsSL -o /tmp/cslvpn-boot.sh \
-  https://raw.githubusercontent.com/squids911/CSL-VPN/arena/4ce070d3-csl-vpn/scripts/bootstrap-ssh.sh
+  https://raw.githubusercontent.com/squids911/CSL-VPN/main/scripts/bootstrap-ssh.sh
 sudo bash /tmp/cslvpn-boot.sh --repo git@github.com:squids911/CSL-VPN.git \
      --domain v.csl.by --ssh-key /root/.ssh/cslvpn_deploy --no-certbot
 ```
@@ -461,8 +460,8 @@ cd /opt/cslvpn
 git init
 git remote add origin git@github.com:squids911/CSL-VPN.git
 GIT_SSH_COMMAND='ssh -i /root/.ssh/cslvpn_deploy -o IdentitiesOnly=yes' \
-  git fetch --depth 1 origin arena/4ce070d3-csl-vpn
-git checkout -f -B arena/4ce070d3-csl-vpn FETCH_HEAD
+  git fetch --depth 1 origin main
+git checkout -f -B main FETCH_HEAD
 grep -c -- '--ssh-key' scripts/install-server.sh    # >0 → скрипт свежий
 ```
 
@@ -509,8 +508,8 @@ sudo bash scripts/install-server.sh --domain v.csl.by --no-certbot --refetch
 cd /opt/cslvpn
 git remote set-url origin git@github.com:squids911/CSL-VPN.git
 GIT_SSH_COMMAND='ssh -i /root/.ssh/cslvpn_deploy -o IdentitiesOnly=yes' \
-  git fetch --depth 1 origin arena/4ce070d3-csl-vpn
-git checkout -f -B arena/4ce070d3-csl-vpn FETCH_HEAD
+  git fetch --depth 1 origin main
+git checkout -f -B main FETCH_HEAD
 ```
 
 Чтобы ключ подхватывался и дальше, пропишите его для этого репозитория:
@@ -531,7 +530,7 @@ git config credential.helper store     # необязательно: сохра�
 
 ```bash
 ssh -i /root/.ssh/cslvpn_deploy -T git@github.com     # → "Hi squids911/CSL-VPN! …"
-git ls-remote --heads origin arena/4ce070d3-csl-vpn   # → строка с хешем
+git ls-remote --heads origin main   # → строка с хешем
 ```
 
 ### 5.4. Установка (после любого из 5.1–5.3e)

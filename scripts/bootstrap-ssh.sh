@@ -3,7 +3,7 @@
 #
 #   # 1) первый раз: скачать скрипт и запустить (одна строка)
 #   curl -fsSL -o /tmp/cslvpn-boot.sh \
-#     https://raw.githubusercontent.com/squids911/CSL-VPN/arena/4ce070d3-csl-vpn/scripts/bootstrap-ssh.sh
+#     https://raw.githubusercontent.com/squids911/CSL-VPN/main/scripts/bootstrap-ssh.sh
 #   sudo bash /tmp/cslvpn-boot.sh --domain v.csl.by --no-certbot --ssh-key /root/.ssh/cslvpn_deploy
 #
 #   # 2) подтянуть только свежий код (без установки)
@@ -18,7 +18,7 @@
 set -Eeuo pipefail
 
 REPO="${CSLVPN_REPO:-git@github.com:squids911/CSL-VPN.git}"
-BRANCH="${CSLVPN_BRANCH:-arena/4ce070d3-csl-vpn}"
+BRANCH="${CSLVPN_BRANCH:-main}"
 APPDIR="${CSLVPN_APPDIR:-/opt/cslvpn}"
 SSH_KEY="${CSLVPN_GIT_SSH_KEY:-}"
 REPO_SET="${CSLVPN_REPO:+1}"; REPO_SET="${REPO_SET:-0}"

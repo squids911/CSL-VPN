@@ -44,7 +44,7 @@ param(
     [string]$Email = "admin@csl.by",
     [string]$AdminPassword,
     [string]$KeyPath = "$env:USERPROFILE\.ssh\cslvpn_ed25519",
-    [string]$Branch = "arena/4ce070d3-csl-vpn"
+    [string]$Branch = "main"
 )
 
 $ErrorActionPreference = "Stop"
