@@ -79,6 +79,15 @@ class CiWireGuardPlatform:
     def alive(self, name): return self._exists(name)
 
 
+def report_candidates(phase, results, attempts):
+    # Only fixed labels/counts; never print wg output, keys or OS error text.
+    if phase not in ('fallback', 'public'):
+        raise ValueError('invalid CI phase')
+    safe = [v if type(v) is str and v in ('verified', 'timeout', 'unknown') else 'invalid'
+            for v in results[:4]]
+    print(f'::notice::CI WireGuard {phase}: outcomes={",".join(safe) or "none"}; attempts={int(attempts)}', flush=True)
+
+
 def main():
     if os.name != 'nt' or os.environ.get('GITHUB_ACTIONS') != 'true' or len(sys.argv) != 2:
         raise RuntimeError('disposable Windows GitHub runner only')
@@ -124,7 +133,7 @@ def main():
         outcome = observe_attempt(cancel, send_probe=send, read_handshake=read,
                                   timeout=6, interval=1)
         results.append(outcome)
-        print('CI candidate', len(results), 'handshake outcome:', outcome, flush=True)
+        print('::notice::CI candidate', len(results), 'handshake outcome:', outcome, flush=True)
         return outcome
 
     driver = AutoOwnedWireGuardDriver(journal, platform, lambda _: profile, probe=probe)
@@ -132,6 +141,7 @@ def main():
     try:
         handle = driver.connect('office', threading.Event())
         if results != ['timeout', 'verified'] or len(platform.attempts) != 2:
+            report_candidates('fallback', results, len(platform.attempts))
             raise RuntimeError('unexpected automatic CI candidate sequence')
         if journal.entries() != {'office': handle.name}:
             raise RuntimeError('incorrect automatic CI ownership')
@@ -147,6 +157,7 @@ def main():
         results.clear()
         handle = driver.connect('office', threading.Event())
         if results != ['verified'] or len(platform.attempts) != 3:
+            report_candidates('public', results, len(platform.attempts))
             raise RuntimeError('public candidate was not selected directly')
         driver.disconnect('office', handle)
         handle = None
