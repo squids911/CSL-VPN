@@ -16,7 +16,7 @@ def worker(stop, ready):
         backend.close()
 
 def managed_core_worker(stop, ready, registry_path, enrollment_path=None, *, local_readers=False,
-                        tunnel_driver=None, tunnel_driver_factory=None):
+                        tunnel_driver=None, tunnel_driver_factory=None, initial_state=load_client_state):
     # A simulated tunnel driver is supplied only by the disposable CI mode.
     from cslvpn_client.core_lease import WindowsCoreLease
     from cslvpn_client.service_profile import ServiceProfileStore, WindowsProfileBackend
@@ -25,7 +25,7 @@ def managed_core_worker(stop, ready, registry_path, enrollment_path=None, *, loc
     with WindowsCoreLease():
         profile = WindowsProfileBackend(path=registry_path)
         try:
-            store = ServiceProfileStore(profile, load_client_state)
+            store = ServiceProfileStore(profile, initial_state)
             journal_backend = None
             try:
                 if enrollment_path is not None:
@@ -110,7 +110,7 @@ def experimental_wireguard_worker(stop, ready):
             backend.close()
 
 
-def experimental_multiprotocol_worker(stop, ready):
+def experimental_multiprotocol_worker(stop, ready, *, clean_profile=False):
     """Experimental Setup-managed worker; not ready for a public release.
 
     A crash during RAS dial intentionally blocks recovery, including potentially
@@ -151,10 +151,18 @@ def experimental_multiprotocol_worker(stop, ready):
                 heartbeat=lambda slug: access_for(slug).heartbeat(slug), parser=parse)
             return ProtocolTunnelRouter(profile, {'wireguard': wg, 'l2tp-ipsec': ras,
                                         'softether-l2tp': ras, 'softether-sstp': ras})
+        # Clean-profile mode is a distinct registered service command. It must
+        # never open the legacy profile even if the protected store is absent.
+        from cslvpn_client.settings import ClientState
         managed_core_worker(stop, ready, PROFILE_REG_PATH, JOURNAL_PATH,
-                            local_readers=True, tunnel_driver_factory=factory)
+                            local_readers=True, tunnel_driver_factory=factory,
+                            initial_state=ClientState if clean_profile else load_client_state)
     finally:
         for backend in reversed(backends): backend.close()
+
+
+def experimental_clean_profile_worker(stop, ready):
+    experimental_multiprotocol_worker(stop, ready, clean_profile=True)
 
 
 def ci_trace_ras_session(session):
@@ -708,10 +716,11 @@ def installer_command(operation):
     """Private Setup.exe helper, with no arbitrary executable/service names."""
     from cslvpn_client.service_setup import ServiceSetup
     from cslvpn_client.service_setup_windows import WindowsServiceSetup
-    setup = ServiceSetup(WindowsServiceSetup())
-    if operation == '--setup-prepare':
+    clean_profile = operation in ('--setup-prepare-clean-profile', '--setup-install-clean-profile')
+    setup = ServiceSetup(WindowsServiceSetup(), clean_profile=clean_profile)
+    if operation in ('--setup-prepare', '--setup-prepare-clean-profile'):
         setup.prepare()
-    elif operation == '--setup-install':
+    elif operation in ('--setup-install', '--setup-install-clean-profile'):
         # Only the installed service binary may register itself.
         from pathlib import Path
         if Path(sys.executable).resolve() != setup._platform.exe.resolve():
@@ -724,7 +733,8 @@ def installer_command(operation):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 2 and sys.argv[1] in {'--setup-prepare', '--setup-install', '--setup-uninstall'}:
+    if len(sys.argv) == 2 and sys.argv[1] in {'--setup-prepare', '--setup-install', '--setup-uninstall',
+                                                '--setup-prepare-clean-profile', '--setup-install-clean-profile'}:
         try:
             installer_command(sys.argv[1])
         except Exception as exc:
@@ -751,6 +761,8 @@ if __name__ == "__main__":
         selected = ci_simulated_tunnel_worker
     elif "--ci-isolated-core" in sys.argv[1:]:
         selected = isolated_ci_worker
+    elif "--experimental-multiprotocol-clean-profile" in sys.argv[1:]:
+        selected = experimental_clean_profile_worker
     elif "--experimental-multiprotocol" in sys.argv[1:]:
         selected = experimental_multiprotocol_worker
     elif "--experimental-wireguard" in sys.argv[1:]:

@@ -16,13 +16,22 @@ class UnsafeLegacyProfile(SetupError):
 
 
 class ServiceSetup:
-    def __init__(self, platform):
+    def __init__(self, platform, *, clean_profile=False):
+        if type(clean_profile) is not bool:
+            raise ValueError('invalid profile mode')
         self._platform = platform
+        self._clean_profile = clean_profile
+
+    def _validate_paths(self, *, before_copy):
+        if self._clean_profile:
+            self._platform.validate_install_paths_only(before_copy=before_copy)
+        else:
+            self._platform.validate_paths(before_copy=before_copy)
 
     def prepare(self):
         # Legacy clients don't take the new core mutex, so they must be absent
         # before SCM stop/migration rather than assuming the mutex suffices.
-        self._platform.validate_paths(before_copy=True)
+        self._validate_paths(before_copy=True)
         if self._platform.legacy_client_running():
             raise SetupError('close all running CSL-VPN clients first')
         state = self._platform.service_state()
@@ -34,17 +43,23 @@ class ServiceSetup:
             raise SetupError('close all running CSL-VPN clients first')
 
     def install(self):
-        self._platform.validate_paths(before_copy=False)
+        self._validate_paths(before_copy=False)
         if self._platform.legacy_client_running():
             raise SetupError('close all running CSL-VPN clients first')
         state = self._platform.service_state()
         if state is None:
-            self._platform.create_service()
+            if self._clean_profile:
+                self._platform.create_clean_service()
+            else:
+                self._platform.create_service()
         else:
             self._platform.require_owned_service()
             if state != 'stopped':
                 raise SetupError('existing service was not stopped')
-            self._platform.configure_service()
+            if self._clean_profile:
+                self._platform.configure_clean_service()
+            else:
+                self._platform.configure_service()
         # Never claim success until SCM reports the process running.
         self._platform.start_service()
 

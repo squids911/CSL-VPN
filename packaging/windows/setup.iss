@@ -38,6 +38,7 @@ Name: "desktopicon"; Description: "Ярлык на рабочем столе"; G
 Name: "autostart"; Description: "Запускать CSL-VPN при входе в систему"; GroupDescription: "Автозапуск:"
 Name: "wireguard"; Description: "Установить WireGuard for Windows (рекомендуется)"; GroupDescription: "Компоненты:"
 Name: "softether"; Description: "Установить SoftEther VPN Client (служба CSL-VPN пока его не использует)"; GroupDescription: "Компоненты:"; Flags: unchecked
+Name: "cleanprofile"; Description: "Установить без переноса старого профиля (старые сети не появятся автоматически)"; GroupDescription: "Профиль:"; Flags: unchecked
 
 [Files]
 Source: "CSL-VPN.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -81,6 +82,7 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   TempHelper: String;
+  PrepareCommand: String;
   ExitCode: Integer;
 begin
   Result := '';
@@ -90,20 +92,34 @@ begin
     Result := 'Для установки службы используйте каталог Program Files\CSL-VPN.';
     exit;
   end;
+  PrepareCommand := '--setup-prepare';
+  if WizardIsTaskSelected('cleanprofile') then begin
+    if not WizardSilent then
+      if MsgBox('Старый профиль останется на диске, но переноситься не будет. Если у службы ещё нет своего профиля, список сетей будет пустым; повторная регистрация может создать новое устройство. Продолжить?', mbConfirmation, MB_YESNO) <> IDYES then begin
+        Result := 'Установка отменена: перенос профиля не выбран.';
+        exit;
+      end;
+    PrepareCommand := '--setup-prepare-clean-profile';
+  end;
   ExtractTemporaryFile('CSL-VPN-Service.exe');
   TempHelper := ExpandConstant('{tmp}\CSL-VPN-Service.exe');
-  if not Exec(TempHelper, '--setup-prepare', '', SW_HIDE, ewWaitUntilTerminated, ExitCode) then
+  if not Exec(TempHelper, PrepareCommand, '', SW_HIDE, ewWaitUntilTerminated, ExitCode) then
     Result := 'Не удалось выполнить проверку установки. Профили не изменены.'
   else if ExitCode = 20 then
-    Result := 'Обнаружен старый профиль с небезопасными правами доступа. Автоматический перенос остановлен; профили не изменены. Не меняйте права вручную — требуется безопасная миграция.'
+    Result := 'Старый профиль имеет небезопасные права, поэтому перенос остановлен. Профиль не изменён. Для установки без переноса нажмите «Назад» и выберите соответствующую задачу: старые сети не появятся автоматически. Не меняйте права вручную.'
   else if ExitCode <> 0 then
     Result := 'Закройте все экземпляры CSL-VPN. Не удалось безопасно остановить службу или проверить права на файлы. Профили не изменены.';
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  InstallCommand: String;
 begin
   if CurStep = ssPostInstall then begin
-    if not RunServiceHelper(ExpandConstant('{app}\CSL-VPN-Service.exe'), '--setup-install') then
+    InstallCommand := '--setup-install';
+    if WizardIsTaskSelected('cleanprofile') then
+      InstallCommand := '--setup-install-clean-profile';
+    if not RunServiceHelper(ExpandConstant('{app}\CSL-VPN-Service.exe'), InstallCommand) then
       RaiseException('Не удалось установить или запустить службу CSL-VPN. Профили сохранены.');
   end;
 end;

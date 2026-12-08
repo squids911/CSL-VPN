@@ -67,6 +67,18 @@ CI must simulate an ordinary-user-owned directory and adversarial changes before
 using this on real machines. Do not instruct users to change existing ACLs or
 owners without a separately reviewed migration procedure and backup.
 
+Experimental Setup offers an **explicit, unchecked** clean-profile task as an
+installation alternative. It keeps the legacy files untouched, does not read
+or migrate them, and registers a distinct service mode which initializes an
+empty protected profile only when there is no existing service-owned profile.
+A pre-existing service profile is preserved and may contain networks; old
+ProgramData networks are not automatically available. Re-enrollment can create
+a duplicate device and is not a substitute for migration. The clean task does
+not resolve incomplete RAS recovery, enrollment atomicity or automatic network
+switching and is not a production release. The ordinary migration path remains
+fail-closed; choosing the clean task is not administrator approval of legacy
+contents. No ACLs of the legacy directory are changed.
+
 `service_legacy_migration.prepare_legacy_candidate` is an **inactive** first
 building block: it parses a single already-captured bounded byte snapshot and
 checks service-store field types, without changing files or registry. It does

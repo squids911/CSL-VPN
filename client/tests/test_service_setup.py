@@ -141,3 +141,68 @@ def test_unsafe_program_files_is_not_misclassified_as_legacy(monkeypatch, tmp_pa
     with pytest.raises(PermissionError) as err:
         ServiceSetup(platform).prepare()
     assert not isinstance(err.value, UnsafeLegacyProfile)
+
+
+def test_explicit_clean_install_preserves_legacy_and_uses_only_clean_service_mode():
+    p = Platform()
+    p.validate_install_paths_only = lambda *, before_copy: p.calls.append(('clean-paths', before_copy))
+    p.validate_paths = lambda **kwargs: pytest.fail('clean install inspected legacy path')
+    p.create_service = lambda: pytest.fail('clean install registered legacy-reading mode')
+    def create_clean():
+        p.calls.append('create-clean')
+        p.state = 'stopped'
+    p.create_clean_service = create_clean
+    setup = ServiceSetup(p, clean_profile=True)
+    setup.prepare()
+    setup.install()
+    assert p.state == 'running'
+    assert p.calls == [('clean-paths', True), 'clients', 'query', 'clients',
+                       ('clean-paths', False), 'clients', 'query', 'create-clean', 'start']
+
+
+def test_clean_upgrade_still_checks_ownership_and_only_selects_clean_mode():
+    p = Platform('running')
+    p.validate_install_paths_only = lambda *, before_copy: p.calls.append(('clean-paths', before_copy))
+    p.configure_clean_service = lambda: p.calls.append('configure-clean')
+    p.configure_service = lambda: pytest.fail('must not configure legacy-reading mode')
+    setup = ServiceSetup(p, clean_profile=True)
+    setup.prepare(); setup.install()
+    assert p.calls.count('owner') == 2 and p.calls.index('owner') < p.calls.index('stop')
+    assert 'configure-clean' in p.calls and p.state == 'running'
+    p = Platform('running'); p.foreign = True
+    p.validate_install_paths_only = lambda **kwargs: None
+    with pytest.raises(PermissionError): ServiceSetup(p, clean_profile=True).prepare()
+    assert 'stop' not in p.calls
+
+
+def test_clean_install_keeps_program_files_guard_and_never_inspects_legacy(monkeypatch, tmp_path):
+    from cslvpn_client import service_setup_windows as windows
+    platform = object.__new__(windows.WindowsServiceSetup)
+    platform.directory = tmp_path / 'programs' / 'CSL-VPN'
+    platform.exe = platform.directory / 'CSL-VPN-Service.exe'
+    platform.legacy = tmp_path / 'data' / 'CSL-VPN'
+    monkeypatch.setattr(windows.os.path, 'lexists', lambda p: True)
+    visited = []
+    def unsafe(path, *, directory):
+        visited.append(path)
+        raise PermissionError('bad install path')
+    monkeypatch.setattr(windows, '_safe_object', unsafe)
+    with pytest.raises(PermissionError): platform.validate_install_paths_only(before_copy=True)
+    assert visited == [platform.directory]
+
+
+def test_clean_service_initial_state_never_reads_legacy(monkeypatch):
+    import importlib.util
+    from pathlib import Path
+    from cslvpn_client.settings import ClientState
+    path = Path(__file__).resolve().parents[2] / 'packaging/windows/service_launcher.py'
+    spec = importlib.util.spec_from_file_location('csl_service_launcher_test', path)
+    launcher = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(launcher)
+    calls = []
+    def managed(*args, **kwargs): calls.append(kwargs['initial_state'])
+    monkeypatch.setattr(launcher, 'managed_core_worker', managed)
+    monkeypatch.setattr(launcher, 'load_client_state', lambda: pytest.fail('legacy profile read'))
+    launcher.experimental_clean_profile_worker(None, None)
+    assert calls == [ClientState]
+    assert calls[0]().networks == {}

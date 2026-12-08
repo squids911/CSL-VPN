@@ -144,12 +144,21 @@ class WindowsServiceSetup:
         self.legacy = _known_folder(0x23) / 'CSL-VPN'
 
     def validate_paths(self, *, before_copy):
+        self._validate_paths(before_copy=before_copy, include_legacy=True)
+
+    def validate_install_paths_only(self, *, before_copy):
+        # This is valid only when installing the separate clean-profile service
+        # mode, which must never open legacy data as LocalSystem.
+        self._validate_paths(before_copy=before_copy, include_legacy=False)
+
+    def _validate_paths(self, *, before_copy, include_legacy):
         # Program Files and ProgramData themselves are OS-controlled roots.
         # Refuse insecure preexisting directories/files, never silently fix them.
-        for item, directory, required in ((self.directory, True, not before_copy),
-                                           (self.exe, False, not before_copy),
-                                           (self.legacy, True, False),
-                                           (self.legacy / 'client.json', False, False)):
+        items = [(self.directory, True, not before_copy),
+                 (self.exe, False, not before_copy)]
+        if include_legacy:
+            items.extend([(self.legacy, True, False), (self.legacy / 'client.json', False, False)])
+        for item, directory, required in items:
             if os.path.lexists(item):
                 try:
                     _safe_object(item, directory=directory)
@@ -201,7 +210,8 @@ class WindowsServiceSetup:
             args = _command_args(config.binary or '')
             norm = lambda p: os.path.normcase(os.path.normpath(p))
             if (len(args) != 2 or norm(args[0]) != norm(str(self.exe))
-                    or args[1] not in ('--experimental-wireguard', '--experimental-multiprotocol')
+                    or args[1] not in ('--experimental-wireguard', '--experimental-multiprotocol',
+                                       '--experimental-multiprotocol-clean-profile')
                     or (config.account or '').casefold() not in ('localsystem', r'.\localsystem')):
                 raise PermissionError('service registration is not owned by this installation')
         finally: self._close(a, manager, service)
@@ -224,11 +234,18 @@ class WindowsServiceSetup:
         finally: self._close(a, manager, service)
 
     def create_service(self):
+        self._create_service(clean_profile=False)
+
+    def create_clean_service(self):
+        self._create_service(clean_profile=True)
+
+    def _create_service(self, *, clean_profile):
         _, a = _api()
         manager = a.OpenSCManagerW(None, None, 3)
         if not manager: raise OSError(c.get_last_error(), 'cannot open SCM')
         try:
-            cmd = subprocess.list2cmdline([str(self.exe), '--experimental-multiprotocol'])
+            mode = '--experimental-multiprotocol-clean-profile' if clean_profile else '--experimental-multiprotocol'
+            cmd = subprocess.list2cmdline([str(self.exe), mode])
             service = a.CreateServiceW(manager, SERVICE_NAME, 'CSL-VPN Client', 0x10017,
                 0x10, 2, 1, cmd, None, None, None, None, None)
             if not service: raise OSError(c.get_last_error(), 'cannot create service')
@@ -236,15 +253,21 @@ class WindowsServiceSetup:
         finally: a.CloseServiceHandle(manager)
 
     def configure_service(self):
-        # Existing registration and exact binary were verified first. Upgrade
-        # the older WireGuard-only mode to the multiprotocol worker.
+        self._configure_service(clean_profile=False)
+
+    def configure_clean_service(self):
+        self._configure_service(clean_profile=True)
+
+    def _configure_service(self, *, clean_profile):
+        # Existing registration and exact binary were verified first.
         a, manager, service = self._open(2)
         if not service: raise SetupError('service disappeared')
         try:
             a.ChangeServiceConfigW.argtypes = [w.HANDLE, w.DWORD, w.DWORD, w.DWORD, w.LPCWSTR,
                 w.LPCWSTR, c.c_void_p, w.LPCWSTR, w.LPCWSTR, w.LPCWSTR, w.LPCWSTR]
             a.ChangeServiceConfigW.restype = w.BOOL
-            cmd = subprocess.list2cmdline([str(self.exe), '--experimental-multiprotocol'])
+            mode = '--experimental-multiprotocol-clean-profile' if clean_profile else '--experimental-multiprotocol'
+            cmd = subprocess.list2cmdline([str(self.exe), mode])
             if not a.ChangeServiceConfigW(service, 0xffffffff, 2, 0xffffffff, cmd, None, None, None, None, None, None):
                 raise OSError(c.get_last_error(), 'cannot configure service')
         finally: self._close(a, manager, service)

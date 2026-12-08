@@ -53,8 +53,37 @@ try {
     if ($probe.ExitCode -ne 20) { throw "Unsafe profile guard classification failed ($($probe.ExitCode))" }
     $p = Start-Process -FilePath $setup[0].FullName -ArgumentList $args -Wait -PassThru
     if ($p.ExitCode -eq 0 -or (Get-Service -Name $name -ErrorAction SilentlyContinue)) { throw 'Unsafe profile was accepted' }
+    # Explicit opt-in: install in clean-profile mode without importing the
+    # untrusted profile. Keep the original data and leave the default blocked.
+    & icacls.exe $programData /grant:r '*S-1-5-32-545:(OI)(CI)M' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not create unsafe CI directory fixture' }
+    $cleanArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-',
+                   '/TASKS=cleanprofile,!wireguard,!softether,!autostart,!desktopicon',
+                   ('/DIR="' + $installDir + '"'), ('/LOG="' + $log + '"'))
+    $p = Start-Process -FilePath $setup[0].FullName -ArgumentList $cleanArgs -Wait -PassThru
+    if ($p.ExitCode -ne 0) {
+        if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 60 | Out-Host }
+        throw "Explicit clean-profile Setup failed ($($p.ExitCode))"
+    }
+    $cleanService = Get-CimInstance Win32_Service -Filter "Name='$name'"
+    if (-not $cleanService -or $cleanService.State -ne 'Running' -or
+        $cleanService.PathName -notmatch '--experimental-multiprotocol-clean-profile') { throw 'Clean-profile service mode not running' }
+    $protected = Get-ItemProperty -LiteralPath $profileKey -Name 'ProfileV1'
+    $state = [Text.Encoding]::UTF8.GetString($protected.ProfileV1) | ConvertFrom-Json
+    if ($state.state.server -eq 'https://example.test' -or @($state.state.networks.PSObject.Properties).Count -ne 0) {
+        throw 'Clean-profile mode unexpectedly imported legacy state'
+    }
+    if ((Get-FileHash -LiteralPath $profileFile -Algorithm SHA256).Hash -ne $hash) { throw 'Clean-profile mode changed legacy data' }
+    $p = Start-Process -FilePath (Join-Path $installDir 'unins000.exe') -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -Wait -PassThru
+    if ($p.ExitCode -ne 0 -or (Get-Service -Name $name -ErrorAction SilentlyContinue)) { throw 'Clean-profile test uninstall failed' }
+    if ((Get-FileHash -LiteralPath $profileFile -Algorithm SHA256).Hash -ne $hash) { throw 'Clean-profile uninstall changed legacy data' }
+    # Remove only the protected test value created by this disposable CI test.
+    Remove-ItemProperty -LiteralPath $profileKey -Name 'ProfileV1'
+    & icacls.exe $programData /remove:g '*S-1-5-32-545' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not restore CI directory protection' }
     & icacls.exe $profileFile /remove:g '*S-1-5-32-545' | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Could not restore CI profile protection' }
+    Write-Host 'Explicit clean-profile install preserved unsafe legacy profile and did not import it: OK'
     if ((Get-FileHash -LiteralPath $profileFile -Algorithm SHA256).Hash -ne $hash) { throw 'Unsafe profile test changed data' }
     # A foreign SCM registration with the same name must never be touched.
     New-Service -Name $name -BinaryPathName ('"' + (Join-Path $env:SystemRoot 'System32\svchost.exe') + '" -k netsvcs') -StartupType Manual | Out-Null
