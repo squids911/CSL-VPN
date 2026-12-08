@@ -40,13 +40,19 @@ def report_timeout(phase):
         print('CI tunnel state: unavailable', flush=True)
     try:
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, KEY, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
-            for field in ('Attempt-native', 'Attempt-soft', 'Attempt-sstp', 'SstpTcpReached') + RAS_FIELDS:
+            fields = ('Attempt-native', 'Attempt-soft', 'Attempt-sstp', 'SstpTcpReached') + RAS_FIELDS
+            values = []
+            for field in fields:
                 try:
                     value, _ = winreg.QueryValueEx(key, field)
                     if type(value) is int and 0 <= value <= 0xffffffff:
-                        print('::notice::CI RAS:', field, value, flush=True)
+                        values.append(f'{field} {value}')
                 except OSError:
                     pass
+            # GitHub Actions only retains ten notice annotations per step.
+            # One bounded allowlisted record preserves every observed value.
+            if values:
+                print('::notice::CI RAS:', '; '.join(values), flush=True)
     except OSError:
         print('CI RAS: unavailable', flush=True)
 

@@ -57,6 +57,20 @@ def test_report_accepts_only_fixed_numeric_registry_fields(smoke, monkeypatch, c
     assert 'secret' not in out and 'SstpRasHandle' not in out and 'SstpRasRawStatus' not in out
 
 
+def test_all_numeric_fields_fit_within_github_notice_limit(smoke, monkeypatch, capsys):
+    module, registry = smoke
+    class Key:
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+    monkeypatch.setattr(module, 'statuses', lambda: {s: {'state': 'disconnecting'} for s in module.SLUGS})
+    registry.OpenKey = lambda *args: Key()
+    registry.QueryValueEx = lambda key, name: (17, 0)
+    module.report_timeout('disconnect')
+    out = capsys.readouterr().out
+    assert out.count('::notice::') <= 10
+    assert all(f'{field} 17' in out for field in module.RAS_FIELDS)
+
+
 def test_disconnected_keeps_uncertain_cleanup_blocked(smoke):
     module, _ = smoke
     states = {'native': {'state': 'error', 'desired': False},
