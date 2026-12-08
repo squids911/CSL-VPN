@@ -12,6 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'client'))
 from cslvpn_client import service_ras_dial as ras
+from cslvpn_client.service_home_ras_plan import make_plan, require_actual_test_enabled, unresolved_blockers
 from cslvpn_client.service_tunnels import TemporaryTunnelError
 from cslvpn_client.service_wireguard_auto import AutoEndpointPolicy
 from cslvpn_client.service_wireguard_probe import handshake_advanced
@@ -75,7 +76,17 @@ def main():
     assert policy.phase == 'connected'
     assert handshake_advanced(12, 12) == 'unknown'
     assert handshake_advanced(12, 13) == 'advanced'
-    print('HOME pure simulated RAS ownership and WireGuard policy: OK; no real VPN tested')
+
+    plan = make_plan('0123456789abcdef0123456789abcdef')
+    assert plan.service_name != 'CslVpnClient' and plan.ras_entry == 'cslv-0123456789abcdef0123'
+    assert 'isolated-phonebook-identity-and-cross-process-lock' in unresolved_blockers()
+    try:
+        require_actual_test_enabled()
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError('unreviewed HOME RAS execution was allowed')
+    print('HOME pure simulated RAS ownership, test plan and WireGuard policy: OK; no real VPN tested')
 
 
 if __name__ == '__main__':
