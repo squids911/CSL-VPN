@@ -82,6 +82,14 @@ consent bound to the exact captured data. Transactional destination creation,
 conflict handling, rollback, and adversarial Windows race/reparse tests remain
 unimplemented. Until then the Setup gate remains in place.
 
+An additional inactive `service_legacy_preflight` building block compares the
+candidate's HTTPS server URL to an independently supplied exact value and
+runs existing protocol parsers on selected enrolled profiles. This checks only
+syntax and current configuration, not provenance: the expected value must be
+obtained independently, and a match cannot authenticate peers or historical
+profile contents. It does not examine inactive protocol configurations, approve
+the candidate, write state, contact the server or integrate with Setup.
+
 ## Pause prototype (not enabled)
 
 The tunnel controller has an in-memory pause gate: it cancels in-flight work,
