@@ -95,6 +95,10 @@ jobs:
             exit 1
           }
           Write-Host '::notice::HOME simulated RAS/WireGuard checks passed; no real VPN tested'
+      - name: Службы RAS и IPsec на HOME (только чтение)
+        shell: powershell
+        working-directory: home-unit-${{ github.run_id }}
+        run: ./scripts/smoke-home-ras-prerequisites.ps1
       - name: Реальный вызов Windows RAS перечисления соединений (только чтение)
         shell: powershell
         working-directory: home-unit-${{ github.run_id }}
