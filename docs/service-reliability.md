@@ -67,6 +67,21 @@ CI must simulate an ordinary-user-owned directory and adversarial changes before
 using this on real machines. Do not instruct users to change existing ACLs or
 owners without a separately reviewed migration procedure and backup.
 
+`service_legacy_migration.prepare_legacy_candidate` is an **inactive** first
+building block: it parses a single already-captured bounded byte snapshot and
+checks service-store field types, without changing files or registry. It does
+not open the source, establish provenance or approve a profile, and is not
+called by Setup. A successful parse does not verify the server URL, routes,
+endpoint or tunnel directives. An attacker who could write the legacy directory
+could already have changed those values before capture; a stable file handle or
+hash cannot establish historical authenticity. Import must not auto-connect or
+send tokens to a server based solely on such a candidate. A future design needs
+an independent trusted way for an administrator to establish the intended
+server and network identity, plus protocol-specific validation and explicit
+consent bound to the exact captured data. Transactional destination creation,
+conflict handling, rollback, and adversarial Windows race/reparse tests remain
+unimplemented. Until then the Setup gate remains in place.
+
 ## Pause prototype (not enabled)
 
 The tunnel controller has an in-memory pause gate: it cancels in-flight work,

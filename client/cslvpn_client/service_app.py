@@ -60,6 +60,25 @@ def _validate_legacy_shape(value: object) -> None:
             raise ValueError('invalid legacy network configuration')
 
 
+def parse_client_state_bytes(raw: bytes) -> ClientState:
+    """Parse exactly one bounded snapshot; does not read or write any paths.
+
+    This is a parsing building block, not proof of source authenticity. In
+    particular, callers must not treat a parseable profile from a writable
+    directory as trusted input for an elevated service.
+    """
+    if type(raw) is not bytes or len(raw) > MAX_STATE_BYTES:
+        raise ValueError('invalid client state size')
+    try:
+        value = json.loads(raw.decode('utf-8'), object_pairs_hook=_unique_object,
+                           parse_constant=lambda _: (_ for _ in ()).throw(ValueError('invalid number')))
+    except (UnicodeError, ValueError, RecursionError):
+        # JSON exceptions can contain document contents; never propagate them.
+        raise ValueError('invalid client state JSON') from None
+    _validate_legacy_shape(value)
+    return ClientState.from_dict(value)
+
+
 def load_client_state(path: Path | None = None) -> ClientState:
     """Read the current profile without changing it; fail closed on bad JSON."""
     path = path or data_dir() / "client.json"
@@ -68,12 +87,7 @@ def load_client_state(path: Path | None = None) -> ClientState:
             raw = source.read(MAX_STATE_BYTES + 1)
     except FileNotFoundError:
         return ClientState()
-    if len(raw) > MAX_STATE_BYTES:
-        raise ValueError("client state too large")
-    value = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object,
-                       parse_constant=lambda _: (_ for _ in ()).throw(ValueError('invalid number')))
-    _validate_legacy_shape(value)
-    return ClientState.from_dict(value)
+    return parse_client_state_bytes(raw)
 
 
 def application_snapshot(path: Path | None = None) -> dict:
