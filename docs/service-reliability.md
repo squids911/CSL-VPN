@@ -10,6 +10,20 @@ profile names, network addresses, server URLs, credentials, configs, exception
 text or logs. It reports tunnel lifecycle state and explicitly says that server
 reachability, WireGuard handshake and packet flow have not been checked.
 
+The resource check is a user-initiated single TCP connection from the UI to an
+explicit RFC1918 IPv4 address and port; it uses the OS-selected route. Success
+does not verify VPN routing, application-level service, authentication, or
+handshake. It doesn't scan, resolve names, retry, send payloads or log targets.
+It does not run automatically or use the privileged service. Only private IPv4
+is currently supported.
+
+A memory-only history shows up to 100 changes to aggregate GUI-observed tunnel
+state, without identifiers or exceptions. It is cleared on UI exit or on request
+and is not a persistent audit log. Export/import currently covers *only* the
+two autoconnect/reconnect flags. A strict allowlist excludes profiles, keys and
+addresses. Import merely previews values; the user must explicitly save. It
+cannot migrate networks, credentials, tray settings, or administrator policy.
+
 When a system tray is available, the experimental UI has an icon and menu to
 open or exit the UI. Exit does not stop the service or disconnect a tunnel.
 Close hides the window only when the service-provided minimize preference is on;

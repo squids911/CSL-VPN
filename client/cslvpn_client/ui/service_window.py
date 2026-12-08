@@ -7,12 +7,15 @@ from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import QTimer, Qt
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit,
-                               QMenu, QMessageBox, QPushButton, QScrollArea, QSystemTrayIcon,
+from PySide6.QtCore import QIODevice, QSaveFile, QTimer, Qt
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
+                               QMenu, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSystemTrayIcon,
                                QVBoxLayout, QWidget)
 
+from ..portable_preferences import decode_preferences, encode_preferences
+from ..resource_check import check_tcp_resource
 from ..service_diagnostics import diagnostic_report
+from ..service_history import SessionHistory
 from ..service_preferences import validate as validate_preferences
 from ..service_tray_status import tray_summary
 from ..service_pipe import (get_service_app_settings, query_application_snapshot,
@@ -45,9 +48,11 @@ class ServiceWindow(QWidget):
         self._tunnel_controls = {}
         self._polling_tunnels = False
         self._diagnosing = False
+        self._checking_resource = False
         self._busy = False
         self._preferences = None
         self._tray_category = None
+        self._history = SessionHistory()
         self._last_notification = None
         self._really_quit = False
         self.tray = None
@@ -97,9 +102,46 @@ class ServiceWindow(QWidget):
         self.refresh_button = QPushButton('Обновить')
         layout.addWidget(self.save_button)
         layout.addWidget(self.refresh_button)
+        portable_row = QHBoxLayout()
+        self.export_settings_button = QPushButton('Экспорт параметров')
+        self.import_settings_button = QPushButton('Импорт параметров')
+        self.export_settings_button.clicked.connect(self.export_settings)
+        self.import_settings_button.clicked.connect(self.import_settings)
+        portable_row.addWidget(self.export_settings_button)
+        portable_row.addWidget(self.import_settings_button)
+        layout.addLayout(portable_row)
+        portable_note = QLabel('Переносятся только переключатели автоподключения и автоповтора, без профилей и ключей.')
+        portable_note.setWordWrap(True)
+        layout.addWidget(portable_note)
         self.diagnostic_button = QPushButton('Скопировать отчёт диагностики')
         self.diagnostic_button.clicked.connect(self.copy_diagnostics)
         layout.addWidget(self.diagnostic_button)
+        layout.addWidget(QLabel('Проверка рабочего ресурса (TCP):'))
+        resource_row = QHBoxLayout()
+        self.resource_host = QLineEdit()
+        self.resource_host.setPlaceholderText('Частный IPv4-адрес')
+        self.resource_host.setMaxLength(15)
+        self.resource_port = QLineEdit()
+        self.resource_port.setPlaceholderText('TCP-порт')
+        self.resource_port.setMaxLength(5)
+        self.resource_button = QPushButton('Проверить')
+        self.resource_button.clicked.connect(self.check_resource)
+        resource_row.addWidget(self.resource_host)
+        resource_row.addWidget(self.resource_port)
+        resource_row.addWidget(self.resource_button)
+        layout.addLayout(resource_row)
+        self.resource_result = QLabel('Проверяется один TCP-порт; маршрут через VPN не подтверждается.')
+        self.resource_result.setWordWrap(True)
+        self.resource_result.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(self.resource_result)
+        layout.addWidget(QLabel('История состояния (только пока открыто приложение):'))
+        self.history_view = QPlainTextEdit()
+        self.history_view.setReadOnly(True)
+        self.history_view.setMaximumHeight(120)
+        self.clear_history_button = QPushButton('Очистить историю')
+        self.clear_history_button.clicked.connect(self.clear_history)
+        layout.addWidget(self.history_view)
+        layout.addWidget(self.clear_history_button)
         self.discover_button = QPushButton('Найти сети на сервере')
         self.discovery_result = QLabel('')
         self.discovery_result.setTextFormat(Qt.TextFormat.PlainText)
@@ -148,6 +190,8 @@ class ServiceWindow(QWidget):
         self.minimize_to_tray.setEnabled(prefs_enabled and self.tray is not None)
         self.preferences_button.setEnabled(prefs_enabled)
         self.save_button.setEnabled(enabled)
+        self.export_settings_button.setEnabled(enabled and self._baseline is not None)
+        self.import_settings_button.setEnabled(enabled and self._baseline is not None)
         self.refresh_button.setEnabled(enabled)
         self.discover_button.setEnabled(enabled)
         self.server_input.setEnabled(enabled and self._server_change_allowed)
@@ -213,8 +257,14 @@ class ServiceWindow(QWidget):
         self.notifications.setChecked(prefs['notifications'])
         self.minimize_to_tray.setChecked(prefs['minimize_to_tray'])
 
+    def clear_history(self):
+        self._history.clear()
+        self.history_view.clear()
+
     def _update_tray(self, snapshot):
         category, icon, tooltip = tray_summary(snapshot)
+        if self._history.observe(category):
+            self.history_view.setPlainText('\n'.join(self._history.lines()))
         previous, self._tray_category = self._tray_category, category
         if self.tray is None:
             return
@@ -250,6 +300,74 @@ class ServiceWindow(QWidget):
             self._enable(self._baseline is not None)
             self.status.setText('Настройки трея сохранены службой.')
         run_async(set_service_preferences, changes, invoker=self.invoker, on_done=done, on_error=self._failed)
+
+    def export_settings(self):
+        if self._closed or self._busy or self._baseline is None:
+            return
+        path, _ = QFileDialog.getSaveFileName(self, 'Экспорт параметров', 'cslvpn-settings.json', 'JSON (*.json)')
+        if not path:
+            return
+        try:
+            # Export the currently displayed flags, which may not yet be saved.
+            raw = encode_preferences({'auto_connect': self.auto_connect.isChecked(),
+                                      'auto_reconnect': self.auto_reconnect.isChecked()})
+            file = QSaveFile(path)
+            if not file.open(QIODevice.OpenModeFlag.WriteOnly):
+                raise OSError('file unavailable')
+            if file.write(raw) != len(raw):
+                file.cancelWriting()
+                raise OSError('file write failed')
+            if not file.commit():
+                raise OSError('file commit failed')
+        except Exception:
+            self.status.setText('Не удалось экспортировать параметры.')
+            return
+        self.status.setText('Параметры экспортированы без профилей и ключей.')
+
+    def import_settings(self):
+        if self._closed or self._busy or self._baseline is None:
+            return
+        path, _ = QFileDialog.getOpenFileName(self, 'Импорт параметров', '', 'JSON (*.json)')
+        if not path:
+            return
+        try:
+            with open(path, 'rb') as source:
+                values = decode_preferences(source.read(1025))
+        except (OSError, ValueError):
+            self.status.setText('Не удалось прочитать файл параметров.')
+            return
+        # Merely preview in controls. The existing Save action is the only write.
+        self.auto_connect.setChecked(values['auto_connect'])
+        self.auto_reconnect.setChecked(values['auto_reconnect'])
+        self.status.setText('Параметры загружены для просмотра. Нажмите «Сохранить», чтобы применить.')
+
+    def check_resource(self):
+        if self._closed or self._checking_resource:
+            return
+        host, port = self.resource_host.text(), self.resource_port.text()
+        self._checking_resource = True
+        self.resource_button.setEnabled(False)
+        self.resource_result.setText('Проверка TCP…')
+
+        def done(outcome):
+            self._checking_resource = False
+            if self._closed:
+                return
+            messages = {
+                'open': 'TCP-соединение установлено. Маршрут через VPN и работа приложения не проверены.',
+                'timeout': 'Время ожидания TCP истекло. Причина и состояние VPN неизвестны.',
+                'unreachable': 'TCP-соединение не установлено. Причина и состояние VPN неизвестны.',
+            }
+            self.resource_result.setText(messages.get(outcome, 'Результат проверки неизвестен.'))
+            self.resource_button.setEnabled(True)
+
+        def failed(_error):
+            self._checking_resource = False
+            if not self._closed:
+                self.resource_result.setText('Укажите частный IPv4-адрес и TCP-порт от 1 до 65535.')
+                self.resource_button.setEnabled(True)
+
+        run_async(check_tcp_resource, host, port, invoker=self.invoker, on_done=done, on_error=failed)
 
     def copy_diagnostics(self):
         if self._closed or self._diagnosing:

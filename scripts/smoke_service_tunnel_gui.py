@@ -1,6 +1,7 @@
 """Offscreen CI smoke for service GUI controls, with a fake service API."""
 import os
 import sys
+import tempfile
 from pathlib import Path
 os.environ['QT_QPA_PLATFORM'] = 'offscreen'
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'client'))
@@ -41,6 +42,31 @@ window.diagnostic_button.click()
 report = app.clipboard().text()
 assert 'туннель запущен' in report and 'handshake и прохождение трафика: не проверены' in report
 assert '10.93.0.4' not in report and 'Office' not in report
+checks = []
+def check_resource(host, port):
+    checks.append((host, port))
+    return 'open'
+ui.check_tcp_resource = check_resource
+window.resource_host.setText('10.93.0.1')
+window.resource_port.setText('445')
+window.resource_button.click()
+assert checks == [('10.93.0.1', '445')]
+assert 'Маршрут через VPN' in window.resource_result.text()
+with tempfile.TemporaryDirectory() as folder:
+    path = str(Path(folder) / 'prefs.json')
+    ui.QFileDialog.getSaveFileName = lambda *args: (path, '')
+    ui.QFileDialog.getOpenFileName = lambda *args: (path, '')
+    window.auto_connect.setChecked(False)
+    window.auto_reconnect.setChecked(True)
+    window.export_settings_button.click()
+    raw = Path(path).read_bytes()
+    assert b'agent_token' not in raw and b'office' not in raw
+    window.auto_connect.setChecked(True)
+    window.auto_reconnect.setChecked(False)
+    window.import_settings_button.click()
+    assert not window.auto_connect.isChecked() and window.auto_reconnect.isChecked()
+    assert 'Нажмите «Сохранить»' in window.status.text()
+    assert commands == [('office', True)]  # Import never controls the tunnel.
 original_snapshot = ui.query_application_snapshot
 def unavailable(): raise RuntimeError('secret-token')
 ui.query_application_snapshot = unavailable
@@ -90,6 +116,10 @@ window._preferences['notifications'] = False
 state.update(state='error', desired=False)
 window._update_tray(original_snapshot())
 assert len(tray.messages) == 1  # disabled preference suppresses warnings
+assert 'handshake не проверен' in window.history_view.toPlainText()
+assert '10.93.0.4' not in window.history_view.toPlainText()
+window.clear_history_button.click()
+assert not window.history_view.toPlainText()
 window.close()
 assert not window._closed  # minimise to tray; service remains untouched
 window._quit_from_tray()
