@@ -67,9 +67,28 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $python = Get-Command python.exe -ErrorAction SilentlyContinue
-          if ($null -eq $python) { throw 'Python 3.10+ is required; no software was installed' }
-          & $python.Source -B scripts/smoke_home_runner_unit.py
-          if ($LASTEXITCODE -ne 0) { throw 'Pure simulated RAS/WireGuard check failed' }
+          $launcher = Get-Command py.exe -ErrorAction SilentlyContinue
+          Write-Host "::notice::HOME Python availability: python=$($null -ne $python); launcher=$($null -ne $launcher)"
+          $ErrorActionPreference = 'Continue'
+          if ($null -ne $python) {
+            $output = & $python.Source -B scripts/smoke_home_runner_unit.py 2>&1
+          } elseif ($null -ne $launcher) {
+            $output = & $launcher.Source -3 -B scripts/smoke_home_runner_unit.py 2>&1
+          } else {
+            Write-Host '::error::Python 3.10+ was not found; no software was installed'
+            exit 1
+          }
+          $code = $LASTEXITCODE
+          $ErrorActionPreference = 'Stop'
+          if ($code -ne 0) {
+            # Only disclose a fixed error category, never raw output or paths.
+            $category = 'other'
+            foreach ($allowed in @('ModuleNotFoundError', 'ImportError', 'SyntaxError', 'AssertionError', 'TypeError', 'ValueError')) {
+              if (($output | Out-String).Contains($allowed)) { $category = $allowed; break }
+            }
+            Write-Host "::error::HOME simulated check or Python startup failed: category=$category"
+            exit 1
+          }
           Write-Host '::notice::HOME simulated RAS/WireGuard checks passed; no real VPN tested'
 
   # ---------------------------------------------------------------------------
