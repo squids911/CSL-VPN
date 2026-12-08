@@ -5,21 +5,51 @@ on:
     branches: ["**"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      home_readonly:
+        description: "Explicitly run read-only HOME runner health check"
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}-${{ inputs.home_readonly && 'home-readonly' || 'normal' }}
   cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
+  # No checkout, credentials, profile access, network changes or service
+  # control. This job requires an explicit dispatch and a manually assigned
+  # runner label; it must never run the disposable CI scripts on HOME.
+  home-readonly:
+    name: Проверка runner HOME (только чтение)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.home_readonly == true }}
+    runs-on: [self-hosted, Windows, X64, cslvpn-home-readonly]
+    timeout-minutes: 3
+    permissions: {}
+    steps:
+      - name: Состояние службы и runner
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $service = Get-Service -Name 'CslVpnClient' -ErrorAction SilentlyContinue
+          $state = if ($null -eq $service) { 'not-installed' } else { [string]$service.Status }
+          if ($state -notin @('not-installed', 'Running', 'Stopped', 'StartPending', 'StopPending', 'Paused', 'PausePending', 'ContinuePending')) { $state = 'unknown' }
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+          $admin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+          Write-Host "::notice::HOME read-only check: service=$state; runner_admin=$admin"
+          Write-Host 'No profile, VPN, registry, credentials or network configuration were read or modified.'
+
   # ---------------------------------------------------------------------------
   # Сервер + клиент: тесты, проверки скриптов и кодировок.
   # Клиентские тесты работают против живого сервера — поднимаем его здесь же
   # (как на стенде: uvicorn с демо-данными на 127.0.0.1:8000).
   # ---------------------------------------------------------------------------
   test:
+    if: ${{ !inputs.home_readonly }}
     name: Тесты (сервер + клиент)
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -129,7 +159,7 @@ jobs:
   # below still requires the immediate-cancellation test to pass unchanged.
   # The hosted VM is disposable and contains only a fake test VPN profile.
   ras-callback-diagnostic:
-    if: github.ref == 'refs/heads/feature/windows-service' && github.event_name == 'workflow_dispatch'
+    if: ${{ github.ref == 'refs/heads/feature/windows-service' && github.event_name == 'workflow_dispatch' && !inputs.home_readonly }}
     name: RAS callback experiment (disposable CI only)
     runs-on: windows-latest
     timeout-minutes: 8
@@ -146,7 +176,7 @@ jobs:
         run: python scripts/diagnose-ras-callback.py
 
   ras-system-callback-diagnostic:
-    if: github.ref == 'refs/heads/feature/windows-service' && github.event_name == 'workflow_dispatch'
+    if: ${{ github.ref == 'refs/heads/feature/windows-service' && github.event_name == 'workflow_dispatch' && !inputs.home_readonly }}
     name: RAS SYSTEM callback experiment (${{ matrix.mode }}, disposable CI only)
     strategy:
       fail-fast: false
@@ -171,6 +201,7 @@ jobs:
   # Артефакты: CSL-VPN.exe, CSL-VPN-Setup-*.exe
   # ---------------------------------------------------------------------------
   windows:
+    if: ${{ !inputs.home_readonly }}
     name: Сборка Windows-клиента
     runs-on: windows-latest
     timeout-minutes: 35
@@ -325,6 +356,7 @@ jobs:
   # Independent disposable runner: failures in RAS do not hide the real
   # automatic WireGuard experiment, and this does not replace any RAS gate.
   office-wireguard-smoke:
+    if: ${{ !inputs.home_readonly }}
     name: Автоматический WireGuard (изолированный CI)
     runs-on: windows-latest
     timeout-minutes: 15
@@ -354,6 +386,7 @@ jobs:
   # Пакеты Linux: .deb (Ubuntu) и .rpm (Rocky)
   # ---------------------------------------------------------------------------
   linux-packages:
+    if: ${{ !inputs.home_readonly }}
     name: Пакеты .deb и .rpm
     runs-on: ubuntu-latest
     timeout-minutes: 20
