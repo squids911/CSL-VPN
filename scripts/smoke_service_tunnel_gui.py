@@ -12,10 +12,11 @@ def forbidden(*_args, **_kwargs): raise AssertionError('local core opened')
 core.ClientCore.__init__ = forbidden
 from cslvpn_client.ui import service_window as ui
 state = {'state': 'idle', 'desired': False}
+network_auto = [True]
 commands = []
 ui.query_status = lambda: {'capabilities': ['status', 'app_snapshot', 'get_app_settings', 'get_server', 'set_tunnel_desired']}
 ui.query_application_snapshot = lambda: {'networks': [{'slug': 'office', 'name': 'Office',
-    'enrolled': True, 'auto_connect': True, 'auto_connect_editable': True,
+    'enrolled': True, 'auto_connect': network_auto[0], 'auto_connect_editable': True,
     'protocol': 'wireguard', 'protocol_mask': 1, 'vpn_ip': '10.93.0.4',
     'network_cidr': '10.93.0.0/24', 'office_mode': False, 'office_host': '10.254.100.252',
     'tunnel': dict(state)}], 'total_networks': 1, 'truncated': False, 'auto_connect': True}
@@ -31,6 +32,43 @@ app = QApplication([])
 window = ui.ServiceWindow()
 window.show()
 app.processEvents()
+
+# An existing network cannot be enrolled twice; clearly explain the disabled
+# registration button. This fake-service test never performs enrollment.
+assert 'Найти сети' in window.enroll_selection_hint.text()
+window._enrollment_supported = window._enrollment_clear = True
+window._discovery_completed = True
+window._discovered = {'office': {'name': 'Office', 'protocols': ['wireguard']}}
+window._fill_enrollment_networks()
+assert window.enroll_network.count() == 0 and not window.enroll_button.isEnabled()
+assert 'уже есть на устройстве' in window.enroll_selection_hint.text()
+window._discovered['other'] = {'name': 'Other', 'protocols': []}
+window._fill_enrollment_networks()
+assert window.enroll_network.count() == 1 and not window.enroll_button.isEnabled()
+assert 'нет протоколов' in window.enroll_selection_hint.text()
+window._discovered['other']['protocols'] = ['wireguard']
+window._fill_enrollment_networks()
+assert window.enroll_button.isEnabled() and not window.enroll_selection_hint.text()
+window._enrollment_supported = window._enrollment_clear = False
+window._discovered.clear()
+window._discovery_completed = False
+window._fill_enrollment_networks()
+
+# Network-specific Apply persists in the fake service and survives refresh;
+# this does not test Windows registry or VPN startup.
+def save_network(slug, enabled):
+    assert slug == 'office'
+    network_auto[0] = enabled
+    return enabled
+ui.set_service_network_auto_connect = save_network
+for expected in (False, True):
+    checkbox, apply = window._network_controls['office']
+    checkbox.setChecked(expected)
+    apply.click()
+    assert 'сохранена службой' in window.status.text()
+    window.refresh()
+    assert window._network_controls['office'][0].isChecked() is expected
+
 label, button = window._tunnel_controls['office']
 assert button.isEnabled() and button.text() == 'Подключить'
 button.click()

@@ -61,6 +61,7 @@ class ServiceWindow(QWidget):
         self._enrollment_clear = False
         self._enrollment_saved = False
         self._discovered = {}
+        self._discovery_completed = False
         self._network_slugs = set()
         self.invoker = Invoker(self)
         self.invoker.invoke.connect(lambda fn: fn())
@@ -151,6 +152,9 @@ class ServiceWindow(QWidget):
         layout.addWidget(QLabel('Регистрация устройства (тестовый режим):'))
         self.enroll_network = QComboBox()
         self.enroll_protocol = QComboBox()
+        self.enroll_selection_hint = QLabel('Чтобы выбрать новую сеть, сначала нажмите «Найти сети на сервере».')
+        self.enroll_selection_hint.setTextFormat(Qt.TextFormat.PlainText)
+        self.enroll_selection_hint.setWordWrap(True)
         self.enroll_token = QLineEdit()
         self.enroll_token.setPlaceholderText('Код приглашения (если нужен)')
         self.enroll_token.setEchoMode(QLineEdit.EchoMode.Password)
@@ -164,7 +168,7 @@ class ServiceWindow(QWidget):
         self.enroll_notice.setTextFormat(Qt.TextFormat.PlainText)
         self.enroll_notice.setWordWrap(True)
         self.enroll_reconcile = QPushButton('Подтвердить сохранённый профиль')
-        for widget in (self.enroll_network, self.enroll_protocol, self.enroll_token,
+        for widget in (self.enroll_selection_hint, self.enroll_network, self.enroll_protocol, self.enroll_token,
                        self.enroll_password, self.enroll_email, self.enroll_button,
                        self.enroll_notice, self.enroll_reconcile):
             layout.addWidget(widget)
@@ -505,6 +509,7 @@ class ServiceWindow(QWidget):
             self.server_input.setText(server)
             self.discovery_result.clear()
             self._discovered.clear()
+            self._discovery_completed = False
             self._fill_enrollment_networks()
             self.status.setText('Адрес сервера сохранён службой.')
             self._busy = False
@@ -553,6 +558,7 @@ class ServiceWindow(QWidget):
                 if (type(network) is dict and valid_network_id(network.get('slug'))
                         and type(network.get('name')) is str and type(network.get('protocols')) is list):
                     self._discovered.setdefault(network['slug'], network)
+            self._discovery_completed = True
             self._fill_enrollment_networks()
             self.status.setText('Список сетей загружен службой.')
             self._busy = False
@@ -581,6 +587,17 @@ class ServiceWindow(QWidget):
         for key, label in PROTOCOLS:
             if key in offered:
                 self.enroll_protocol.addItem(label, key)
+        if not self._discovery_completed:
+            hint = 'Чтобы выбрать новую сеть, сначала нажмите «Найти сети на сервере».'
+        elif not self._discovered:
+            hint = 'Не найдено сетей, подходящих для регистрации.'
+        elif self.enroll_network.count() == 0:
+            hint = 'Показанные подходящие сети уже есть на устройстве. Повторная регистрация заблокирована.'
+        elif self.enroll_protocol.count() == 0:
+            hint = 'Для выбранной сети нет протоколов, поддерживаемых этой службой.'
+        else:
+            hint = ''
+        self.enroll_selection_hint.setText(hint)
         self._enable(not self._busy and not self._closed and self._baseline is not None)
 
     def enroll(self):
