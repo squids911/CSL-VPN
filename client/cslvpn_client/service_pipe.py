@@ -19,6 +19,10 @@ PIPE_NAME = r"\\.\pipe\CSL-VPN-Service-v1"
 # talk to the LocalSystem process. FILE_FLAG_FIRST_PIPE_INSTANCE prevents a
 # different process from squatting on the name before the service starts.
 PIPE_SDDL = "O:SYD:P(A;;GA;;;SY)(A;;GA;;;BA)"
+# A separate HOME test control pipe permits elevated administrators and SYSTEM,
+# while its high integrity label blocks medium/low-integrity writers. Unlike
+# local_readers this policy never grants access to ordinary authenticated users.
+PIPE_SDDL_HOME_CONTROL = PIPE_SDDL + "S:(ML;;NW;;;HI)"
 # CI-only opt-in: authenticated local users may connect, but an impersonated
 # token check enforces a strict, read-only method allowlist in the server.
 # PIPE_REJECT_REMOTE_CLIENTS is mandatory even with this DACL.
@@ -100,16 +104,26 @@ def _pipe_identity(home_ras_test_id=None):
 
 def run_pipe(stop: threading.Event, snapshot_provider=None, preferences=None, ready=None,
              application=None, local_readers=False, _test_default_owner=False,
-             *, _home_ras_test_id=None) -> None:
+             *, _home_ras_test_id=None, _home_ras_handler=None) -> None:
     """Serve serial queries until stopped; no unbounded blocking calls.
 
     The private HOME namespace is groundwork only: this does not install a
     service, authorize a test, isolate RAS, or supply a test-service host.
     """
     pipe_name, _service_name = _pipe_identity(_home_ras_test_id)
+    if _home_ras_handler is not None:
+        # Never attach the HOME credential protocol to production IPC, a pipe
+        # with broader local-reader ACLs, a spoof test, or an application RPC.
+        from .service_home_ras_control import HomeRasController
+        if (_home_ras_test_id is None or local_readers or _test_default_owner
+                or any(x is not None for x in (snapshot_provider, preferences, application))
+                or type(_home_ras_handler) is not HomeRasController
+                or _home_ras_handler._id != _home_ras_test_id):
+            raise ValueError('invalid HOME test pipe configuration')
     kernel, advapi = _win()
     descriptor = c.c_void_p()
-    sddl = PIPE_SDDL_LOCAL_READERS if local_readers else PIPE_SDDL
+    sddl = (PIPE_SDDL_HOME_CONTROL if _home_ras_handler is not None else
+            PIPE_SDDL_LOCAL_READERS if local_readers else PIPE_SDDL)
     # Used exclusively by the spoof regression test, never by the service.
     if _test_default_owner:
         sddl = sddl.removeprefix('O:SY')
@@ -143,7 +157,7 @@ def run_pipe(stop: threading.Event, snapshot_provider=None, preferences=None, re
                 raise OSError(error, "named pipe connection failed")
             try:
                 _serve_one(kernel, handle, stop, snapshot_provider, preferences, application,
-                           advapi if local_readers else None)
+                           advapi if local_readers else None, _home_ras_handler)
             finally:
                 kernel.DisconnectNamedPipe(handle)
     finally:
@@ -151,7 +165,7 @@ def run_pipe(stop: threading.Event, snapshot_provider=None, preferences=None, re
 
 
 def _serve_one(kernel, handle, stop: threading.Event, snapshot_provider=None, preferences=None,
-               application=None, authorize_advapi=None) -> None:
+               application=None, authorize_advapi=None, home_ras_handler=None) -> None:
     buffer = c.create_string_buffer(MAX_MESSAGE)
     read = w.DWORD()
     deadline = time.monotonic() + 3.0
@@ -167,7 +181,20 @@ def _serve_one(kernel, handle, stop: threading.Event, snapshot_provider=None, pr
             raise OSError(error, "pipe read failed")
         request = buffer.raw[:read.value] if ok else b""
         privileged = authorize_advapi is None or _privileged_pipe_client(handle, kernel, authorize_advapi)
-        if privileged:
+        if home_ras_handler is not None:
+            # Its pipe is SYSTEM/admin-only, independently named and never
+            # combined with the normal application protocol.
+            try:
+                if authorize_advapi is not None or not privileged:
+                    raise PermissionError('invalid HOME authorization mode')
+                response = home_ras_handler.handle(request)
+                if type(response) is not bytes or not response or len(response) > MAX_MESSAGE:
+                    raise ValueError('invalid HOME response')
+            except BaseException:
+                response = b'{"ok":false,"error":"operation_unavailable"}'
+            finally:
+                c.memset(buffer, 0, c.sizeof(buffer))
+        elif privileged:
             response = response_for(request, snapshot_provider, preferences, application)
         else:
             response = response_for_unprivileged(request, snapshot_provider)
@@ -314,14 +341,22 @@ def _verify_pipe_owner(handle, kernel, advapi) -> None:
 
 
 def _query(method: str, timeout: float = 3.0, changes=None, *, slug=None, enabled=None,
-           job_id=None, server=None, protocol=None, enrollment=None, _home_ras_test_id=None) -> dict:
+           job_id=None, server=None, protocol=None, enrollment=None, _home_ras_test_id=None,
+           _home_request=None) -> dict:
     """Query an authenticated local service. Call outside the GUI thread.
 
-    A private test identity only permits the non-mutating status request.
+    A private test identity only permits the status request unless an explicit,
+    independently validated HOME control frame is supplied.
     """
     if _home_ras_test_id is not None and (method != 'status' or changes is not None
             or any(value is not None for value in (slug, enabled, job_id, server, protocol, enrollment))):
-        raise ValueError('HOME test pipe only permits status')
+        raise ValueError('invalid HOME test request')
+    if _home_request is not None:
+        if (_home_ras_test_id is None or method != 'status' or changes is not None
+                or any(value is not None for value in (slug, enabled, job_id, server, protocol, enrollment))):
+            raise ValueError('invalid HOME test request')
+        from .service_home_ras_protocol import parse_request
+        parse_request(_home_request)  # Reject malformed/oversized data before opening a pipe.
     pipe_name, _service_name = _pipe_identity(_home_ras_test_id)
     kernel, advapi = _win()
     deadline = time.monotonic() + max(0.1, min(timeout, 10.0))
@@ -337,6 +372,7 @@ def _query(method: str, timeout: float = 3.0, changes=None, *, slug=None, enable
         if error != 231 or time.monotonic() >= deadline:  # ERROR_PIPE_BUSY
             raise OSError(error, "service unavailable or access denied")
         kernel.WaitNamedPipeW(pipe_name, max(1, min(100, int((deadline - time.monotonic()) * 1000))))
+    source = None
     try:
         _verify_server(handle, kernel, advapi, _home_ras_test_id=_home_ras_test_id)
         mode = w.DWORD(0x2 | 0x1)  # PIPE_READMODE_MESSAGE | PIPE_NOWAIT
@@ -357,7 +393,8 @@ def _query(method: str, timeout: float = 3.0, changes=None, *, slug=None, enable
             request_data["protocol"] = protocol
         if enrollment is not None:
             request_data["enrollment"] = enrollment
-        request = json.dumps(request_data, separators=(",", ":")).encode("utf-8")
+        request = (_home_request if _home_request is not None else
+                   json.dumps(request_data, separators=(",", ":")).encode("utf-8"))
         if len(request) > MAX_MESSAGE:
             raise ValueError("service request too large")
         sent = w.DWORD()
@@ -378,7 +415,34 @@ def _query(method: str, timeout: float = 3.0, changes=None, *, slug=None, enable
             time.sleep(0.02)
         raise TimeoutError("service response timed out")
     finally:
+        if source is not None:
+            c.memset(source, 0, c.sizeof(source))
         kernel.CloseHandle(handle)
+
+
+def query_home_ras_control(test_id: str, raw: bytes, timeout: float = 3.0) -> dict:
+    """Send a validated HOME frame only after verifying its service PID/owner.
+
+    No callers are wired to this private test protocol. The byte string and
+    Python JSON values may remain in memory despite wiping the native buffer.
+    """
+    from .service_home_ras_protocol import parse_request
+    from .service_home_ras_control import _state
+    method, _request = parse_request(raw)
+    result = _query('status', timeout, _home_ras_test_id=test_id, _home_request=raw)
+    if (type(result) is not dict or result.get('ok') is not True
+            or type(result.get('version')) is not int or result['version'] != PROTOCOL_VERSION):
+        raise ValueError('invalid HOME service response')
+    if method == 'status':
+        if set(result) != {'ok', 'version', 'state', 'outcome', 'traffic'}:
+            raise ValueError('invalid HOME service response')
+        sanitized = _state(result)
+        if any(result[key] != value for key, value in sanitized.items()):
+            raise ValueError('invalid HOME service response')
+        return {'ok': True, 'version': PROTOCOL_VERSION, **sanitized}
+    if set(result) != {'ok', 'version', 'accepted'} or result['accepted'] is not True:
+        raise ValueError('invalid HOME service response')
+    return {'ok': True, 'version': PROTOCOL_VERSION, 'accepted': True}
 
 
 def query_status(timeout: float = 3.0) -> dict:

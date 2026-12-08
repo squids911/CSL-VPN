@@ -6,6 +6,7 @@ API. It is not evidence of a real Windows RAS call, handshake, or VPN traffic.
 from __future__ import annotations
 
 import ctypes as c
+import json
 import sys
 import threading
 from pathlib import Path
@@ -17,6 +18,7 @@ from cslvpn_client.service_home_ras_plan import make_plan, require_actual_test_e
 from cslvpn_client.service_home_ras_host import run_status_service
 from cslvpn_client.service_home_ras_attempt import HomeRasAttempt
 from cslvpn_client.service_home_ras_journal import HomeRasJournal
+from cslvpn_client.service_home_ras_control import HomeRasController
 from cslvpn_client.service_tunnels import TemporaryTunnelError
 from cslvpn_client.service_wireguard_auto import AutoEndpointPolicy
 from cslvpn_client.service_wireguard_probe import handshake_advanced
@@ -130,6 +132,15 @@ def main():
     else:
         raise AssertionError('unresolved HOME journal was closed')
     assert not journal_file.closed and journal_file.raw
+    controller = HomeRasController(plan.test_id)
+    assert json.loads(controller.handle(b'{"version":1,"method":"stop"}'))['accepted'] is True
+    fake_request = json.dumps({'version': 1, 'method': 'start', 'server': 'vpn.example',
+        'username': 'fake@hub', 'password': 'fake-password', 'psk': 'fake-psk',
+        'network_cidr': '10.23.45.0/24', 'vpn_ip': '10.23.45.2'}).encode()
+    reply = controller.handle(fake_request)
+    assert json.loads(reply)['error'] == 'already_started_or_stopped'
+    assert b'fake-password' not in reply and b'fake-psk' not in reply
+    assert controller.shutdown_safe()
     try:
         service_pipe._query('set_server', _home_ras_test_id=plan.test_id)
     except ValueError:
