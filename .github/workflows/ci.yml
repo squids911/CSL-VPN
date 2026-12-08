@@ -323,6 +323,9 @@ jobs:
       - name: Handshake и выбор офисного endpoint
         shell: pwsh
         run: ./scripts/smoke-wireguard-loopback.ps1
+      - name: Уведомления Windows о сети (изолированный CI)
+        shell: pwsh
+        run: python scripts/smoke-windows-network-events.py
 
   # ---------------------------------------------------------------------------
   # Пакеты Linux: .deb (Ubuntu) и .rpm (Rocky)

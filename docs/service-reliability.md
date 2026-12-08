@@ -36,7 +36,18 @@ caller: a network-change event by itself must not call it.
 
 Current Windows WireGuard health checks inspect service state, not a fresh
 handshake or traffic. An apparently running tunnel may have no usable network.
-There is no integrated physical-network change/sleep-resume provider, trusted
+An experimental Windows notification source subscribes to interface, IP address,
+route and suspend/resume callbacks. It is not integrated with the service. Its
+network events include VPN changes, and resume events alone are not evidence of
+failure. A CI-only smoke tests an IP alias notification on a disposable runner;
+it does not exercise physical network roaming or real sleep/resume.
+
+A strict handshake timestamp parser can detect an increase between two reads,
+but only an independently bound adapter/peer and reliable time can turn this
+into evidence. WireGuard may reuse a session without a fresh handshake, so an
+unchanged timestamp is unknown and must not trigger a reconnect.
+
+There is no integrated verified physical-network snapshot provider, trusted
 handshake probe, production automatic endpoint selection or verified recovery
 from all crash and RAS ownership states. Do not use the tray status as proof of
 VPN availability. Fake-driver unit/GUI tests cannot establish real Windows tray,

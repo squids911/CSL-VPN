@@ -17,14 +17,11 @@ _MAX_OUTPUT = 1024
 _MAX_TIMESTAMP = (1 << 64) - 1
 
 
-def single_peer_handshake(output, expected_peer):
-    """Parse exactly one `wg show <owned-name> latest-handshakes` result.
+def single_peer_handshake_timestamp(output, expected_peer):
+    """Parse the exact peer's Unix-second timestamp; zero means no handshake.
 
-    Return False for timestamp zero, True for nonzero. A nonzero timestamp is
-    evidence of this attempt only when the caller has proven the adapter was
-    freshly created and the reader actually queried that adapter. No wall-clock
-    comparison is performed; Unix timestamps can be affected by clock changes.
-    Malformed, extra, missing or unexpected peers are observation failures.
+    This parser does not prove which adapter supplied the data, timestamp
+    freshness, clock validity, endpoint, route, or bidirectional traffic.
     """
     try:
         if type(output) is not bytes or len(output) > _MAX_OUTPUT:
@@ -45,9 +42,28 @@ def single_peer_handshake(output, expected_peer):
         timestamp = int(seconds)
         if timestamp > _MAX_TIMESTAMP:
             raise ValueError()
-        return timestamp != 0
+        return timestamp
     except (UnicodeError, TypeError, ValueError):
         raise ValueError('invalid handshake observation') from None
+
+
+def single_peer_handshake(output, expected_peer):
+    """Nonzero handshake only; safe for an independently verified fresh adapter."""
+    return single_peer_handshake_timestamp(output, expected_peer) != 0
+
+
+def handshake_advanced(before, after):
+    """Report positive timestamp advancement, or unknown for every other case.
+
+    Both readings must be independently tied to the *same* authenticated
+    adapter instance and peer, with a reliable clock and no time adjustment.
+    WireGuard can reuse a valid session without a new handshake, so unchanged
+    timestamps never demonstrate a failed connection or justify recovery.
+    """
+    if (type(before) is not int or type(after) is not int or before < 0
+            or after < 0 or before > _MAX_TIMESTAMP or after > _MAX_TIMESTAMP):
+        return 'unknown'
+    return 'advanced' if after > before else 'unknown'
 
 
 def observe_attempt(cancel, *, send_probe, read_handshake, timeout=20.0,

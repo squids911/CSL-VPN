@@ -80,3 +80,13 @@ def test_invalid_timing_rejected_and_backward_clock_is_unknown():
     times = iter([5.0, 4.0])
     assert observe_attempt(clock, send_probe=lambda: True, read_handshake=lambda: False,
                            clock=lambda: next(times)) == 'unknown'
+
+
+def test_timestamp_advance_is_positive_evidence_only_with_independent_identity():
+    from cslvpn_client.service_wireguard_probe import single_peer_handshake_timestamp, handshake_advanced
+    first = single_peer_handshake_timestamp(f'{PUBLIC}\t123\n'.encode(), PUBLIC)
+    second = single_peer_handshake_timestamp(f'{PUBLIC}\t124\n'.encode(), PUBLIC)
+    assert handshake_advanced(first, second) == 'advanced'
+    for before, after in [(123, 123), (123, 0), (123, 122), (True, 1),
+                          (-1, 1), (None, 1), (0, 1 << 64)]:
+        assert handshake_advanced(before, after) == 'unknown'
