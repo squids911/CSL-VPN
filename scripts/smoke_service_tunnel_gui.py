@@ -37,6 +37,17 @@ assert commands == [('office', True)] and button.text() == 'Отключить'
 state.update(state='connected', desired=True)
 window._poll_tunnel_status()
 assert 'handshake не проверен' in label.text()
+window.diagnostic_button.click()
+report = app.clipboard().text()
+assert 'туннель запущен' in report and 'handshake и прохождение трафика: не проверены' in report
+assert '10.93.0.4' not in report and 'Office' not in report
+original_snapshot = ui.query_application_snapshot
+def unavailable(): raise RuntimeError('secret-token')
+ui.query_application_snapshot = unavailable
+window.diagnostic_button.click()
+report = app.clipboard().text()
+assert 'недоступна или отказала' in report and 'secret-token' not in report
+ui.query_application_snapshot = original_snapshot
 button.click()
 assert commands == [('office', True), ('office', False)]
 window.close()

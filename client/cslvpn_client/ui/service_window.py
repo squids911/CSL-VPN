@@ -8,9 +8,10 @@ from __future__ import annotations
 import time
 
 from PySide6.QtCore import QTimer, Qt
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit,
                                QMessageBox, QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
+from ..service_diagnostics import diagnostic_report
 from ..service_pipe import (get_service_app_settings, query_application_snapshot,
                             set_service_app_settings, set_service_network_auto_connect,
                             start_service_discovery, service_discovery_status,
@@ -39,6 +40,7 @@ class ServiceWindow(QWidget):
         self._tunnel_supported = False
         self._tunnel_controls = {}
         self._polling_tunnels = False
+        self._diagnosing = False
         self._busy = False
         self._server_change_allowed = False
         self._enrollment_supported = False
@@ -79,6 +81,9 @@ class ServiceWindow(QWidget):
         self.refresh_button = QPushButton('Обновить')
         layout.addWidget(self.save_button)
         layout.addWidget(self.refresh_button)
+        self.diagnostic_button = QPushButton('Скопировать отчёт диагностики')
+        self.diagnostic_button.clicked.connect(self.copy_diagnostics)
+        layout.addWidget(self.diagnostic_button)
         self.discover_button = QPushButton('Найти сети на сервере')
         self.discovery_result = QLabel('')
         self.discovery_result.setTextFormat(Qt.TextFormat.PlainText)
@@ -148,6 +153,39 @@ class ServiceWindow(QWidget):
             mode.setEnabled(enabled)
             host.setEnabled(enabled and mode.isChecked())
             button.setEnabled(enabled)
+
+    def copy_diagnostics(self):
+        if self._closed or self._diagnosing:
+            return
+        self._diagnosing = True
+        self.diagnostic_button.setEnabled(False)
+
+        def query():
+            try:
+                snapshot = query_application_snapshot()
+            except Exception:
+                return diagnostic_report(None)
+            try:
+                settings = get_service_app_settings()
+            except Exception:
+                settings = None
+            return diagnostic_report(snapshot, settings)
+
+        def done(report):
+            self._diagnosing = False
+            if self._closed:
+                return
+            QApplication.clipboard().setText(report)
+            self.diagnostic_button.setEnabled(True)
+            self.status.setText('Отчёт скопирован. Handshake и трафик не проверялись.')
+
+        def failed(_error):
+            self._diagnosing = False
+            if not self._closed:
+                self.diagnostic_button.setEnabled(True)
+                self.status.setText('Не удалось сформировать отчёт.')
+
+        run_async(query, invoker=self.invoker, on_done=done, on_error=failed)
 
     def refresh(self):
         if self._closed or self._busy:
