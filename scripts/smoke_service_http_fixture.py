@@ -47,8 +47,12 @@ class Handler(BaseHTTPRequestHandler):
             if not 1 <= length <= 4096:
                 raise ValueError('bad length')
             request = json.loads(self.rfile.read(length))
-            if (request.get('network_slug') not in {'office', 'cli-office', 'uncertain'} or request.get('protocol') != 'wireguard'
-                    or request.get('token') != 'ci-invite' or request.get('master_password') != 'ci-password'):
+            slug = request.get('network_slug')
+            # The simplified GUI uses one access method; the CLI smoke still
+            # exercises sending both credentials on its separate requests.
+            expected_token = None if slug == 'office' else 'ci-invite'
+            if (slug not in {'office', 'cli-office', 'uncertain'} or request.get('protocol') != 'wireguard'
+                    or request.get('token') != expected_token or request.get('master_password') != 'ci-password'):
                 raise ValueError('bad fixture request')
         except Exception:
             self.send_error(400)

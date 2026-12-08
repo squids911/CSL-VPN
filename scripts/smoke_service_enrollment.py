@@ -31,11 +31,15 @@ if '--check' not in sys.argv:
     # now deliberately sends redirect errors for GET. Supply the public discovery
     # result to this GUI to exercise the registration controls over the real pipe.
     window._discovered = {'office': {'slug': 'office', 'name': 'Office', 'protocols': ['wireguard']}}
+    window._discovery_completed = True
     window._fill_enrollment_networks()
+    window.register_open_button.click()
+    app.processEvents()
+    assert window.registration_dialog.isVisible()
     assert window.enroll_button.isEnabled() and window.enroll_protocol.currentData() == 'wireguard'
-    window.enroll_token.setText('ci-invite')
+    assert window.enroll_auth.currentData() == 'password'
     window.enroll_password.setText('ci-password')
-    window.enroll()
+    window.enroll_button.click()
     assert window.enroll_token.text() == '' and window.enroll_password.text() == ''
     wait_for(lambda: 'Сетей: 2' in window.status.text(), 'service registration did not complete')
     assert service_enrollment_recovery() == {'state': 'clear'}

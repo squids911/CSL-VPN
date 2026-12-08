@@ -59,9 +59,12 @@ app = QApplication([])
 window = ui.ServiceWindow()
 window.show()
 app.processEvents()
+# Unsaved text is not the server used by the service.
+window.server_input.setText('https://unsaved.example.test')
 window.register_open_button.click()
 app.processEvents()
 assert window.registration_dialog.isVisible()
+assert window.enroll_server.text() == 'Сервер: https://example.test'
 assert window.enroll_network.currentData() == 'test'
 assert window.enroll_protocol.currentData() == 'wireguard'
 assert window.enroll_auth.currentData() == 'password'
@@ -77,6 +80,12 @@ assert window.enroll_network.count() == 0 and not window.enroll_button.isEnabled
 assert 'не удалось' in window.enroll_selection_hint.text().lower()
 assert 'fake-secret-error' not in window.enroll_selection_hint.text()
 ui.start_service_discovery = previous_discovery
+previous_status = ui.service_discovery_status
+ui.service_discovery_status = lambda job: {'state': 'complete', 'result': None}
+window.discover_button.click()
+assert window.enroll_network.count() == 0 and not window.enroll_button.isEnabled()
+assert 'не удалось' in window.enroll_selection_hint.text().lower()
+ui.service_discovery_status = previous_status
 window.discover_button.click()
 assert window.enroll_network.currentData() == 'test'
 window.enroll_button.click()

@@ -58,6 +58,7 @@ class ServiceWindow(QWidget):
         self._really_quit = False
         self.tray = None
         self._server_change_allowed = False
+        self._service_server = None
         self._enrollment_supported = False
         self._enrollment_clear = False
         self._enrollment_saved = False
@@ -261,7 +262,7 @@ class ServiceWindow(QWidget):
         self._registration_succeeded = False
         if self._enrollment_clear:
             self.enroll_notice.clear()
-        self.enroll_server.setText('Сервер: ' + self.server_input.text())
+        self.enroll_server.setText('Сервер: ' + (self._service_server or 'неизвестен'))
         self.registration_dialog.open()
         if self._enrollment_supported and self._enrollment_clear and not self._discovery_completed:
             self.discover()
@@ -546,6 +547,12 @@ class ServiceWindow(QWidget):
                 self._enable(False)
                 self.refresh_button.setEnabled(True)
                 return
+            if self._service_server != server:
+                self._discovered.clear()
+                self._discovery_completed = False
+                self._fill_enrollment_networks()
+            self._service_server = server
+            self.enroll_server.setText('Сервер: ' + server)
             self.server_input.setText(server)
             self._baseline = dict(settings)
             self._render_networks(snapshot)
@@ -592,6 +599,8 @@ class ServiceWindow(QWidget):
         def done(server):
             if self._closed:
                 return
+            self._service_server = server
+            self.enroll_server.setText('Сервер: ' + server)
             self.server_input.setText(server)
             self.discovery_result.clear()
             self._discovered.clear()
@@ -633,7 +642,7 @@ class ServiceWindow(QWidget):
             if self._closed:
                 return
             if not isinstance(result, dict) or not isinstance(result.get('networks'), list):
-                self._failed(None)
+                failed(None)
                 return
             lines = []
             for network in result['networks'][:8]:
