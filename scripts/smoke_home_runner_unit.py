@@ -15,6 +15,7 @@ from cslvpn_client import service_ras_dial as ras
 from cslvpn_client import service_pipe
 from cslvpn_client.service_home_ras_plan import make_plan, require_actual_test_enabled, unresolved_blockers
 from cslvpn_client.service_home_ras_host import run_status_service
+from cslvpn_client.service_home_ras_attempt import HomeRasAttempt
 from cslvpn_client.service_tunnels import TemporaryTunnelError
 from cslvpn_client.service_wireguard_auto import AutoEndpointPolicy
 from cslvpn_client.service_wireguard_probe import handshake_advanced
@@ -94,6 +95,19 @@ def main():
         kwargs['ready']()
     assert run_status_service(plan.test_id, _dispatch=fake_dispatch, _run_pipe=fake_pipe) == 0
     assert seen == ['ready']
+    class FakeOwnedDriver:
+        def __init__(self): self.handle, self.fail_close = object(), True
+        def connect(self, slug, cancel): return self.handle
+        def disconnect(self, slug, handle):
+            assert slug == 'home-ras-test' and handle is self.handle
+            if self.fail_close: raise OSError('simulated uncertain close')
+    owned = FakeOwnedDriver()
+    attempt = HomeRasAttempt(owned)
+    assert attempt.connect()['state'] == 'connected'
+    assert attempt.probe(lambda: 'success')['traffic'] == 'success'
+    assert attempt.close()['state'] == 'cleanup-required'
+    owned.fail_close = False
+    assert attempt.close()['state'] == 'finished'
     try:
         service_pipe._query('set_server', _home_ras_test_id=plan.test_id)
     except ValueError:
