@@ -66,18 +66,23 @@ jobs:
           PYTHONNOUSERSITE: '1'
         run: |
           $ErrorActionPreference = 'Stop'
-          $python = Get-Command python.exe -ErrorAction SilentlyContinue
-          $launcher = Get-Command py.exe -ErrorAction SilentlyContinue
-          Write-Host "::notice::HOME Python availability: python=$($null -ne $python); launcher=$($null -ne $launcher)"
-          $ErrorActionPreference = 'Continue'
-          if ($null -ne $python) {
-            $output = & $python.Source -B scripts/smoke_home_runner_unit.py 2>&1
-          } elseif ($null -ne $launcher) {
-            $output = & $launcher.Source -3 -B scripts/smoke_home_runner_unit.py 2>&1
-          } else {
-            Write-Host '::error::Python 3.10+ was not found; no software was installed'
+          # A pinned embeddable runtime is kept inside the unique runner
+          # workspace. No installer, global PATH or system Python is changed.
+          $runtime = Join-Path $PWD.Path 'home-python'
+          if (Test-Path -LiteralPath $runtime) { throw 'Refusing existing runtime directory' }
+          New-Item -ItemType Directory -Path $runtime | Out-Null
+          $archive = Join-Path $runtime 'python.zip'
+          $url = 'https://www.python.org/ftp/python/3.13.9/python-3.13.9-embed-amd64.zip'
+          Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $archive
+          $expected = '91D828C2DA3A029B41699E918674A0CB379C02CF20DAB9C501306885F837402A'
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
+            Write-Host '::error::Portable Python SHA-256 mismatch'
             exit 1
           }
+          Expand-Archive -LiteralPath $archive -DestinationPath (Join-Path $runtime 'runtime')
+          $python = Join-Path $runtime 'runtime\python.exe'
+          $ErrorActionPreference = 'Continue'
+          $output = & $python -B scripts/smoke_home_runner_unit.py 2>&1
           $code = $LASTEXITCODE
           $ErrorActionPreference = 'Stop'
           if ($code -ne 0) {
