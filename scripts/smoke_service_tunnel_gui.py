@@ -35,7 +35,7 @@ app.processEvents()
 
 # An existing network cannot be enrolled twice; clearly explain the disabled
 # registration button. This fake-service test never performs enrollment.
-assert 'Найти сети' in window.enroll_selection_hint.text()
+assert 'Обновить список сетей' in window.enroll_selection_hint.text()
 window._enrollment_supported = window._enrollment_clear = True
 window._discovery_completed = True
 window._discovered = {'office': {'name': 'Office', 'protocols': ['wireguard']}}

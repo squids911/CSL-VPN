@@ -116,6 +116,11 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: python3 scripts/smoke_service_tunnel_gui.py
 
+      - name: Smoke простого окна регистрации (имитация службы)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python3 scripts/smoke_service_enrollment_gui.py
+
       - name: Логи стенда при падении
         if: failure()
         run: tail -60 /tmp/cslvpn-ci/uvicorn.log || true

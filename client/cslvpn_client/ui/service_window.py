@@ -1,16 +1,17 @@
-"""Limited test-only GUI that never constructs a local ClientCore.
+"""Experimental service-backed GUI that never constructs a local ClientCore.
 
-Not a replacement for the normal application: no connection or enrollment UI.
-It fails closed when the experimental service is unavailable.
+Service operations remain limited and fail closed when unavailable. The
+registration dialog is an interface to the existing journalled operation, not
+a guarantee of VPN connectivity or automatic recovery after an uncertain POST.
 """
 from __future__ import annotations
 
 import time
 
 from PySide6.QtCore import QIODevice, QSaveFile, QTimer, Qt
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
-                               QMenu, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSystemTrayIcon,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QHBoxLayout, QLabel,
+                               QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
+                               QSystemTrayIcon, QVBoxLayout, QWidget)
 
 from ..portable_preferences import decode_preferences, encode_preferences
 from ..resource_check import check_tcp_resource
@@ -60,6 +61,7 @@ class ServiceWindow(QWidget):
         self._enrollment_supported = False
         self._enrollment_clear = False
         self._enrollment_saved = False
+        self._registration_succeeded = False
         self._discovered = {}
         self._discovery_completed = False
         self._network_slugs = set()
@@ -85,6 +87,10 @@ class ServiceWindow(QWidget):
         server_row.addWidget(self.server_input)
         server_row.addWidget(self.server_button)
         layout.addLayout(server_row)
+        self.register_open_button = QPushButton('Добавить устройство в сеть…')
+        self.register_open_button.setToolTip('Открыть окно регистрации устройства')
+        self.register_open_button.clicked.connect(self.open_registration)
+        layout.addWidget(self.register_open_button)
         self.auto_connect = QCheckBox('Автоматически подключать сети при запуске службы')
         self.auto_reconnect = QCheckBox('Переподключаться при обрыве')
         layout.addWidget(self.auto_connect)
@@ -143,39 +149,7 @@ class ServiceWindow(QWidget):
         self.clear_history_button.clicked.connect(self.clear_history)
         layout.addWidget(self.history_view)
         layout.addWidget(self.clear_history_button)
-        self.discover_button = QPushButton('Найти сети на сервере')
-        self.discovery_result = QLabel('')
-        self.discovery_result.setTextFormat(Qt.TextFormat.PlainText)
-        self.discovery_result.setWordWrap(True)
-        layout.addWidget(self.discover_button)
-        layout.addWidget(self.discovery_result)
-        layout.addWidget(QLabel('Регистрация устройства (тестовый режим):'))
-        self.enroll_network = QComboBox()
-        self.enroll_protocol = QComboBox()
-        self.enroll_selection_hint = QLabel('Чтобы выбрать новую сеть, сначала нажмите «Найти сети на сервере».')
-        self.enroll_selection_hint.setTextFormat(Qt.TextFormat.PlainText)
-        self.enroll_selection_hint.setWordWrap(True)
-        self.enroll_token = QLineEdit()
-        self.enroll_token.setPlaceholderText('Код приглашения (если нужен)')
-        self.enroll_token.setEchoMode(QLineEdit.EchoMode.Password)
-        self.enroll_password = QLineEdit()
-        self.enroll_password.setPlaceholderText('Пароль сети (если нужен)')
-        self.enroll_password.setEchoMode(QLineEdit.EchoMode.Password)
-        self.enroll_email = QLineEdit()
-        self.enroll_email.setPlaceholderText('Электронная почта (необязательно)')
-        self.enroll_button = QPushButton('Зарегистрировать устройство')
-        self.enroll_notice = QLabel('')
-        self.enroll_notice.setTextFormat(Qt.TextFormat.PlainText)
-        self.enroll_notice.setWordWrap(True)
-        self.enroll_reconcile = QPushButton('Подтвердить сохранённый профиль')
-        for widget in (self.enroll_selection_hint, self.enroll_network, self.enroll_protocol, self.enroll_token,
-                       self.enroll_password, self.enroll_email, self.enroll_button,
-                       self.enroll_notice, self.enroll_reconcile):
-            layout.addWidget(widget)
-        self.enroll_network.currentIndexChanged.connect(self._select_enrollment_network)
-        self.enroll_button.clicked.connect(self.enroll)
-        self.enroll_reconcile.clicked.connect(self.reconcile_enrollment)
-        self.discover_button.clicked.connect(self.discover)
+        self._build_registration_dialog()
         self.save_button.clicked.connect(self.save)
         self.refresh_button.clicked.connect(self.refresh)
         self._build_tray()
@@ -186,7 +160,114 @@ class ServiceWindow(QWidget):
         self._tunnel_timer.start()
         QTimer.singleShot(0, self.refresh)
 
+    def _build_registration_dialog(self):
+        self.registration_dialog = QDialog(self)
+        self.registration_dialog.setWindowTitle('Добавить устройство в сеть')
+        self.registration_dialog.resize(480, 480)
+        form = QVBoxLayout(self.registration_dialog)
+        heading = QLabel('Добавить этот компьютер')
+        heading.setStyleSheet('font-size: 16px; font-weight: 600;')
+        form.addWidget(heading)
+        self.enroll_server = QLabel('')
+        self.enroll_server.setTextFormat(Qt.TextFormat.PlainText)
+        self.enroll_server.setWordWrap(True)
+        form.addWidget(self.enroll_server)
+
+        self.discover_button = QPushButton('Обновить список сетей')
+        self.discovery_result = QLabel('')
+        self.discovery_result.setTextFormat(Qt.TextFormat.PlainText)
+        self.discovery_result.setWordWrap(True)
+        form.addWidget(self.discover_button)
+        self.enroll_selection_hint = QLabel('Чтобы выбрать новую сеть, нажмите «Обновить список сетей».')
+        self.enroll_selection_hint.setTextFormat(Qt.TextFormat.PlainText)
+        self.enroll_selection_hint.setWordWrap(True)
+        form.addWidget(self.enroll_selection_hint)
+        form.addWidget(QLabel('Сеть'))
+        self.enroll_network = QComboBox()
+        self.enroll_network.setAccessibleName('Сеть для регистрации')
+        form.addWidget(self.enroll_network)
+        form.addWidget(QLabel('Протокол'))
+        self.enroll_protocol = QComboBox()
+        self.enroll_protocol.setAccessibleName('Протокол сети')
+        form.addWidget(self.enroll_protocol)
+
+        form.addWidget(QLabel('Способ доступа'))
+        self.enroll_auth = QComboBox()
+        self.enroll_auth.addItem('Пароль сети', 'password')
+        self.enroll_auth.addItem('Код приглашения', 'token')
+        self.enroll_auth.addItem('Без пароля и кода', 'none')
+        form.addWidget(self.enroll_auth)
+        self.enroll_password = QLineEdit()
+        self.enroll_password.setPlaceholderText('Мастер-пароль сети, не пароль панели')
+        self.enroll_password.setAccessibleName('Пароль сети')
+        self.enroll_password.setMaxLength(128)
+        self.enroll_password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.enroll_token = QLineEdit()
+        self.enroll_token.setPlaceholderText('Код приглашения в сеть')
+        self.enroll_token.setAccessibleName('Код приглашения')
+        self.enroll_token.setMaxLength(128)
+        self.enroll_token.setEchoMode(QLineEdit.EchoMode.Password)
+        form.addWidget(self.enroll_password)
+        form.addWidget(self.enroll_token)
+        self.enroll_email_option = QCheckBox('Указать электронную почту (необязательно)')
+        self.enroll_email = QLineEdit()
+        self.enroll_email.setPlaceholderText('Электронная почта')
+        self.enroll_email.setMaxLength(254)
+        form.addWidget(self.enroll_email_option)
+        form.addWidget(self.enroll_email)
+
+        self.enroll_notice = QLabel('')
+        self.enroll_notice.setTextFormat(Qt.TextFormat.PlainText)
+        self.enroll_notice.setWordWrap(True)
+        form.addWidget(self.enroll_notice)
+        self.enroll_reconcile = QPushButton('Подтвердить сохранённый профиль')
+        form.addWidget(self.enroll_reconcile)
+        actions = QHBoxLayout()
+        self.enroll_button = QPushButton('Зарегистрировать')
+        self.enroll_close_button = QPushButton('Закрыть')
+        actions.addWidget(self.enroll_close_button)
+        actions.addWidget(self.enroll_button)
+        form.addLayout(actions)
+        self.enroll_network.currentIndexChanged.connect(self._select_enrollment_network)
+        self.enroll_auth.currentIndexChanged.connect(self._update_registration_auth)
+        self.enroll_email_option.toggled.connect(self._update_registration_auth)
+        self.enroll_button.clicked.connect(self.enroll)
+        self.enroll_reconcile.clicked.connect(self.reconcile_enrollment)
+        self.discover_button.clicked.connect(self.discover)
+        self.enroll_close_button.clicked.connect(self.registration_dialog.reject)
+        self.registration_dialog.finished.connect(self._clear_registration_secrets)
+        self._update_registration_auth()
+
+    def _clear_registration_secrets(self, *_args):
+        self.enroll_token.clear()
+        self.enroll_password.clear()
+        self.enroll_email.clear()
+
+    def _update_registration_auth(self, *_args):
+        mode = self.enroll_auth.currentData()
+        self.enroll_password.setVisible(mode == 'password')
+        self.enroll_token.setVisible(mode == 'token')
+        if mode != 'password':
+            self.enroll_password.clear()
+        if mode != 'token':
+            self.enroll_token.clear()
+        self.enroll_email.setVisible(self.enroll_email_option.isChecked())
+        if not self.enroll_email_option.isChecked():
+            self.enroll_email.clear()
+
+    def open_registration(self):
+        if self._closed or self._busy or self._baseline is None:
+            return
+        self._registration_succeeded = False
+        if self._enrollment_clear:
+            self.enroll_notice.clear()
+        self.enroll_server.setText('Сервер: ' + self.server_input.text())
+        self.registration_dialog.open()
+        if self._enrollment_supported and self._enrollment_clear and not self._discovery_completed:
+            self.discover()
+
     def _enable(self, enabled):
+        self.register_open_button.setEnabled(enabled and self._baseline is not None)
         self.auto_connect.setEnabled(enabled)
         self.auto_reconnect.setEnabled(enabled)
         prefs_enabled = enabled and self._preferences is not None
@@ -203,10 +284,13 @@ class ServiceWindow(QWidget):
         can_enroll = enabled and self._enrollment_supported and self._enrollment_clear
         self.enroll_network.setEnabled(can_enroll and self.enroll_network.count() > 0)
         self.enroll_protocol.setEnabled(can_enroll and self.enroll_protocol.count() > 0)
+        self.enroll_auth.setEnabled(can_enroll)
         self.enroll_token.setEnabled(can_enroll)
         self.enroll_password.setEnabled(can_enroll)
+        self.enroll_email_option.setEnabled(can_enroll)
         self.enroll_email.setEnabled(can_enroll)
         self.enroll_button.setEnabled(can_enroll and self.enroll_network.count() > 0 and self.enroll_protocol.count() > 0)
+        self.enroll_reconcile.setVisible(self._enrollment_saved)
         self.enroll_reconcile.setEnabled(enabled and self._enrollment_saved)
         for checkbox, button in self._network_controls.values():
             checkbox.setEnabled(enabled)
@@ -437,6 +521,8 @@ class ServiceWindow(QWidget):
                 self.enroll_notice.setText('Профиль сохранён. Подтвердите его, чтобы завершить прерванную регистрацию.')
             elif not self._enrollment_clear:
                 self.enroll_notice.setText('Результат предыдущей регистрации неизвестен. Не повторяйте запрос: требуется восстановление.')
+            elif self._registration_succeeded:
+                self.enroll_notice.setText('Устройство зарегистрировано. Закройте окно, чтобы увидеть сеть.')
             else:
                 self.enroll_notice.setText('')
             networks = snapshot.get('networks', [])
@@ -526,8 +612,12 @@ class ServiceWindow(QWidget):
         if self._closed or self._busy:
             return
         self._busy = True
+        self._discovered.clear()
+        self._discovery_completed = False
+        self._fill_enrollment_networks()
         self._enable(False)
         self.status.setText('Загрузка сетей…')
+        self.enroll_selection_hint.setText('Ищем сети на сервере…')
         def query():
             job_id = start_service_discovery()
             deadline = time.monotonic() + 20
@@ -567,6 +657,7 @@ class ServiceWindow(QWidget):
             if not self._closed:
                 self._busy = False
                 self.status.setText('Не удалось загрузить список сетей. Проверьте сервер.')
+                self.enroll_selection_hint.setText('Не удалось загрузить сети. Проверьте сервер и нажмите «Обновить список сетей».')
                 self._enable(True)
         run_async(query, invoker=self.invoker, on_done=done, on_error=failed)
 
@@ -588,7 +679,7 @@ class ServiceWindow(QWidget):
             if key in offered:
                 self.enroll_protocol.addItem(label, key)
         if not self._discovery_completed:
-            hint = 'Чтобы выбрать новую сеть, сначала нажмите «Найти сети на сервере».'
+            hint = 'Чтобы выбрать новую сеть, нажмите «Обновить список сетей».'
         elif not self._discovered:
             hint = 'Не найдено сетей, подходящих для регистрации.'
         elif self.enroll_network.count() == 0:
@@ -606,12 +697,26 @@ class ServiceWindow(QWidget):
         slug, protocol = self.enroll_network.currentData(), self.enroll_protocol.currentData()
         if slug not in self._discovered or not protocol:
             return
-        token, email, password = self.enroll_token.text().strip(), self.enroll_email.text().strip(), self.enroll_password.text()
+        mode = self.enroll_auth.currentData()
+        if mode not in ('password', 'token', 'none'):
+            self.enroll_notice.setText('Выберите способ доступа.')
+            return
+        token = self.enroll_token.text().strip() if mode == 'token' else ''
+        password = self.enroll_password.text() if mode == 'password' else ''
+        email = self.enroll_email.text().strip() if self.enroll_email_option.isChecked() else ''
+        if mode == 'password' and not password:
+            self.enroll_notice.setText('Введите пароль сети или выберите другой способ доступа.')
+            return
+        if mode == 'token' and not token:
+            self.enroll_notice.setText('Введите код приглашения или выберите другой способ доступа.')
+            return
         self.enroll_token.clear()
         self.enroll_password.clear()
+        self._registration_succeeded = False
         self._busy = True
         self._enrollment_clear = False
         self._enable(False)
+        self.enroll_notice.setText('Регистрируем устройство. Подождите, не отправляйте запрос повторно.')
         self.status.setText('Регистрация устройства службой…')
         def query():
             job_id = start_service_enrollment(slug, protocol, token, email, password)
@@ -629,7 +734,8 @@ class ServiceWindow(QWidget):
                 return
             self._busy = False
             if outcome == 'complete':
-                self.enroll_notice.setText('Устройство зарегистрировано. VPN пока не управляется службой.')
+                self._registration_succeeded = True
+                self.enroll_notice.setText('Устройство зарегистрировано. Закройте окно, чтобы увидеть сеть.')
                 self.refresh()
             else:
                 self.status.setText('Результат регистрации неизвестен. Не повторяйте запрос; обновите состояние.')
