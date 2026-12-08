@@ -65,10 +65,11 @@ class TunnelController:
     Desired state is in memory: manual disconnect lasts until service restart.
     """
 
-    def __init__(self, networks, driver, *, global_auto=True, auto_reconnect=True,
+    def __init__(self, networks, driver, *, global_auto=True, auto_reconnect=True, initial_paused=False,
                  delays=(5.0, 10.0, 20.0, 40.0, 60.0), health_interval=20.0,
                  clock=time.monotonic):
-        if (type(global_auto) is not bool or type(auto_reconnect) is not bool or type(networks) is not dict or len(networks) > 8
+        if (type(global_auto) is not bool or type(auto_reconnect) is not bool or type(initial_paused) is not bool
+                or type(networks) is not dict or len(networks) > 8
                 or not delays or any(type(d) not in (int, float) or d <= 0 for d in delays)
                 or type(health_interval) not in (int, float) or health_interval <= 0):
             raise ValueError('invalid tunnel controller configuration')
@@ -82,6 +83,9 @@ class TunnelController:
         self._health_interval = health_interval
         self._clock = clock
         self._closed = False
+        # In-memory primitive only, deliberately not exposed by IPC or UI.
+        # Durable pause intent and startup ordering are required before use.
+        self._paused = initial_paused
         self._auto_reconnect = auto_reconnect
         # One bounded thread per configured network avoids one slow network
         # blocking the rest; no thread is spawned by unauthenticated IPC.
@@ -170,9 +174,47 @@ class TunnelController:
                 state.after_cleanup_error = False
                 state.after_cleanup_blocked = False
                 state.recovery_retry = False
-                state.phase = 'connecting' if desired else ('disconnecting' if state.handle or state.phase == 'connecting' else 'idle')
+                state.phase = ('idle' if desired and self._paused and state.handle is None
+                               else 'cleanup' if desired and self._paused
+                               else 'connecting' if desired
+                               else 'disconnecting' if state.handle or state.phase == 'connecting' else 'idle')
             self._condition.notify_all()
             return {'state': state.phase, 'desired': state.desired}
+
+    def set_paused(self, paused):
+        """In-memory lifecycle primitive; no persisted timer or public API yet.
+
+        Pause does not lose desired state. Active and late-created owned handles
+        must be removed before workers sleep; a failed cleanup remains blocking.
+        Manual disconnect while paused changes desired state and wins on resume.
+        A caller must first make pause intent durable and restore it *before*
+        workers start; this method alone is not a user-facing pause feature.
+        """
+        if type(paused) is not bool:
+            raise ValueError('invalid pause request')
+        with self._condition:
+            if self._closed:
+                raise RuntimeError('controller closed')
+            if self._paused == paused:
+                return
+            self._paused = paused
+            if paused:
+                for state in self._states.values():
+                    # Invalidate an in-flight connect/health, retaining any
+                    # eventual handle so the worker must tear it down.
+                    if state.desired:
+                        state.generation += 1
+                        state.cancel.set()
+                        state.cancel = threading.Event()
+                        state.retry_at = 0.0
+                        state.recovery_retry = False
+                        # Preserve pending permanent errors / revocations.
+                        state.after_cleanup_retry = False
+                        if state.handle is not None:
+                            state.phase = 'cleanup'
+                        elif state.phase not in {'blocked', 'error'}:
+                            state.phase = 'idle'
+            self._condition.notify_all()
 
     def request_verified_recovery(self, slug):
         """Schedule recovery for a connected, owned tunnel after verified failure.
@@ -189,7 +231,7 @@ class TunnelController:
             state = self._states.get(slug)
             if state is None:
                 raise ValueError('unknown network')
-            if (not self._auto_reconnect or not state.desired or state.phase != 'connected'
+            if (self._paused or not self._auto_reconnect or not state.desired or state.phase != 'connected'
                     or state.handle is None or state.handle_generation != state.generation):
                 return False
             state.generation += 1
@@ -270,6 +312,11 @@ class TunnelController:
                 elif self._closed:
                     state.phase = 'idle'
                     return
+                elif self._paused:
+                    if state.phase not in {'blocked', 'error'}:
+                        state.phase = 'idle'
+                    self._condition.wait()
+                    continue
                 elif not state.desired:
                     if state.phase == 'disconnecting':
                         state.phase = 'idle'
@@ -317,15 +364,18 @@ class TunnelController:
                         state.after_cleanup_error = current and not state.after_cleanup_retry
                         state.phase = 'cleanup'
                         state.retry_at = 0.0
-                    elif state.generation != gen or self._closed:
-                        continue
-                    elif action == 'health' and isinstance(exc, AuthorizationRejected):
-                        # A definitive server revocation is not a transient
-                        # health failure and may not fall back to cached keys.
+                    elif (action == 'health' and isinstance(exc, AuthorizationRejected)
+                          and state.handle is handle and state.desired and not self._closed):
+                        # A definitive revocation of the still-owned handle
+                        # must win even if pause invalidated its generation.
                         state.desired = False
+                        state.after_cleanup_retry = False
+                        state.after_cleanup_error = False
                         state.after_cleanup_blocked = True
                         state.phase = 'cleanup'
                         state.retry_at = 0.0
+                    elif state.generation != gen or self._closed:
+                        continue
                     elif action == 'health':
                         # Unknown health must not tear down a functioning VPN.
                         state.phase = 'connected'

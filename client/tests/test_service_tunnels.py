@@ -470,3 +470,157 @@ def test_disable_auto_reconnect_during_verified_recovery_cleans_without_restarti
     finally:
         gate.set()
         assert ctl.close(2)
+
+
+def test_pause_cleans_up_and_resume_restores_only_desired_networks():
+    driver = Driver()
+    ctl = TunnelController({'one': True, 'two': True}, driver, health_interval=10)
+    try:
+        wait_for(lambda: len(driver.started) == 2)
+        wait_for(lambda: all(ctl.status(s)['state'] == 'connected' for s in ('one', 'two')))
+        ctl.set_paused(True)
+        wait_for(lambda: len(driver.disconnected) == 2)
+        wait_for(lambda: ctl.status('one')['state'] == 'idle' and ctl.status('two')['state'] == 'idle')
+        assert ctl.status('one')['desired'] and ctl.status('two')['desired']
+        assert ctl.request_verified_recovery('one') is False
+        ctl.set_desired('two', False)
+        time.sleep(.05)
+        assert len(driver.started) == 2
+        ctl.set_paused(False)
+        wait_for(lambda: ctl.status('one')['state'] == 'connected')
+        assert driver.started.count('one') == 2
+        assert driver.started.count('two') == 1 and not ctl.status('two')['desired']
+    finally:
+        assert ctl.close(2)
+
+
+def test_pause_cancels_late_connect_and_holds_until_resume():
+    entered, gate = threading.Event(), threading.Event()
+    class Slow(Driver):
+        def connect(self, slug, cancel):
+            self.started.append(slug)
+            if len(self.started) == 1:
+                entered.set(); gate.wait(2)
+                assert cancel.is_set()
+            return len(self.started)
+    driver = Slow()
+    ctl = TunnelController({'office': True}, driver, health_interval=10)
+    try:
+        assert entered.wait(1)
+        ctl.set_paused(True)
+        gate.set()
+        wait_for(lambda: len(driver.disconnected) == 1)
+        time.sleep(.05)
+        assert driver.started == ['office']
+        assert ctl.status('office') == {'state': 'idle', 'desired': True}
+        ctl.set_paused(False)
+        wait_for(lambda: ctl.status('office')['state'] == 'connected')
+        assert driver.started == ['office', 'office']
+    finally:
+        gate.set()
+        assert ctl.close(2)
+
+
+def test_pause_never_skips_failed_cleanup_and_manual_connect_waits():
+    class FailOnce(Driver):
+        attempts = 0
+        def disconnect(self, slug, handle):
+            self.attempts += 1
+            if self.attempts == 1: raise OSError('temporary')
+            super().disconnect(slug, handle)
+    driver = FailOnce()
+    ctl = TunnelController({'office': True, 'other': False}, driver, delays=(.05,), health_interval=10)
+    try:
+        wait_for(lambda: ctl.status('office')['state'] == 'connected')
+        ctl.set_paused(True)
+        ctl.set_desired('other', True)
+        wait_for(lambda: len(driver.disconnected) == 1)
+        assert driver.attempts == 2 and driver.started == ['office']
+        assert ctl.status('other') == {'state': 'idle', 'desired': True}
+        ctl.set_paused(False)
+        wait_for(lambda: ctl.status('other')['state'] == 'connected')
+        wait_for(lambda: ctl.status('office')['state'] == 'connected')
+    finally:
+        assert ctl.close(2)
+
+
+def test_pause_does_not_restore_blocked_network():
+    class Denied(Driver):
+        def connect(self, slug, cancel):
+            self.started.append(slug)
+            raise AuthorizationRejected()
+    driver = Denied()
+    ctl = TunnelController({'office': True}, driver, health_interval=10)
+    try:
+        wait_for(lambda: ctl.status('office')['state'] == 'blocked')
+        ctl.set_paused(True)
+        ctl.set_paused(False)
+        time.sleep(.05)
+        assert ctl.status('office') == {'state': 'blocked', 'desired': False}
+        assert driver.started == ['office']
+        with pytest.raises(ValueError): ctl.set_paused(1)
+    finally:
+        assert ctl.close(2)
+
+
+def test_initial_pause_prevents_any_autoconnect_before_worker_start():
+    driver = Driver()
+    ctl = TunnelController({'office': True}, driver, initial_paused=True, health_interval=10)
+    try:
+        time.sleep(.05)
+        assert driver.started == []
+        assert ctl.status('office') == {'state': 'idle', 'desired': True}
+        ctl.set_paused(False)
+        wait_for(lambda: ctl.status('office')['state'] == 'connected')
+    finally:
+        assert ctl.close(2)
+    with pytest.raises(ValueError):
+        TunnelController({'office': True}, Driver(), initial_paused=1)
+
+
+def test_pause_cannot_turn_pending_permanent_cleanup_error_into_reconnect():
+    from cslvpn_client.service_tunnels import TunnelCleanupRequired
+    entered, gate = threading.Event(), threading.Event()
+    class CleanupAfterPermanent(Driver):
+        def connect(self, slug, cancel):
+            self.started.append(slug)
+            raise TunnelCleanupRequired('owned', retry=False)
+        def disconnect(self, slug, handle):
+            entered.set(); gate.wait(2)
+            super().disconnect(slug, handle)
+    driver = CleanupAfterPermanent()
+    ctl = TunnelController({'office': True}, driver, health_interval=10)
+    try:
+        assert entered.wait(1)
+        ctl.set_paused(True)
+        gate.set()
+        wait_for(lambda: ctl.status('office')['state'] == 'error')
+        ctl.set_paused(False)
+        time.sleep(.05)
+        assert len(driver.started) == 1 and len(driver.disconnected) == 1
+        assert ctl.status('office')['desired'] is False
+    finally:
+        gate.set()
+        assert ctl.close(2)
+
+
+def test_authorization_denial_during_pause_stays_blocked_on_resume():
+    entered, gate = threading.Event(), threading.Event()
+    class SlowDenial(Driver):
+        def alive(self, slug, handle):
+            entered.set(); gate.wait(2)
+            raise AuthorizationRejected()
+    driver = SlowDenial()
+    ctl = TunnelController({'office': True}, driver, health_interval=.01)
+    try:
+        assert entered.wait(1)
+        ctl.set_paused(True)
+        gate.set()
+        wait_for(lambda: ctl.status('office')['state'] == 'blocked')
+        assert ctl.status('office')['desired'] is False and len(driver.disconnected) == 1
+        ctl.set_paused(False)
+        time.sleep(.05)
+        assert len(driver.started) == 1 and ctl.status('office')['state'] == 'blocked'
+    finally:
+        gate.set()
+        assert ctl.close(2)

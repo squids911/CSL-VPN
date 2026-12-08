@@ -48,6 +48,25 @@ retry after a separately verified failure, while respecting manual disconnect an
 the auto-reconnect setting. It is not exposed through IPC and has no production
 caller: a network-change event by itself must not call it.
 
+## Pause prototype (not enabled)
+
+The tunnel controller has an in-memory pause gate: it cancels in-flight work,
+requires owned-handle cleanup, and does not automatically reconnect while
+paused. It preserves desired state; manual disconnect while paused wins when
+resuming. Pending authorization revocation and permanent cleanup errors remain
+blocking. A separate experimental journal models durable pause intent and
+15-minute/until-boot expiry with an injected verified boot identity and
+sleep-inclusive monotonic ticks. It holds on clock uncertainty and poisons its
+state on uncertain writes. All tests use fake clocks, stores and tunnel drivers.
+
+There is no protected production backend, verified per-boot Windows identity,
+startup/timer orchestration, privileged IPC, UI, or real reboot/sleep test for
+pause. A Windows loader GUID alone is not a reliable per-boot identity. Timed
+pause across a changed boot currently remains unknown and needs explicit resume;
+manual desired states themselves are not durable across a service restart.
+Do not expose this feature to users until these gaps are resolved. Controller
+status does not currently prove that all pause cleanup has finished.
+
 Current Windows WireGuard health checks inspect service state, not a fresh
 handshake or traffic. An apparently running tunnel may have no usable network.
 An experimental Windows notification source subscribes to interface, IP address,
