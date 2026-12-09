@@ -39,29 +39,6 @@ class TestIPAM:
         with pytest.raises(ipam.IPAMError):
             ipam.parse_cidr("10.0.0.0/30")
 
-    def test_hub_plan_splits_subnet(self):
-        plan = ipam.hub_plan("10.93.0.0/24")
-        assert str(plan.wg_net) == "10.93.0.0/25"
-        assert str(plan.hub_net) == "10.93.0.128/25"
-        assert plan.tap_ip == "10.93.0.129"
-        assert plan.host_ip == "10.93.0.254"
-        assert plan.pool_start == "10.93.0.130" and plan.pool_end == "10.93.0.253"
-        assert plan.mask == "255.255.255.128" and plan.prefixlen == 25
-
-    def test_hub_plan_smallest_supported(self):
-        plan = ipam.hub_plan("10.93.0.0/28")
-        assert str(plan.wg_net) == "10.93.0.0/29"
-        assert plan.tap_ip == "10.93.0.9" and plan.host_ip == "10.93.0.14"
-        assert plan.pool_start == "10.93.0.10" and plan.pool_end == "10.93.0.13"
-
-    def test_hub_plan_none_for_small_subnet(self):
-        assert ipam.hub_plan("10.93.0.0/29") is None
-
-    def test_capacity_with_softether(self):
-        assert ipam.host_capacity("10.90.0.0/24", softether=True) == 125
-        assert ipam.host_capacity("10.90.0.0/28", softether=True) == 5
-        assert ipam.host_capacity("10.90.0.0/29", softether=True) == 5
-
     def test_allocate_respects_pool(self):
         assert ipam.allocate("10.93.0.0/24", [], "10.93.0.1", pool="10.93.0.0/25") == "10.93.0.2"
         with pytest.raises(ipam.IPAMError, match="SoftEther"):

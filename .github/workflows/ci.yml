@@ -58,7 +58,7 @@ jobs:
           path: home-unit-${{ github.run_id }}
           clean: false
           persist-credentials: false
-      - name: Проверка без реальных вызовов RAS и VPN
+      - name: Проверка без реальных вызовов VPN
         shell: powershell
         working-directory: home-unit-${{ github.run_id }}
         env:
@@ -94,7 +94,7 @@ jobs:
             Write-Host "::error::HOME simulated check or Python startup failed: category=$category"
             exit 1
           }
-          Write-Host '::notice::HOME simulated RAS/WireGuard checks passed; no real VPN tested'
+          Write-Host '::notice::HOME simulated WireGuard checks passed; no real VPN tested'
       - name: Настоящие файловые операции Windows с тестовым журналом
         shell: powershell
         working-directory: home-unit-${{ github.run_id }}
@@ -103,7 +103,7 @@ jobs:
           PYTHONNOUSERSITE: '1'
         run: |
           $python = Join-Path $PWD.Path 'home-python\runtime\python.exe'
-          & $python -B scripts/smoke_home_ras_file_windows.py
+          & $python -B scripts/smoke_home_file_windows.py
           if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: Windows проверка дескриптора тестового IPC в памяти
         shell: powershell
@@ -115,42 +115,6 @@ jobs:
           $python = Join-Path $PWD.Path 'home-python\runtime\python.exe'
           & $python -B scripts/smoke_home_pipe_sddl_windows.py
           if ($LASTEXITCODE -ne 0) { exit 1 }
-      - name: Службы RAS и IPsec на HOME (только чтение)
-        shell: powershell
-        working-directory: home-unit-${{ github.run_id }}
-        run: ./scripts/smoke-home-ras-prerequisites.ps1
-      - name: Реальный вызов Windows RAS перечисления соединений (только чтение)
-        shell: powershell
-        working-directory: home-unit-${{ github.run_id }}
-        env:
-          PYTHONDONTWRITEBYTECODE: '1'
-          PYTHONNOUSERSITE: '1'
-        run: |
-          $python = Join-Path $PWD.Path 'home-python\runtime\python.exe'
-          & $python -B scripts/smoke_home_ras_readonly.py
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-      - name: Настоящее состояние установленной службы HOME (только чтение)
-        shell: powershell
-        working-directory: home-unit-${{ github.run_id }}
-        env:
-          PYTHONDONTWRITEBYTECODE: '1'
-          PYTHONNOUSERSITE: '1'
-        run: |
-          $python = Join-Path $PWD.Path 'home-python\runtime\python.exe'
-          & $python -B scripts/smoke_home_live_readonly.py
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-      - name: Журнал владения RAS у службы (только фазы)
-        shell: powershell
-        working-directory: home-unit-${{ github.run_id }}
-        env:
-          PYTHONDONTWRITEBYTECODE: '1'
-          PYTHONNOUSERSITE: '1'
-        run: |
-          $python = Join-Path $PWD.Path 'home-python\runtime\python.exe'
-          & $python -B scripts/smoke_home_ras_journal_state.py
-          if ($LASTEXITCODE -ne 0) {
-            Write-Host '::warning::RAS ownership journal was not readable'
-          }
       - name: Маршрут HOME и один ping (без адресов в логе)
         shell: powershell
         working-directory: home-unit-${{ github.run_id }}
@@ -161,41 +125,6 @@ jobs:
           $python = Join-Path $PWD.Path 'home-python\runtime\python.exe'
           & $python -B scripts/smoke_home_live_route.py
           if ($LASTEXITCODE -ne 0) { exit 1 }
-      - name: Протоколы сетей и история RasClient на HOME (только чтение)
-        shell: powershell
-        working-directory: home-unit-${{ github.run_id }}
-        env:
-          PYTHONDONTWRITEBYTECODE: '1'
-          PYTHONNOUSERSITE: '1'
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $python = Join-Path $PWD.Path 'home-python\runtime\python.exe'
-          & $python -B scripts/smoke_home_live_readonly.py --protocols
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          # Read-only: никакого dial, профилей и реестра. L2TP-диагностика
-          # удалена вместе с протоколом; проверяем только WireGuard-контур.
-
-  # ---------------------------------------------------------------------------
-  # Сервер + клиент: тесты, проверки скриптов и кодировок.
-  # Клиентские тесты работают против живого сервера — поднимаем его здесь же
-  # (как на стенде: uvicorn с демо-данными на 127.0.0.1:8000).
-  # ---------------------------------------------------------------------------
-  test:
-    if: ${{ !inputs.home_readonly }}
-    name: Тесты (сервер + клиент)
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.11"
-          cache: pip
-          cache-dependency-path: |
-            server/requirements.txt
-            server/requirements-dev.txt
-
       - name: Зависимости
         run: |
           python -m pip install --upgrade pip
@@ -283,47 +212,6 @@ jobs:
       - name: Логи стенда при падении
         if: failure()
         run: tail -60 /tmp/cslvpn-ci/uvicorn.log || true
-
-  # Isolated exploratory experiment only; the existing Windows release gate
-  # below still requires the immediate-cancellation test to pass unchanged.
-  # The hosted VM is disposable and contains only a fake test VPN profile.
-  ras-callback-diagnostic:
-    if: ${{ github.ref == 'refs/heads/feature/windows-service' && github.event_name == 'workflow_dispatch' && !inputs.home_readonly }}
-    name: RAS callback experiment (disposable CI only)
-    runs-on: windows-latest
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.11"
-          architecture: x64
-      - name: Observe callback hang-up (not a release gate)
-        shell: pwsh
-        env:
-          CSL_RAS_DISPOSABLE_CI: '1'
-        run: python scripts/diagnose-ras-callback.py
-
-  ras-system-callback-diagnostic:
-    if: ${{ github.ref == 'refs/heads/feature/windows-service' && github.event_name == 'workflow_dispatch' && !inputs.home_readonly }}
-    name: RAS SYSTEM callback experiment (${{ matrix.mode }}, disposable CI only)
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [delayed, immediate, callback, observe]
-    runs-on: windows-latest
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.11"
-          architecture: x64
-      - name: Run diagnostic under LocalSystem on isolated VM
-        shell: pwsh
-        env:
-          CSL_RAS_DIAG_MODE: ${{ matrix.mode }}
-        run: ./scripts/diagnose-ras-system.ps1
 
   # ---------------------------------------------------------------------------
   # Windows-клиент: PyInstaller → Inno Setup (Setup.exe).

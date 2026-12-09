@@ -70,12 +70,13 @@ def main() -> int:
         slug="ofis", name="Офис Минск", member_id=1, agent_token="fake-token-1",
         vpn_ip="10.255.0.2", protocol="wireguard", network_cidr="10.255.0.0/24",
         configs={"wireguard": {"config": "[Interface]\nPrivateKey = x\n"},
-                 "softether-sstp": {"config": "Server=v.csl.by:4443\n"}},
+                 "wireguard-exit": {"config": "[Interface]\nPrivateKey = x\nAllowedIPs = 0.0.0.0/0\n"}},
         speedtest_url="http://10.255.0.1:8080")
     state.networks["dev"] = NetworkProfile(
         slug="dev", name="Разработка", member_id=2, agent_token="fake-token-2",
-        vpn_ip="10.255.10.2", protocol="softether-sstp", network_cidr="10.255.10.0/24",
-        configs={"softether-sstp": {"config": "Server=v.csl.by:4443\n"}},
+        vpn_ip="10.255.10.2", protocol="wireguard", network_cidr="10.255.10.0/24",
+        configs={"wireguard": {"config": "[Interface]\nPrivateKey = y\n"},
+                 "wireguard-exit": {"config": "[Interface]\nPrivateKey = y\nAllowedIPs = 0.0.0.0/0\n"}},
         speedtest_url="http://10.255.10.1:8080")
 
     print("Главное окно")

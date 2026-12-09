@@ -17,7 +17,7 @@ uname -sr
 python3 --version
 
 line "Состояние служб"
-for unit in cslvpn-server cslvpn-wg-sync.timer softether-vpnserver xl2tpd strongswan-starter; do
+for unit in cslvpn-server cslvpn-wg-sync.timer; do
   printf '%-24s %s\n' "$unit" "$(systemctl is-active "$unit" 2>/dev/null || echo '—')"
 done
 
@@ -47,24 +47,16 @@ ls -l /var/lib/cslvpn 2>/dev/null | head -5
 ls -l /opt/cslvpn/.venv/bin/uvicorn 2>/dev/null || echo "нет uvicorn в venv"
 
 line "Порты"
-ss -lntup 2>/dev/null | grep -E ':(8080|443|4443|500|4500|1701|51820|1194|5555)\b' || echo "(ничего не слушает)"
-
-line "SoftEther"
-SE_BIN="$(command -v vpnserver || true)"
-[[ -z "$SE_BIN" ]] && SE_BIN="$(readlink -f /usr/local/vpnserver/vpnserver 2>/dev/null)"
-echo "vpnserver: ${SE_BIN:-не найден}"
-echo "vpncmd:    $(command -v vpncmd || true)"
-grep -E '^CSLVPN_VPNCMD=' "$ENV_FILE" 2>/dev/null || true
+ss -lntup 2>/dev/null | grep -E ':(8080|443|51820)\b' || echo "(ничего не слушает)"
 
 line "WireGuard"
 command -v wg >/dev/null && wg show 2>/dev/null || echo "wg: нет интерфейсов/команды"
 
-line "L2TP/IPsec"
-ipsec statusall 2>/dev/null | head -8 || echo "ipsec недоступен"
-
-line "NAT и форвардинг (ожидается 0 — транзита нет)"
+line "NAT, форвардинг и узлы выхода"
 sysctl -n net.ipv4.ip_forward 2>/dev/null
-iptables -t nat -S POSTROUTING 2>/dev/null | head -5
+iptables -t nat -S POSTROUTING 2>/dev/null | head -10
+echo "--- цепочка CSLVPN-POST (LAN и MASQUERADE узла выхода) ---"
+iptables -t nat -S CSLVPN-POST 2>/dev/null | head -10 || echo "нет цепочки CSLVPN-POST"
 
 line "Диск"
 df -h / /opt 2>/dev/null | tail -3

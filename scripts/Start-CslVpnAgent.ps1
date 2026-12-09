@@ -1,1 +1,1 @@
-    [ValidateSet("wireguard")]
+﻿    [ValidateSet("wireguard")]

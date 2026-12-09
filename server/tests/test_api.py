@@ -238,7 +238,7 @@ class TestMasterPasswordApi:
         assert "android" in body
         android = body["android"]
         assert android["recommended"] == "wireguard"
-        assert set(android["protocols"]) == {"wireguard"}
+        assert set(android["protocols"]) == {"wireguard", "wireguard-exit"}
         assert android["wireguard_qr_svg"].startswith("<svg")
 
     def test_android_provisioning_endpoint(self, client, db):
@@ -249,7 +249,7 @@ class TestMasterPasswordApi:
         r = client.get("/api/v1/android/provisioning",
                        headers={"Authorization": f"Bearer {e['agent_token']}"})
         assert r.status_code == 200
-        assert set(r.json()["protocols"]) == {"wireguard"}
+        assert set(r.json()["protocols"]) == {"wireguard", "wireguard-exit"}
 
     def test_l2tp_protocol_rejected(self, client, db):
         """L2TP удалён из продукта: регистрация с ним отклоняется."""

@@ -45,11 +45,6 @@ def unsupported_protocols() -> set[str]:
     }
 
 
-def softether_enabled(network: Network) -> bool:
-    """Совместимость: после WG-only протоколов SoftEther не бывает."""
-    return False
-
-
 def slugify(name: str) -> str:
     translit = {
         "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e", "ж": "zh",
@@ -96,23 +91,8 @@ def used_ips(db: Session, network: Network) -> list[str]:
     return list(db.scalars(select(Member.vpn_ip).where(Member.network_id == network.id)))
 
 
-def member_ip_pool(network: Network) -> str | None:
-    """Подсеть, из которой выдаются адреса участников (None — вся подсеть).
-
-    Если в сети включены протоколы SoftEther, верхняя половина подсети
-    выделена под клиентов SoftEther (см. ipam.hub_plan), поэтому участники
-    WireGuard получают адреса только из нижней половины.
-    """
-    if False:  # softether-пул удалён вместе с протоколом
-        plan = ipam.hub_plan(network.cidr)
-        if plan is not None:
-            return str(plan.wg_net)
-    return None
-
-
 def allocate_member_ip(db: Session, network: Network, requested: str | None = None) -> str:
-    return ipam.allocate(network.cidr, used_ips(db, network), network.gateway, requested,
-                         pool=member_ip_pool(network))
+    return ipam.allocate(network.cidr, used_ips(db, network), network.gateway, requested)
 
 
 def members_online(db: Session, network: Network) -> int:

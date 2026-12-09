@@ -104,11 +104,11 @@ Section: net
 Priority: optional
 Architecture: amd64
 Depends: python3 (>= 3.10), python3-pyside6.qtcore, python3-pyside6.qtgui, python3-pyside6.qtwidgets, wireguard-tools, iproute2, adduser
-Recommends: network-manager, strongswan
+Recommends: network-manager
 Maintainer: CSL <vpn@csl.by>
 Homepage: https://v.csl.by
 Description: Клиент CSL-VPN (WireGuard)
- Графический и консольный клиент мультипротокольного VPN CSL-VPN.
+ Графический и консольный клиент VPN CSL-VPN (только WireGuard).
  Подключается по WireGuard и умеет выводить трафик в интернет через узел;
  регистрацию устройства по коду приглашения.
 EOF

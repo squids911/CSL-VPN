@@ -53,7 +53,6 @@ from .service import (
     render_network_server_config,
     server_keys,
     set_master_password,
-    softether_enabled,
     token_valid,
     unsupported_protocols,
 )
@@ -68,8 +67,6 @@ templates.env.globals.update(
     active_protocols={k: v for k, v in ALL_PROTOCOLS.items() if k not in unsupported_protocols()},
     domain=settings.domain,
     client_version=settings.client_version,
-    softether_protocols={},
-    l2tp_stack="",
     now=utcnow,
 )
 

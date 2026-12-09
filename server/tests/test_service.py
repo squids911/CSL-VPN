@@ -211,8 +211,12 @@ class TestAndroidProvisioning:
         assert data["recommended"] == "wireguard"
         assert "wireguard" in data["protocols"]
         assert data["protocols"]["wireguard"]["config"].startswith("# CSL-VPN")
-        assert set(data["protocols"]) == {"wireguard"}
+        # WireGuard-only: сетевой профиль + профиль выхода в интернет.
+        assert set(data["protocols"]) == {"wireguard", "wireguard-exit"}
+        assert "0.0.0.0/0" in data["protocols"]["wireguard-exit"]["config"]
+        assert data["protocols"]["wireguard-exit"]["filename"].endswith("-internet.conf")
         assert data["wireguard_qr_svg"].lstrip().startswith("<svg")
+        assert data["wireguard_exit_qr_svg"].lstrip().startswith("<svg")
 
     def test_qr_is_valid_svg(self, db, net):
         from cslvpn.service import qr_svg
