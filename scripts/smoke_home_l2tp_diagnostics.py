@@ -296,6 +296,16 @@ def format_attempt(item):
     return ' '.join(parts)
 
 
+def summarize_entry_names(names, limit=16):
+    """Filter local RAS entry names to a fixed safe shape; never return raws."""
+    if type(names) not in (list, tuple) or len(names) > 256:
+        raise ValueError('invalid entry list')
+    if type(limit) is not int or not 0 < limit <= 64:
+        raise ValueError('invalid limit')
+    names = [name for name in names if type(name) is str and _NAME.match(name)]
+    return tuple(sorted(names)[:limit])
+
+
 def parse_id_counts(payload, limit=_MAX_RECORDS):
     """Count event ids only; used for IPsec providers where ids are the signal."""
     if type(payload) is not bytes or type(limit) is not int or not 0 < limit <= _MAX_RECORDS:
@@ -355,6 +365,42 @@ def _query_events(run, limit, labeled=False):
     return parse_labeled_events(result, limit) if labeled else parse_query_xml(result, limit)
 
 
+def _user_ras_entries(read=None):
+    """List the calling user's RAS entries read-only (RasEnumEntriesW, no dial).
+
+    The service dials its own SYSTEM-scoped phone book, so this list shows
+    only profiles a user or `rasdial` can use - not what the service sees.
+    """
+    if read is None:
+        import ctypes as c
+        from ctypes import wintypes as w
+        ras = c.WinDLL('rasapi32')
+        name_size = 257
+        class Entry(c.Structure):
+            _fields_ = [('name', c.c_wchar * name_size), ('phonetype', c.c_uint32),
+                        ('phone', c.c_wchar * name_size), ('number', c.c_wchar * name_size),
+                        ('unknown1', c.c_uint32), ('unknown2', c.c_uint32),
+                        ('flags', c.c_uint32), ('country', c.c_uint32),
+                        ('code', c.c_wchar * name_size), ('device', c.c_wchar * name_size),
+                        ('device_type', c.c_wchar * name_size)]
+        def read():
+            count = c.c_ulong(0)
+            size = c.c_ulong(0)
+            ras.RasEnumEntriesW(None, None, None, c.byref(size), c.byref(count))
+            size = c.c_ulong(c.max(size.value, c.sizeof(Entry)))
+            while size.value <= c.sizeof(Entry) * 64:
+                buffer = (Entry * (size.value // c.sizeof(Entry)))()
+                count = c.c_ulong(size.value // c.sizeof(Entry))
+                error = ras.RasEnumEntriesW(None, None, buffer, c.byref(size), c.byref(count))
+                if error == 0:
+                    return [buffer[index].name for index in range(count.value)]
+                if error != 603:  # ERROR_INSUFFICIENT_BUFFER
+                    raise OSError(error, 'cannot enumerate RAS entries')
+                size = c.c_ulong(size.value * 2)
+            raise OSError('cannot enumerate RAS entries')
+    return summarize_entry_names(read())
+
+
 def main(argv=None):
     if os.name != 'nt':
         print('::error::HOME L2TP diagnostics require Windows', flush=True)
@@ -390,6 +436,12 @@ def main(argv=None):
         print('::warning::HOME Application event log unreadable; no L2TP conclusion', flush=True)
         return 1
     if labels:
+        try:
+            entries = _user_ras_entries()
+            print('::notice::HOME user RAS entries: '
+                  + (', '.join(f'"{name}"' for name in entries) or 'none'), flush=True)
+        except (OSError, ValueError, AttributeError):
+            print('::notice::HOME user RAS entries unavailable', flush=True)
         # Did IPsec even start? IKE events carry no user data, only ids. Without
         # any IKEEXT activity the failure is before IPsec negotiation.
         try:

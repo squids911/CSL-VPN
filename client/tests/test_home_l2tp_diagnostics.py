@@ -211,3 +211,16 @@ def test_ipsec_ids_are_counted_without_any_other_data():
         mod.parse_id_counts(b'<Event>')
     with pytest.raises(ValueError):
         mod.parse_id_counts(payload, 0)
+
+
+def test_entry_names_are_filtered_and_sorted():
+    names = ['CSL-VPN test', 'bad\nname', 42, 'A' * 65, 'CSL-VPN net2']
+    assert mod.summarize_entry_names(names) == ('CSL-VPN net2', 'CSL-VPN test')
+    with pytest.raises(ValueError):
+        mod.summarize_entry_names('CSL-VPN test')
+    with pytest.raises(ValueError):
+        mod.summarize_entry_names(['x'], 0)
+
+
+def test_user_entries_use_injected_reader_only():
+    assert mod._user_ras_entries(lambda: ['CSL-VPN test']) == ('CSL-VPN test',)
