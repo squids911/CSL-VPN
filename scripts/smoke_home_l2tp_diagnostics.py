@@ -375,28 +375,28 @@ def _user_ras_entries(read=None):
         import ctypes as c
         from ctypes import wintypes as w
         ras = c.WinDLL('rasapi32')
-        name_size = 257
+
         class Entry(c.Structure):
-            _fields_ = [('name', c.c_wchar * name_size), ('phonetype', c.c_uint32),
-                        ('phone', c.c_wchar * name_size), ('number', c.c_wchar * name_size),
-                        ('unknown1', c.c_uint32), ('unknown2', c.c_uint32),
-                        ('flags', c.c_uint32), ('country', c.c_uint32),
-                        ('code', c.c_wchar * name_size), ('device', c.c_wchar * name_size),
-                        ('device_type', c.c_wchar * name_size)]
+            # RASENTRYNAMEW: dwSize, szEntryName[257], dwFlags, szPhonebookPath[261]
+            _fields_ = [('size', w.DWORD), ('name', c.c_wchar * 257), ('flags', w.DWORD),
+                        ('phonebook', c.c_wchar * 261)]
+
         def read():
-            count = c.c_ulong(0)
-            size = c.c_ulong(0)
+            count = w.DWORD(0)
+            size = w.DWORD(0)
             ras.RasEnumEntriesW(None, None, None, c.byref(size), c.byref(count))
-            size = c.c_ulong(c.max(size.value, c.sizeof(Entry)))
-            while size.value <= c.sizeof(Entry) * 64:
-                buffer = (Entry * (size.value // c.sizeof(Entry)))()
-                count = c.c_ulong(size.value // c.sizeof(Entry))
+            capacity = max(int(size.value) // c.sizeof(Entry), 1)
+            while capacity <= 64:
+                buffer = (Entry * capacity)()
+                for index in range(capacity):
+                    buffer[index].size = c.sizeof(Entry)
+                count = w.DWORD(capacity)
                 error = ras.RasEnumEntriesW(None, None, buffer, c.byref(size), c.byref(count))
                 if error == 0:
-                    return [buffer[index].name for index in range(count.value)]
+                    return [buffer[index].name for index in range(min(count.value, capacity))]
                 if error != 603:  # ERROR_INSUFFICIENT_BUFFER
                     raise OSError(error, 'cannot enumerate RAS entries')
-                size = c.c_ulong(size.value * 2)
+                capacity = max(int(size.value) // c.sizeof(Entry), capacity * 2)
             raise OSError('cannot enumerate RAS entries')
     return summarize_entry_names(read())
 
