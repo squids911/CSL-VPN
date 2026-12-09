@@ -325,11 +325,15 @@ def _protocol_info(db: Session, net, configs: dict) -> dict:
     }
     info: dict[str, dict] = {}
     for name in configs:
-        meta = ALL_PROTOCOLS.get(name, {})
+        # Профиль выхода — тот же транспорт и порт, что у сетевого WireGuard.
+        base = "wireguard" if name == "wireguard-exit" else name
+        meta = ALL_PROTOCOLS.get(base, {})
+        label = ("WireGuard · выход в интернет через узел" if name == "wireguard-exit"
+                 else PROTOCOL_LABELS.get(base, base))
         info[name] = {
-            "label": PROTOCOL_LABELS.get(name, name),
+            "label": label,
             "transport": meta.get("transport", ""),
-            "port": ports.get(name) or meta.get("port"),
+            "port": ports.get(base) or meta.get("port"),
             # подсеть сети нужна клиенту для маршрутов (только связанность,
             # интернет через VPN не идёт — 0.0.0.0/0 не добавляется)
             "network_cidr": net.cidr,

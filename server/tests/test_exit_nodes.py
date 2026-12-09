@@ -118,3 +118,15 @@ def test_exit_nodes_default_to_server_without_rows(client, db):
     assert len(items) == 1
     assert items[0]["port"] == 51820 + net.id
     assert items[0]["host"]
+
+
+def test_exit_profile_has_transport_and_port(client, db):
+    """Профиль выхода должен нести порт сети: иначе клиент покажет пустое поле."""
+    net = _net(db)
+    r = client.post("/api/v1/enroll", json={
+        "network_slug": net.slug, "hostname": "exit-info", "device_id": "HWID-EXIT-INFO",
+        "master_password": "EXIT-PASS-2026"})
+    info = r.json()["protocol_info"]
+    assert info["wireguard-exit"]["port"] == info["wireguard"]["port"] == 51820 + net.id
+    assert info["wireguard-exit"]["transport"] == "UDP"
+    assert "узел" in info["wireguard-exit"]["label"]
