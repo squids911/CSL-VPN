@@ -57,7 +57,7 @@ Exec=cslvpn-gui
 Icon=cslvpn
 Terminal=false
 Categories=Network;VPN;
-Keywords=vpn;wireguard;softether;
+Keywords=vpn;wireguard;
 EOF
 
 install -m 644 "$ROOT/server/static/logo.svg" \
@@ -107,9 +107,9 @@ Depends: python3 (>= 3.10), python3-pyside6.qtcore, python3-pyside6.qtgui, pytho
 Recommends: network-manager, strongswan
 Maintainer: CSL <vpn@csl.by>
 Homepage: https://v.csl.by
-Description: Клиент CSL-VPN (WireGuard + SoftEther)
+Description: Клиент CSL-VPN (WireGuard)
  Графический и консольный клиент мультипротокольного VPN CSL-VPN.
- Поддерживает WireGuard, SoftEther SSTP/L2TP и автоматическую
+ Подключается по WireGuard и умеет выводить трафик в интернет через узел;
  регистрацию устройства по коду приглашения.
 EOF
 

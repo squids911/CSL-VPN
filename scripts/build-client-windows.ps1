@@ -6,7 +6,7 @@
     Требования на сборочной машине:
       * Python 3.11+ (x64) и pip;
       * Inno Setup 6 (опционально, для «однофайлового» Setup.exe);
-      * интернет для загрузки WireGuard for Windows (MSI) и SoftEther Client.
+      * интернет для загрузки WireGuard for Windows (MSI).
 
     На выходе:
       packaging/windows/dist/CSL-VPN-Setup-<ver>.exe   (Inno Setup, если установлен)
@@ -75,7 +75,7 @@ if (-not $SkipDeps) {
 if (-not (Test-Path -LiteralPath $depsFile)) { throw "Нет описания зависимостей" }
 $deps = Get-Content -LiteralPath $depsFile -Raw | ConvertFrom-Json
 $names = @($deps.dependencies.PSObject.Properties.Name)
-if ($names.Count -ne 2 -or 'WireGuard' -notin $names -or 'SoftEther VPN Client' -notin $names) {
+if ($names.Count -ne 1 -or 'WireGuard' -notin $names) {
     throw "Неверный состав зависимостей"
 }
 $redist = Join-Path $pkg "redist"
@@ -138,8 +138,7 @@ Pop-Location
 if ($svcRc -ne 0) { throw "Service host build failed ($svcRc)" }
 Copy-Item (Join-Path $root "client\dist\CSL-VPN-Service.exe") (Join-Path $pkg "CSL-VPN-Service.exe") -Force
 $hasWg = Test-Path (Join-Path $pkg "redist\wireguard-amd64.msi")
-$hasSe = Test-Path (Join-Path $pkg "redist\softether-vpnclient.exe")
-Write-Host ("[cslvpn] Компоненты Setup: WireGuard={0}, SoftEther={1}" -f $hasWg, $hasSe)
+Write-Host ("[cslvpn] Компоненты Setup: WireGuard={0}" -f $hasWg)
 
 # ---------------------------------------------------------------- Inno Setup (опционально)
 # ISCC.exe лежит либо в Program Files (x86) (обычная установка), либо в
@@ -166,7 +165,7 @@ if ($iscc) {
 }
 
 Write-Host "[cslvpn] Готово: $dist" -ForegroundColor Green
-Write-Host "  Протоколы без зависимостей: L2TP/IPsec (нативный) — штатный стек Windows"
+Write-Host "  Единственный протокол: WireGuard (MSI входит в Setup)"
 Write-Host "  WireGuard: нужен wireguard-amd64.msi (кнопка «Установить» в клиенте или redist)"
-Write-Host "  SSTP/L2TP: системный RAS; OpenVPN и SoftEther UDP для службы пока не реализованы"
+Write-Host "  Других протоколов нет: L2TP/SSTP/OpenVPN/SoftEther удалены из продукта"
 Get-ChildItem $dist | Format-Table Name, Length

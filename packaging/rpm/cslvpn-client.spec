@@ -5,7 +5,7 @@
 Name:           cslvpn-client
 Version:        0.3.2
 Release:        1%{?dist}
-Summary:        Клиент CSL-VPN (WireGuard + SoftEther)
+Summary:        Клиент CSL-VPN (WireGuard)
 License:        Proprietary
 URL:            https://v.csl.by
 Source0:        %{name}-%{version}.tar.gz
@@ -24,7 +24,7 @@ Requires:       polkit
 
 %description
 Графический и консольный клиент мультипротокольного VPN CSL-VPN для
-Rocky Linux 9/10. Поддерживает WireGuard и SoftEther (SSTP/L2TP),
+Rocky Linux 9/10. Протокол один — WireGuard.
 автоматическую регистрацию устройства по коду приглашения и переключение
 протоколов без переустановки.
 

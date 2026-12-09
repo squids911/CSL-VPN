@@ -194,7 +194,7 @@ rm -f /tmp/cslvpn-src.tgz
 printf 'загружено с ПК: %s, ветка: %s\n' "$(date -u +%FT%TZ)" "$BRANCH" | $SUDO tee /opt/cslvpn/.cslvpn-source >/dev/null
 echo "[cslvpn] исходники: $(cd /opt/cslvpn && ls -1 | tr '\n' ' ')"
 
-echo "[cslvpn] запуск install-server.sh (это займёт 10-25 минут: SoftEther собирается из исходников)"
+echo "[cslvpn] запуск install-server.sh (5-10 минут: WireGuard + служба панели)"
 $SUDO bash /opt/cslvpn/scripts/install-server.sh --domain "$DOMAIN" --email "$EMAIL" --branch "$BRANCH" --no-certbot
 
 echo

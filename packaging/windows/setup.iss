@@ -1,7 +1,8 @@
 ; Inno Setup 6 — «однофайловый» установщик CSL-VPN Client.
 ; Сборка: ISCC.exe /DMyAppVersion=0.1.0 setup.iss
-; Помимо копирования файлов, ставит WireGuard и SoftEther Client «тихо»,
-; регистрирует системную службу и опциональный автозапуск интерфейса.
+; Помимо копирования файлов, ставит WireGuard «тихо», регистрирует системную
+; службу и опциональный автозапуск интерфейса. Других VPN-клиентов продукт
+; не использует: протокол только WireGuard.
 
 #define MyAppName "CSL-VPN"
 #define MyAppPublisher "CSL"
@@ -37,7 +38,6 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "Ярлык на рабочем столе"; GroupDescription: "Ярлыки:"
 Name: "autostart"; Description: "Запускать CSL-VPN при входе в систему"; GroupDescription: "Автозапуск:"
 Name: "wireguard"; Description: "Установить WireGuard for Windows (рекомендуется)"; GroupDescription: "Компоненты:"
-Name: "softether"; Description: "Установить SoftEther VPN Client (служба CSL-VPN пока его не использует)"; GroupDescription: "Компоненты:"; Flags: unchecked
 Name: "cleanprofile"; Description: "Установить без переноса старого профиля (старые сети не появятся автоматически)"; GroupDescription: "Профиль:"; Flags: unchecked
 
 [Files]
@@ -47,8 +47,6 @@ Source: "CSL-VPN-Service.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "CSL-VPN-Service.exe"; Flags: dontcopy
 ; WireGuard: если MSI нет в redist — задача недоступна (см. deps.json), сборка не падает
 Source: "redist\wireguard-amd64.msi"; DestDir: "{tmp}"; Flags: deleteafterinstall skipifsourcedoesntexist; Tasks: wireguard
-; Установщик SoftEther интерактивный (тихих ключей нет) — кладём рядом и запускаем.
-Source: "redist\softether-vpnclient.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall skipifsourcedoesntexist; Tasks: softether
 
 [Icons]
 Name: "{group}\CSL-VPN"; Filename: "{app}\{#MyAppExeName}"
@@ -61,11 +59,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "msiexec.exe"; Parameters: "/i ""{tmp}\wireguard-amd64.msi"" /qn /norestart"; StatusMsg: "Установка WireGuard…"; Tasks: wireguard; Flags: waituntilterminated
-Filename: "{tmp}\softether-vpnclient.exe"; StatusMsg: "Установка SoftEther VPN Client…"; Description: "Мастер установки SoftEther (только интерактивно)"; Tasks: softether; Flags: waituntilterminated skipifsilent
 Filename: "{app}\{#MyAppExeName}"; Description: "Открыть мастер настройки"; Flags: nowait postinstall skipifsilent; Parameters: "--setup"
-
-[UninstallRun]
-Filename: "msiexec.exe"; Parameters: "/x ""{app}\softether\softether-vpnclient.msi"" /qn"; Flags: runhidden; RunOnceId: "RemoveSoftEther"
 
 [UninstallDelete]
 ; Профили и ключи остаются при удалении программы, чтобы не потерять доступ.

@@ -42,13 +42,15 @@ else:
     checkbox, _button = window._network_controls['test']
     mode, host, _office_button = window._office_controls['test']
     protocol, _protocol_button = window._protocol_controls['test']
-    assert protocol.count() == 2 and protocol.findData('softether-sstp') == -1
+    # WireGuard-only: в списке один протокол; удалённые протоколы недоступны.
+    assert protocol.count() == 1 and protocol.findData('wireguard') == 0
+    assert protocol.findData('softether-sstp') == -1 and protocol.findData('l2tp-ipsec') == -1
     network = query_application_snapshot()['networks'][0]
-    assert network['network_cidr'] == '10.93.0.0/24' and network['protocol_mask'] == 9
+    assert network['network_cidr'] == '10.93.0.0/24' and network['protocol_mask'] == 1
     assert 'private-fake' not in str(network)
     if '--restarted' in sys.argv:
-        assert protocol.currentData() == 'l2tp-ipsec'
-        assert query_application_snapshot()['networks'][0]['protocol'] == 'l2tp-ipsec'
+        assert protocol.currentData() == 'wireguard'
+        assert query_application_snapshot()['networks'][0]['protocol'] == 'wireguard'
         assert mode.isChecked() and host.text() == '10.254.100.253'
         assert query_application_snapshot()['networks'][0]['office_host'] == '10.254.100.253'
         assert not checkbox.isChecked()
@@ -74,10 +76,10 @@ else:
         checkbox, _button = window._network_controls['test']
         mode, host, _office_button = window._office_controls['test']
         protocol, _protocol_button = window._protocol_controls['test']
-        protocol.setCurrentIndex(protocol.findData('l2tp-ipsec'))
+        protocol.setCurrentIndex(protocol.findData('wireguard'))
         window.save_protocol('test')
         wait_for(lambda: 'Протокол сохранён' in window.status.text(), 'protocol not saved')
-        assert query_application_snapshot()['networks'][0]['protocol'] == 'l2tp-ipsec'
+        assert query_application_snapshot()['networks'][0]['protocol'] == 'wireguard'
         assert not mode.isChecked()
         mode.setChecked(True)
         host.setText('10.254.100.253')

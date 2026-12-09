@@ -42,7 +42,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Could not set CI profile file owner' }
     $hash = (Get-FileHash -LiteralPath $profileFile -Algorithm SHA256).Hash
     $args = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-',
-              '/TASKS=!wireguard,!softether,!autostart,!desktopicon', ('/DIR="' + $installDir + '"'), ('/LOG="' + $log + '"'))
+              '/TASKS=!wireguard,!autostart,!desktopicon', ('/DIR="' + $installDir + '"'), ('/LOG="' + $log + '"'))
     # Deny an unsafe legacy profile rather than importing attacker-writable
     # configuration into a LocalSystem-owned service.
     & icacls.exe $profileFile /grant:r '*S-1-5-32-545:M' | Out-Null
@@ -58,7 +58,7 @@ try {
     & icacls.exe $programData /grant:r '*S-1-5-32-545:(OI)(CI)M' | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Could not create unsafe CI directory fixture' }
     $cleanArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-',
-                   '/TASKS=cleanprofile,!wireguard,!softether,!autostart,!desktopicon',
+                   '/TASKS=cleanprofile,!wireguard,!autostart,!desktopicon',
                    ('/DIR="' + $installDir + '"'), ('/LOG="' + $log + '"'))
     $p = Start-Process -FilePath $setup[0].FullName -ArgumentList $cleanArgs -Wait -PassThru
     if ($p.ExitCode -ne 0) {
@@ -108,25 +108,6 @@ try {
     $svc = Get-CimInstance Win32_Service -Filter "Name='$name'"
     if (-not $svc -or $svc.State -ne 'Running' -or $svc.StartMode -ne 'Auto' -or $svc.StartName -notin @('LocalSystem', '.\LocalSystem')) { throw 'Setup did not install an automatic LocalSystem service' }
     if ($svc.PathName -notmatch '--experimental-multiprotocol') { throw 'Setup did not configure the multiprotocol runtime' }
-    # A previous experimental RAS process may have crashed after RasDial.
-    # The multiprotocol service must not silently bypass that ownership intent,
-    # and the elevated Setup helper must not delete a still-owned service.
-    Stop-Service -Name $name
-    (Get-Service -Name $name).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(90))
-    $rasKey = Join-Path $serviceBase 'RasOwnership'
-    if (-not (Test-Path -LiteralPath $rasKey)) { throw 'RAS safety gate did not initialize its journal' }
-    $fakeJournal = '{"version":1,"entries":{"ci":{"name":"cslv-11111111111111111111","phase":"dialing","guid":"a57c3e29-c48a-4cdc-b371-86749d2f1b10"}}}'
-    New-ItemProperty -LiteralPath $rasKey -Name 'RasOwnershipV1' -PropertyType Binary -Value ([Text.Encoding]::ASCII.GetBytes($fakeJournal)) -Force | Out-Null
-    $unexpectedStart = $false
-    try { Start-Service -Name $name -ErrorAction Stop; $unexpectedStart = $true } catch { }
-    if ($unexpectedStart) { throw 'Multiprotocol service ignored unresolved RAS ownership' }
-    $helper = Join-Path $installDir 'CSL-VPN-Service.exe'
-    $p = Start-Process -FilePath $helper -ArgumentList '--setup-uninstall' -Wait -PassThru
-    if ($p.ExitCode -eq 0 -or -not (Get-Service -Name $name -ErrorAction SilentlyContinue)) { throw 'Unresolved RAS ownership did not block uninstall' }
-    Remove-ItemProperty -LiteralPath $rasKey -Name 'RasOwnershipV1'
-    Start-Service -Name $name
-    (Get-Service -Name $name).WaitForStatus('Running', [TimeSpan]::FromSeconds(60))
-    Write-Host 'Service startup and Setup cleanup reject unresolved RAS ownership: OK'
     $uninstaller = Join-Path $installDir 'unins000.exe'
     if (-not (Test-Path -LiteralPath $uninstaller)) { throw 'Uninstaller not found' }
     $p = Start-Process -FilePath $uninstaller -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -Wait -PassThru

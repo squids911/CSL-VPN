@@ -10,12 +10,9 @@ try {
     $script = Join-Path $scripts 'build-client-windows.ps1'
     Copy-Item -LiteralPath 'scripts/build-client-windows.ps1' -Destination $script
     $wg = Join-Path $redist 'fake-wireguard.msi'
-    $se = Join-Path $redist 'fake-softether.exe'
     [IO.File]::WriteAllText($wg, 'synthetic-wireguard')
-    [IO.File]::WriteAllText($se, 'synthetic-softether')
     $manifest = @{dependencies = @{
         'WireGuard' = @{file='fake-wireguard.msi'; sha256=(Get-FileHash -LiteralPath $wg -Algorithm SHA256).Hash.ToLowerInvariant()}
-        'SoftEther VPN Client' = @{file='fake-softether.exe'; sha256=(Get-FileHash -LiteralPath $se -Algorithm SHA256).Hash.ToLowerInvariant()}
     }}
     $json = Join-Path $pkg 'deps.json'
     $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $json -Encoding utf8

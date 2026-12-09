@@ -12,7 +12,6 @@ services:
       CSLVPN_DEMO: "1"
       CSLVPN_WG_MODE: lab
       CSLVPN_SE_MODE: lab
-      CSLVPN_L2TP_MODE: lab
       CSLVPN_MASTER_PASSWORD_REQUIRED: "1"
       CSLVPN_ADMIN_USER: admin
       CSLVPN_ADMIN_PASSWORD: "Admin!2345"

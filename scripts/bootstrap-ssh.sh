@@ -52,7 +52,8 @@ while [[ $# -gt 0 ]]; do
     --app-dir)   APPDIR="$2"; shift 2 ;;
     --domain)    DOMAIN="$2"; INSTALL_ARGS+=("--domain" "$2"); shift 2 ;;
     --email)     EMAIL="$2"; INSTALL_ARGS+=("--email" "$2"); shift 2 ;;
-    --no-certbot|--no-softether|--no-git) INSTALL_ARGS+=("$1"); shift ;;
+    --no-certbot|--no-git) INSTALL_ARGS+=("$1"); shift ;;
+    --no-softether) shift ;;   # устаревший флаг: SoftEther удалён из продукта
     -h|--help)
       sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "неизвестный аргумент: $1 (см. --help)" ;;
