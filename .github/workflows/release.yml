@@ -77,12 +77,6 @@ jobs:
       - name: Проверка SCM-службы Windows
         shell: pwsh
         run: ./scripts/smoke-windows-service.ps1
-      - name: Проверка SYSTEM RAS и управления через IPC
-        shell: pwsh
-        run: |
-          ./scripts/smoke-real-l2tp-profile.ps1
-          ./scripts/smoke-real-l2tp-driver.ps1
-          ./scripts/smoke-real-l2tp-app.ps1
       - name: Проверка реального адаптера WireGuard без handshake
         shell: pwsh
         run: ./scripts/smoke-real-wireguard.ps1
@@ -171,10 +165,10 @@ jobs:
             **Ubuntu 24.04/26.04** — `cslvpn-client_<версия>_amd64.deb`
             **Rocky Linux 9/10** — `cslvpn-client-<версия>-*.rpm`
 
-            **Ограничения службы Windows:** Setup устанавливает службу для WireGuard,
-            SSTP и L2TP/IPsec. OpenVPN и SoftEther UDP в службе **ещё не поддерживаются**;
-            выбор этих протоколов отключён. Служебный интерфейс ограничен по сравнению
-            с прежним. Закройте старые экземпляры клиента перед обновлением.
+            **Протокол:** только WireGuard. SSTP/L2TP/OpenVPN/SoftEther и нативный
+            L2TP/IPsec удалены из продукта; служба Windows управляет WireGuard-туннелями,
+            а «выход в интернет через узел» — вторым WireGuard-профилем. Закройте старые
+            экземпляры клиента перед обновлением.
 
             Реальные VPN handshake и трафик для этой сборки, а также запуск до входа
             после физической перезагрузки не проверены. При неопределённом состоянии
@@ -183,7 +177,7 @@ jobs:
             установкой проверьте обновление на отдельной машине и сохраните старый
             установщик и резервные копии профилей.
 
-            Клиент подключается к `https://v.csl.by`. Нативные SSTP и L2TP/IPsec
-            используют Windows RAS и не требуют SoftEther VPN Client.
+            Клиент подключается к `https://v.csl.by` по WireGuard (единственная
+            внешняя зависимость — официальный клиент WireGuard).
           files: |
             release-assets/*

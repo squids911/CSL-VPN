@@ -1,7 +1,6 @@
 [Unit]
-Description=CSL-VPN · синхронизация сетей (WireGuard, SoftEther, правила пересылки)
-After=network-online.target cslvpn-server.service softether-vpnserver.service
-Wants=softether-vpnserver.service
+Description=CSL-VPN · синхронизация сетей (WireGuard, правила пересылки и NAT)
+After=network-online.target cslvpn-server.service
 
 [Service]
 Type=oneshot

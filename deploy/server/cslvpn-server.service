@@ -22,9 +22,8 @@ AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
 # Данные — /var/lib/cslvpn (CSLVPN_DATA), конфиги WireGuard — /etc/wireguard.
 # В каталог кода (/opt/cslvpn) процесс не пишет: он принадлежит root.
 StateDirectory=cslvpn
-# Каталоги нативного L2TP/IPsec существуют только при CSLVPN_L2TP_STACK=native:
-# префикс «-» — не падать, если каталога нет (иначе служба не стартует).
-ReadWritePaths=/var/lib/cslvpn /etc/wireguard -/etc/ipsec.d/cslvpn -/etc/xl2tpd/cslvpn.d
+# Каталог профилей WireGuard — единственный, куда пишет панель-синхронизатор.
+ReadWritePaths=/var/lib/cslvpn /etc/wireguard
 
 [Install]
 WantedBy=multi-user.target

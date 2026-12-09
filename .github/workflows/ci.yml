@@ -172,19 +172,8 @@ jobs:
           $python = Join-Path $PWD.Path 'home-python\runtime\python.exe'
           & $python -B scripts/smoke_home_live_readonly.py --protocols
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          # Read-only: no dial, no profile or registry change. An unreadable log
-          # is reported as its own category and is not a VPN diagnosis.
-          & $python -B scripts/smoke_home_l2tp_diagnostics.py --limit 100
-          if ($LASTEXITCODE -ne 0) {
-            Write-Host '::warning::RasClient history was not readable; no L2TP conclusion'
-          }
-          # Latest attempts with the local connection name and correlation id
-          # only: they show which profile the client dials and whether Windows
-          # ever reached the server. No message text, user or address.
-          & $python -B scripts/smoke_home_l2tp_diagnostics.py --labels
-          if ($LASTEXITCODE -ne 0) {
-            Write-Host '::warning::RasClient attempt labels were not readable'
-          }
+          # Read-only: никакого dial, профилей и реестра. L2TP-диагностика
+          # удалена вместе с протоколом; проверяем только WireGuard-контур.
 
   # ---------------------------------------------------------------------------
   # Сервер + клиент: тесты, проверки скриптов и кодировок.
@@ -218,7 +207,7 @@ jobs:
       - name: Системные библиотеки для Qt (offscreen)
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libxkbcommon0 libegl1 libdbus-1-3 libglib2.0-0 libfontconfig1 openvpn openssl
+          sudo apt-get install -y -qq libxkbcommon0 libegl1 libdbus-1-3 libglib2.0-0 libfontconfig1 openssl
 
       - name: Серверные тесты
         working-directory: server
@@ -251,9 +240,6 @@ jobs:
           CSLVPN_TEST_SERVER: http://127.0.0.1:8000
           CSLVPN_TEST_PASSWORD: CSL-OFFICE-2026
         run: python -m pytest -q
-
-      - name: OpenVPN 2.6 TLS и привязка сертификата (loopback, без туннеля)
-        run: python3 scripts/smoke-openvpn-config.py
 
       - name: Проверка PowerShell-скриптов (BOM/CRLF/кавычки)
         run: python3 scripts/check-ps1.py
@@ -416,7 +402,7 @@ jobs:
             Write-Host "redist:"
             Get-ChildItem "packaging/windows/redist" | Format-Table Name, Length | Out-String | Write-Host
           } else {
-            Write-Host "::warning::redist пуст — Setup соберётся без WireGuard/SoftEther"
+            Write-Host "::warning::redist пуст — Setup соберётся без WireGuard MSI"
           }
           if ($code -ne 0) {
             $bad = Select-String -Path $log -Pattern "error|Error|ERROR|не удалось|Traceback|Exception|cannot|Cannot|failed" -SimpleMatch:$false |
@@ -443,10 +429,9 @@ jobs:
           }
           $deps = "packaging/windows/redist"
           $wg = Test-Path "$deps/wireguard-amd64.msi"
-          $se = Test-Path "$deps/softether-vpnclient.exe"
-          Write-Host "::notice::redist: WireGuard=$wg SoftEther=$se"
-          if (-not $wg -or -not $se) {
-            Write-Host "::warning::Часть внешних компонентов не скачалась — они не попали в Setup (протоколы WireGuard/SoftEther доустанавливаются кнопкой в клиенте)"
+          Write-Host "::notice::redist: WireGuard=$wg"
+          if (-not $wg) {
+            Write-Host "::warning::WireGuard MSI не скачался — он не попал в Setup (доустанавливается кнопкой в клиенте)"
           }
           if (-not $setup) { throw "Setup.exe не собран" }
 
@@ -458,18 +443,6 @@ jobs:
       - name: Проверка SCM-службы Windows
         shell: pwsh
         run: ./scripts/smoke-windows-service.ps1
-
-      - name: Системный L2TP-профиль без входа пользователя (CI)
-        shell: pwsh
-        run: ./scripts/smoke-real-l2tp-profile.ps1
-
-      - name: Журнал и отмена L2TP-драйвера от SYSTEM (CI)
-        shell: pwsh
-        run: ./scripts/smoke-real-l2tp-driver.ps1
-
-      - name: Управление L2TP через службу и IPC (CI)
-        shell: pwsh
-        run: ./scripts/smoke-real-l2tp-app.ps1
 
       - name: Реальная служба WireGuard (изолированная CI VM)
         shell: pwsh
