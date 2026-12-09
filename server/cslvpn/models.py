@@ -103,7 +103,8 @@ class Network(Base, TimestampMixin):
     master_password_hash: Mapped[str] = mapped_column(String(255), default="")
     master_password_hint: Mapped[str] = mapped_column(String(128), default="")
 
-    # IPsec PSK для нативного L2TP/IPsec (общий на сеть), показывается админу
+    # Устарело: PSK для нативного L2TP/IPsec. Протокол удалён из продукта, поле
+    # сохранено только ради схемы существующих БД и больше не читается.
     l2tp_psk: Mapped[str] = mapped_column(String(64), default="")
 
     # Сеть может быть скрыта из списка регистрации, только по приглашению
@@ -128,7 +129,7 @@ class Listener(Base, TimestampMixin):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     network_id: Mapped[int] = mapped_column(ForeignKey("networks.id", ondelete="CASCADE"))
-    protocol: Mapped[str] = mapped_column(String(32))  # wireguard | softether-sstp | softether-l2tp | softether-udp
+    protocol: Mapped[str] = mapped_column(String(32))  # wireguard (единственный транспорт)
     port: Mapped[int] = mapped_column(Integer)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     mode: Mapped[str] = mapped_column(String(16), default="lab")  # lab | real
