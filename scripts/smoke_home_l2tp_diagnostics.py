@@ -46,6 +46,14 @@ _MAX_RECORDS = 2000
 _MAX_STRING = 4096
 
 
+class _LogError(OSError):
+    """Read failure with an optional Win32 error number for the fixed log line."""
+
+    def __init__(self, message, win32=None):
+        super().__init__(message)
+        self.win32 = win32
+
+
 class _EventRecord(ctypes.Structure):
     _fields_ = [('EventID', ctypes.c_ulong), ('Level', ctypes.c_ubyte),
                 ('Reserved', ctypes.c_ubyte), ('Reserved2', ctypes.c_ushort),
@@ -167,7 +175,7 @@ def _read_events(imports, limit, max_size=1 << 22):
         raise ValueError('invalid record limit')
     handle = imports['OpenEventLogW'](None, _CHANNEL)
     if not handle:
-        raise OSError('event log unavailable')
+        raise _LogError('event log unavailable', imports['GetLastError']())
     try:
         size = 4096
         while True:
@@ -177,10 +185,11 @@ def _read_events(imports, limit, max_size=1 << 22):
             if imports['ReadEventLogW'](handle, _EVENT_LOG_QUERY, 0, buffer, size,
                                         ctypes.byref(used), ctypes.byref(need)):
                 break
-            if imports['GetLastError']() != 122:  # ERROR_INSUFFICIENT_BUFFER
-                raise OSError('event log read failed')
+            error = imports['GetLastError']()
+            if error != 122:  # ERROR_INSUFFICIENT_BUFFER
+                raise _LogError('event log read failed', error)
             if size >= max_size:
-                raise OSError('event log too large')
+                raise _LogError('event log too large')
             size = min(max(need.value, size * 2), max_size)
         records = []
         offset = 0
@@ -238,11 +247,11 @@ def main(argv=None):
     try:
         records = _read_events(_windows_imports(), limit)
     except (OSError, ValueError, AttributeError, NotImplementedError) as error:
-        code = getattr(error, 'winerror', None)
+        code = getattr(error, 'win32', None) or getattr(error, 'winerror', None)
         print(f'::notice::HOME event log read failed; win32={code if type(code) is int else "unknown"}', flush=True)
         # Reading the log can require rights or the log can be disabled. Never
-        # claim anything about L2TP on this path.
-        print('::error::HOME Application event log unreadable; no L2TP conclusion', flush=True)
+        # claim anything about L2TP on this path, and do not fail the job.
+        print('::warning::HOME Application event log unreadable; no L2TP conclusion', flush=True)
         return 1
     try:
         summary = summarize_events(records)

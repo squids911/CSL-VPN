@@ -86,3 +86,9 @@ def test_unreadable_log_never_claims_a_cause(monkeypatch, capsys):
     assert mod.main([]) == 1
     out = capsys.readouterr().out
     assert 'no L2TP conclusion' in out and 'private-path' not in out
+
+
+def test_log_error_keeps_win32_number_only():
+    error = mod._LogError('event log unavailable', 5)
+    assert error.win32 == 5 and str(error) == 'event log unavailable'
+    assert mod._LogError('x').win32 is None
