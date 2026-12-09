@@ -366,7 +366,7 @@ pip install -r requirements.txt
 # безопасной утилизации тестовых данных; каталог НЕ удаляется автоматически.
 LAB_DATA="$(mktemp -d)"
 echo "Тестовые данные: $LAB_DATA"
-CSLVPN_DATA="$LAB_DATA" CSLVPN_DEMO=1 uvicorn cslvpn.main:app --host 127.0.0.1 --port 8000
+CSLVPN_DATA="$LAB_DATA" CSLVPN_DEMO=1 uvicorn cslvpn.main:app --no-proxy-headers --host 127.0.0.1 --port 8000
 # Панель только на этом компьютере: http://127.0.0.1:8000
 
 # 2. клиент (второй терминал, из корня репозитория; только Linux-стенд)

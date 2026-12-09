@@ -61,3 +61,13 @@ def test_environment_defaults_and_existing_origin_semantics():
 def test_invalid_key_is_rejected_before_installation():
     with pytest.raises(AssertionError):
         parse(['--ssh-key', '/nonexistent-test-key'])
+
+
+def test_upgrade_does_not_override_panel_security_settings():
+    text = SCRIPT.read_text(encoding='utf-8')
+    section = text.split('# ---------------------------------------------------------------- TLS', 1)[1].split('# ---------------------------------------------------------------- firewall', 1)[0]
+    # Updating existing installations must not silently weaken configured policy.
+    assert 'sed -i' not in section
+    assert 'CSLVPN_COOKIE_SECURE=auto' not in section
+    assert 'CSLVPN_TRUSTED_HOSTS=*' not in section
+    assert 'CSLVPN_COOKIE_SECURE=1' in text

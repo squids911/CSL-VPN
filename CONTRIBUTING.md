@@ -6,7 +6,7 @@
 # сервер (демо-данные, lab-режим)
 cd server && python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt pytest
-uvicorn cslvpn.main:app --reload --port 8000
+uvicorn cslvpn.main:app --no-proxy-headers --reload --port 8000
 
 # клиент
 cd client && python3 -m pytest -q

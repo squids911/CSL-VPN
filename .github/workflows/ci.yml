@@ -192,7 +192,7 @@ jobs:
         run: |
           mkdir -p /tmp/cslvpn-ci
           (cd server && CSLVPN_DATA=/tmp/cslvpn-ci CSLVPN_DEMO=1 \
-             python -m uvicorn cslvpn.main:app --host 127.0.0.1 --port 8000 \
+             python -m uvicorn cslvpn.main:app --no-proxy-headers --host 127.0.0.1 --port 8000 \
              > /tmp/cslvpn-ci/uvicorn.log 2>&1 &)
           for i in $(seq 1 40); do
             if curl -fsS http://127.0.0.1:8000/api/v1/health >/dev/null; then

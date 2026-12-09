@@ -19,7 +19,7 @@ install:
 	.venv/bin/pip install -r server/requirements.txt pytest
 
 dev:
-	cd server && CSLVPN_DEMO=1 ../.venv/bin/uvicorn cslvpn.main:app --reload --host 0.0.0.0 --port 8000
+	cd server && CSLVPN_DEMO=1 ../.venv/bin/uvicorn cslvpn.main:app --no-proxy-headers --reload --host 0.0.0.0 --port 8000
 
 check-ps:
 	python3 scripts/check-ps1.py
@@ -49,7 +49,7 @@ test-client:
 	cd client && python3 -m pytest -q
 
 run:
-	cd server && python3 -m uvicorn cslvpn.main:app --host 0.0.0.0 --port 8000
+	cd server && python3 -m uvicorn cslvpn.main:app --no-proxy-headers --host 0.0.0.0 --port 8000
 
 build-deb:
 	./scripts/build-client-deb.sh 0.1.0

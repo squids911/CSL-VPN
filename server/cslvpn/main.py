@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import Headers
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import api, admin
@@ -68,12 +69,61 @@ def _parse_nets(raw: str) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]
         try:
             nets.append(ipaddress.ip_network(item, strict=False))
         except ValueError:
-            log.warning("CSLVPN_ADMIN_ALLOWED_NETS: некорректная подсеть %r — пропущена", item)
+            # A typo must not silently turn a configured allowlist into an
+            # empty (disabled) one. Fail startup rather than open the panel.
+            raise ValueError("invalid configured network list") from None
+    if raw.strip() and not nets:
+        raise ValueError("invalid configured network list")
     return nets
 
 
-# Список читается при старте; пустой — ограничение выключено.
+# Both lists are read at startup. An empty admin list disables the allowlist;
+# an empty proxy list trusts no forwarding headers.
 ADMIN_ALLOWED_NETS = _parse_nets(settings.admin_allowed_nets)
+TRUSTED_PROXY_NETS = _parse_nets(settings.trusted_proxy_nets)
+
+
+def _trusted_proxy(peer: str) -> bool:
+    try:
+        address = ipaddress.ip_address(peer)
+    except ValueError:
+        return False
+    return any(address in network for network in TRUSTED_PROXY_NETS)
+
+
+class TrustedProxyHeadersMiddleware:
+    """Honor a single proxy's appended headers only from configured peers.
+
+    The service must use --no-proxy-headers so `scope['client']` is the socket
+    peer, not a value already rewritten by uvicorn. The trusted reverse proxy
+    must append the actual client as the rightmost X-Forwarded-For element.
+    """
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        client = scope.get('client')
+        if scope['type'] != 'http' or not client or not _trusted_proxy(client[0]):
+            await self.app(scope, receive, send)
+            return
+        headers = Headers(scope=scope)
+        forwarded = headers.getlist('x-forwarded-for')
+        forwarded_proto = headers.getlist('x-forwarded-proto')
+        scope = dict(scope)
+        # A missing/ambiguous/invalid client address from a trusted proxy must
+        # not fall back to the proxy address, which may itself be allowlisted.
+        scope['client'] = None
+        if len(forwarded) == 1:
+            last = forwarded[0].split(',')[-1].strip()
+            try:
+                scope['client'] = (str(ipaddress.ip_address(last)), 0)
+            except ValueError:
+                pass
+        if len(forwarded_proto) == 1:
+            scheme = forwarded_proto[0].strip().lower()
+            if scheme in ('http', 'https'):
+                scope['scheme'] = scheme
+        await self.app(scope, receive, send)
 
 # Маршруты, которые должны оставаться доступными клиентам откуда угодно:
 # клиентский API, статика, страница установки и скачивание файлов.
@@ -86,16 +136,7 @@ def _is_public_path(path: str) -> bool:
 
 
 def _client_ip(request) -> str:
-    """IP клиента с учётом обратного прокси.
-
-    Из X-Forwarded-For берём самый правый адрес: его дописывает ближайший прокси
-    (Nginx Proxy Manager). Всё, что левее, мог прислать сам клиент — иначе
-    проверку можно обойти подменой заголовка.
-    """
-    forwarded = request.headers.get("x-forwarded-for", "")
-    parts = [part.strip() for part in forwarded.split(",") if part.strip()]
-    if parts:
-        return parts[-1]
+    """Effective client after the trusted proxy middleware, never raw XFF."""
     return request.client.host if request.client else ""
 
 
@@ -130,6 +171,9 @@ async def ensure_csrf_cookie(request, call_next):
                             secure=settings.cookie_secure_for(request))
     return response
 
+
+# Installed last so this outermost middleware runs before allowlist and CSRF.
+app.add_middleware(TrustedProxyHeadersMiddleware)
 
 app.mount("/static", StaticFiles(directory=str(settings.base_dir / "static")), name="static")
 app.include_router(api.router)

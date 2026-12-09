@@ -219,8 +219,10 @@ CSLVPN_L2TP_STACK=${CSLVPN_L2TP_STACK:-softether}
 # Общий IPsec PSK узла. 9 символов — рекомендация SoftEther (старые Android).
 CSLVPN_L2TP_PSK=$(openssl rand -base64 12 | tr -dc 'A-Za-z0-9' | cut -c1-9)
 CSLVPN_MASTER_PASSWORD_REQUIRED=1
-# auto: Secure-cookie только за HTTPS (NPM). Для прямого http://<IP>:8080 подходит
-CSLVPN_COOKIE_SECURE=auto
+# Production: cookie только через HTTPS. Для отдельного HTTP-стенда настройте явно.
+CSLVPN_COOKIE_SECURE=1
+# Укажите IP/CIDR непосредственного Nginx Proxy Manager до включения allowlist.
+CSLVPN_TRUSTED_PROXY_NETS=
 CSLVPN_DEMO=0
 CSLVPN_WG_PORT=$WG_PORT_BASE
 # SSL-порт 443 занят Nginx Proxy Manager → SSTP слушает 4443 (меняется в панели)
@@ -536,17 +538,9 @@ fi
 # ---------------------------------------------------------------- TLS
 # TLS обслуживает внешний Nginx Proxy Manager (свой сертификат), поэтому на узле
 # нет ни nginx, ни certbot: приложение слушает 8080 и доступно напрямую по IP.
-# Проверка host-заголовка отключена, чтобы работать за reverse-proxy заказчика.
-# Старые установки: CSLVPN_COOKIE_SECURE=1 ломал вход по http://<IP>:8080
-if grep -qE '^CSLVPN_COOKIE_SECURE=(1|true|yes|on)$' /etc/cslvpn/server.env 2>/dev/null; then
-  sed -i "s|^CSLVPN_COOKIE_SECURE=.*|CSLVPN_COOKIE_SECURE=auto|" /etc/cslvpn/server.env
-  log "CSLVPN_COOKIE_SECURE переведён в auto (Secure только за HTTPS)"
-fi
-if grep -q "^CSLVPN_TRUSTED_HOSTS=" /etc/cslvpn/server.env 2>/dev/null; then
-  sed -i "s|^CSLVPN_TRUSTED_HOSTS=.*|CSLVPN_TRUSTED_HOSTS=*|" /etc/cslvpn/server.env
-else
-  echo "CSLVPN_TRUSTED_HOSTS=*" >> /etc/cslvpn/server.env
-fi
+# На обновлении не перезаписываем заданные администратором TLS, proxy и Host
+# политики. Для защищённого режима IP обратного прокси должен быть настроен в
+# CSLVPN_TRUSTED_PROXY_NETS, а доступ к 8080 ограничен firewall.
 if [[ "$WITH_CERTBOT" == "1" ]]; then
   log "TLS настраивается на внешнем Nginx Proxy Manager ($DOMAIN → $APPDIR, порт 8080)"
 fi

@@ -35,6 +35,9 @@ class Settings:
     # Проверка заголовка Host: "*" — за reverse-proxy с произвольным именем
     # (Nginx Proxy Manager), либо список доменов через запятую.
     trusted_hosts: str = os.getenv("CSLVPN_TRUSTED_HOSTS", "")
+    # Direct peers explicitly authorized to supply proxy headers. Empty means
+    # no proxy is trusted; never accept headers merely because they exist.
+    trusted_proxy_nets: str = os.getenv("CSLVPN_TRUSTED_PROXY_NETS", "")
     # Доступ к панели управления: список подсетей через запятую (CIDR).
     # Пусто — без ограничений. Клиентский API, /install и скачивание файлов
     # остаются доступными откуда угодно.
@@ -67,8 +70,8 @@ class Settings:
             return False
         if self.cookie_secure_mode in {"1", "true", "yes", "on", "always"}:
             return True
-        # auto: ориентируемся на фактическую схему (учитывая X-Forwarded-Proto
-        # от Nginx Proxy Manager — uvicorn запущен с --proxy-headers)
+        # auto: схема уже проверена middleware доверенного прокси.
+        # Uvicorn должен быть запущен с --no-proxy-headers.
         return request.url.scheme == "https"
     login_max_attempts: int = _env_int("CSLVPN_LOGIN_ATTEMPTS", 8)
     # Минимальная длина пароля администратора панели (по умолчанию 8)
