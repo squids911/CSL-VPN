@@ -84,8 +84,20 @@ fi
 
 # ============================================================ нативный стек
 log "Стек L2TP/IPsec: нативный (xl2tpd + strongSwan)"
-apt-get install -y -qq xl2tpd strongswan strongswan-pki libcharon-extra-plugins \
-    ppp libstrongswan-standard-plugins 2>/dev/null || true
+# Важно: на Ubuntu >= 24.04 пакет `strongswan` тянет swanctl-вариант, у которого
+# нет команды `ipsec` и который не читает /etc/ipsec.conf. Для L2TP нужен
+# legacy-стек strongswan-starter (тот же charon, но с ipsec.conf/ipsec.secrets).
+L2TP_PKGS="xl2tpd ppp libcharon-extra-plugins libstrongswan-standard-plugins strongswan-pki"
+if [[ "$STACK" == "native" ]]; then
+  if apt-cache show strongswan-starter >/dev/null 2>&1; then
+    # shellcheck disable=SC2086
+    apt-get install -y -qq $L2TP_PKGS strongswan-starter \
+      || apt-get install -y -qq $L2TP_PKGS strongswan
+  else
+    # shellcheck disable=SC2086
+    apt-get install -y -qq $L2TP_PKGS strongswan
+  fi
+fi
 
 # ---------------------------------------------------------------- strongSwan
 install -d -m 700 /etc/ipsec.d/cslvpn

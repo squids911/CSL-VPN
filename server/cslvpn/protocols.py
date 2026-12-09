@@ -1055,6 +1055,14 @@ class NativeL2TPAdapter:
                 target.chmod(0o600)
             except OSError as exc:
                 raise ProtocolError(f"Не удалось записать {target}: {exc}") from exc
+        # На Ubuntu >= 24.04 пакет strongswan ставит swanctl-вариант: команды
+        # `ipsec` нет, /etc/ipsec.conf не читается. Для L2TP нужен legacy-стек
+        # (strongswan-starter), он ставится из того же репозитория.
+        if not shutil.which("ipsec"):
+            raise ProtocolError(
+                "нет команды ipsec: установлен strongswan-swanctl вместо strongswan-starter. "
+                "Выполните: apt-get install -y strongswan-starter && systemctl restart strongswan-starter"
+            )
         for cmd in (["ipsec", "reload"], ["systemctl", "restart", "xl2tpd"]):
             res = subprocess.run(cmd, capture_output=True, text=True, check=False)
             if res.returncode != 0:
