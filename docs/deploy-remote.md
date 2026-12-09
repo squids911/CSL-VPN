@@ -3,7 +3,7 @@
 Два сценария, оба запускаются **с вашего ПК в PowerShell**:
 
 ```
-Ваш ПК (Windows)  ──SSH(22)──▶  Ubuntu 26.04 (v.csl.by)  ──▶ WireGuard / SoftEther / L2TP
+Ваш ПК (Windows)  ──SSH(22)──▶  Ubuntu 26.04 (v.csl.by)  ──▶ WireGuard (сеть + выход в интернет)
 ```
 
 ## 0. Что нужно от вас (одно сообщение)
@@ -48,7 +48,7 @@
 Браузер/клиент ──HTTPS 443──▶ Nginx Proxy Manager (v.csl.by, Let's Encrypt)
                                    │ HTTP 8080
                                    ▼
-                             cslvpn-server (узел)  ──▶ WireGuard / SoftEther / L2TP
+                             cslvpn-server (узел)  ──▶ WireGuard (сеть + выход через узел)
 ```
 
 NPM стоит на **отдельном сервере** и уже настроен; на VPN-узле nginx/certbot нет вообще.
@@ -66,8 +66,8 @@ NPM в `CSLVPN_TRUSTED_PROXY_NETS` и ограничьте доступ к 8080 
 `http://<IP узла>:8080` напрямую для проверки, вход не сработает — смотрите панель через
 домен `https://v.csl.by` или временно поставьте `CSLVPN_COOKIE_SECURE=0`.
 Скрипты развёртывания вызывают `install-server.sh --no-certbot`: nginx и certbot на узле
-не устанавливаются. SSTP по умолчанию `4443/tcp` (443 занят NPM); в панели протокол
-можно включить/выключить, а порт меняется через `CSLVPN_SSTP_PORT` при установке.
+не устанавливаются. Единственный VPN-порт — `51820+N/udp` на сеть (WireGuard);
+L2TP/SSTP/OpenVPN/SoftEther из продукта удалены, отдельных портов для них нет.
 
 ## 0.6. Чтобы не вводить пароли несколько раз
 
@@ -167,7 +167,7 @@ cd CSL-VPN
 
 * `*.ps1` при старте ставят UTF-8 в консоли (приватная копия консоли, глобальные
   настройки Windows не меняются);
-* bash-скрипты (`install-server.sh`, `cslvpn-diagnose.sh`, `cslvpn-l2tp-setup.sh`,
+* bash-скрипты (`install-server.sh`, `cslvpn-diagnose.sh`,
   `reset-admin-password.sh`) выставляют `LC_ALL=C.UTF-8`, если такая локаль есть,
   а установка запускается через `export LC_ALL=C.UTF-8` — вывод одинаковый на
   сервере с `POSIX`-локалью и на русской Ubuntu.
@@ -298,7 +298,7 @@ cd CSL-VPN\scripts
 ```
 
 Скрипт: проверит ОС → поставит git/python → склонирует репозиторий в `/opt/cslvpn`
-→ запустит `install-server.sh` (nginx, certbot, WireGuard, SoftEther, L2TP/IPsec, systemd, ufw)
+→ запустит `install-server.sh` (Python, WireGuard, systemd, ufw, NAT)
 → покажет пароль администратора и проверит `/api/v1/health`.
 
 Без ключа (`-IdentityFile` не указан) OpenSSH спросит пароль в консоли — он не сохраняется.
@@ -316,7 +316,7 @@ cd CSL-VPN\scripts
 
 ```powershell
 # статус и туннели
-.\Connect-CslServer.ps1 -Server v.csl.by -Command "systemctl status cslvpn-server --no-pager; wg show; ipsec statusall"
+.\Connect-CslServer.ps1 -Server v.csl.by -Command "systemctl status cslvpn-server --no-pager; wg show"
 
 # обновление кода
 .\Connect-CslServer.ps1 -Server v.csl.by -Deploy -Domain v.csl.by -Email admin@csl.by
@@ -332,8 +332,8 @@ cd CSL-VPN\scripts
 
 * не сохраняют пароли и ключи в файлах репозитория;
 * не отключают SELinux/AppArmor и файрвол — только добавляют нужные разрешения (ufw);
-* не трогают чужие конфиги nginx/ipsec/xl2tpd — добавляют `include`-директивы с пометкой
-  `cslvpn managed`, перед изменением делают `.bak`.
+* не трогают чужие конфиги — свои цепочки и сети помечаются `cslvpn managed`,
+  перед изменением делают `.bak`.
 
 ## 5. Ручной запуск по SSH (без PowerShell)
 
@@ -554,7 +554,7 @@ bash scripts/install-server.sh --domain v.csl.by --no-certbot --ssh-key /root/.s
 Если запуск идёт через `ssh root@… "bash …"`, то `sudo` вообще не нужен — вы уже root,
 и `GIT_SSH_COMMAND='ssh -i …'` доедет до `git` как обычно.
 
-* 10–25 минут: `apt-get`, venv, сборка SoftEther из исходников;
+* 3–7 минут: `apt-get`, venv, служба и правила NAT; сборки SoftEther больше нет;
 * `--no-certbot` обязателен — TLS делает Nginx Proxy Manager на другом сервере;
 * повторный запуск безопасен: есть `.git` — сделает `fetch/pull`, нет — оставит файлы как есть;
 * `--no-git` — вообще не трогать код (только зависимости и служба);
@@ -568,7 +568,7 @@ bash scripts/install-server.sh --domain v.csl.by --no-certbot --ssh-key /root/.s
 systemctl status cslvpn-server --no-pager        # active (running)
 curl -s http://127.0.0.1:8080/api/v1/health      # {"status":"ok"}
 grep -E '^CSLVPN_ADMIN_(USER|PASSWORD)=' /etc/cslvpn/server.env
-ss -lntup | grep -E ':(8080|4443|500|4500|1701|51820)\b'
+ss -lntup | grep -E ':(8080|51820)'
 ```
 
 Панель по IP: `http://37.17.55.196:8080` (логин `admin`). Публично — `https://v.csl.by`
@@ -594,9 +594,8 @@ bash scripts/install-server.sh --domain v.csl.by --no-certbot
 | панель | `curl -sI https://v.csl.by/login` | `200` |
 | API | `curl -s https://v.csl.by/api/v1/health` | `{"status":"ok"}` |
 | WireGuard | `wg show` | интерфейсы `csl1…` после создания сетей |
-| SoftEther | `systemctl status softether-vpnserver` | `active (running)` |
-| L2TP | `ipsec statusall`, `systemctl status xl2tpd` | соединения и `active` |
-| порты | `ss -lunpt \| grep -E '518|1701|500|4500|443'` | слушают |
+| NAT узла выхода | `iptables -t nat -S CSLVPN-POST` | MASQUERADE для сетей с выходом |
+| порты | `ss -lunpt \| grep -E '8080\|51820'` | слушают |
 | журнал | `journalctl -u cslvpn-server -n 50` | без ERROR |
 
 ## 7. Типовые проблемы при удалённой установке
@@ -606,6 +605,5 @@ bash scripts/install-server.sh --domain v.csl.by --no-certbot
 | `Permission denied (publickey)` | ключ не добавлен / другой пользователь | `ssh-copy-id`, проверить `-User` |
 | `Host key verification failed` | новый сервер | `-AcceptNewHostKey` или удалить запись из `known_hosts` |
 | certbot: `DNS problem` | A-запись ещё не обновилась | подождать TTL, `certbot --nginx -d v.csl.by` |
-| `address already in use :443` | занят другим сайтом | остановить чужой vhost или вынести SSTP на отдельный IP |
-| SoftEther не собрался | нет `build-essential`/памяти < 1 ГБ | `CSLVPN_SOFTETHER=0`, добавить swap |
-| L2TP не поднимается | нет `500/4500/1701 udp` | открыть порты, `systemctl restart strongswan-starter xl2tpd` |
+| `address already in use :8080` | другой процесс занял порт панели | освободить порт или изменить `--port` в юните |
+| интерфейс WireGuard не поднялся | нет `wireguard-tools`/прав | `apt install wireguard-tools`, `wg-quick up /etc/wireguard/cslN.conf` вручную |

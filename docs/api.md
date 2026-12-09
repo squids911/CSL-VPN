@@ -16,8 +16,7 @@
     "cidr": "10.90.0.0/24",
     "description": "Основной офис",
     "allow_internet": false,
-    "protocols": ["wireguard", "softether-sstp", "softether-l2tp",
-                  "softether-openvpn", "softether-udp", "l2tp-ipsec"],
+    "protocols": ["wireguard"],
     "members": 12,
     "online": 7,
     "requires_password": true,
@@ -69,22 +68,21 @@
   "agent_token": "member:42|agent|1764...",
   "active_protocol": "wireguard",
   "configs": {
-    "wireguard":       {"filename": "….conf",  "config": "…", "description": "…"},
-    "softether-sstp":  {"filename": "….txt",   "config": "…", "description": "…"},
-    "softether-l2tp":  {"filename": "….txt",   "config": "…", "description": "…"},
-    "softether-openvpn": {"filename": "….txt", "config": "…", "description": "…"},
-    "softether-udp":   {"filename": "….txt",   "config": "…", "description": "…"},
-    "l2tp-ipsec":      {"filename": "….l2tp.txt", "config": "…", "description": "…"}
+    "wireguard":      {"filename": "….conf",          "config": "…", "description": "…"},
+    "wireguard-exit": {"filename": "…-internet.conf", "config": "…", "description": "…"}
   },
   "protocol_info": {
-    "wireguard": {"label": "WireGuard", "transport": "UDP", "port": null},
-    "l2tp-ipsec": {"label": "L2TP/IPsec (нативный)", "transport": "UDP", "port": 1701}
+    "wireguard": {"label": "WireGuard", "transport": "UDP", "port": 51821}
   },
+  "exit_nodes": [
+    {"slug": "srv-vpn", "name": "srv-vpn", "host": "37.17.55.196", "port": 51821,
+     "dns": "1.1.1.1, 8.8.8.8", "description": "основной узел"}
+  ],
   "android": {
     "recommended": "wireguard",
-    "protocols": {"wireguard": {...}, "l2tp-ipsec": {...}, "softether-sstp": {...}, "softether-openvpn": {...}},
+    "protocols": {"wireguard": {...}, "wireguard-exit": {...}},
     "wireguard_qr_svg": "<svg …>",
-    "l2tp_qr_svg": "<svg …>"
+    "wireguard_exit_qr_svg": "<svg …>"
   }
 }
 ```
@@ -93,8 +91,8 @@
 `404` — сеть не найдена.
 
 ### `GET /api/v1/android/provisioning` 🔒
-Параметры для Android-мастера по уже зарегистрированному устройству: профили всех протоколов,
-QR-коды (SVG), логин/пароль/PSK для L2TP/IPsec.
+Параметры для Android-мастера по уже зарегистрированному устройству: профиль WireGuard,
+профиль `wireguard-exit` и QR-коды (SVG) для обоих.
 
 ### `POST /api/v1/heartbeat` 🔒
 ```json
@@ -107,7 +105,20 @@ QR-коды (SVG), логин/пароль/PSK для L2TP/IPsec.
 
 ### `POST /api/v1/config` 🔒
 Повторная выдача профилей и/или смена протокола:
-`{"member_id": 42, "protocol": "softether-sstp"}`.
+`{"member_id": 42, "protocol": "wireguard"}`. Другие протоколы отвергаются с `422`.
+
+### `GET /api/v1/exit-nodes` 🔒
+Каталог узлов выхода, через которые можно выйти в интернет. Клиент рисует его в меню
+правой кнопки по сети; сам выбор хранится в профиле устройства.
+
+```json
+[
+  {"slug": "srv-vpn", "name": "srv-vpn", "host": "37.17.55.196",
+   "port": 51821, "dns": "1.1.1.1, 8.8.8.8", "description": "основной узел"}
+]
+```
+
+`host` — публичный адрес узла, если он задан в панели, иначе адрес сервера из запроса.
 
 🔒 — заголовок `Authorization: Bearer <agent_token>`.
 

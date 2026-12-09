@@ -86,17 +86,15 @@ make check-ps check-env check-wxs check-gui
 `scripts/build-client-windows.ps1` читает `packaging/windows/deps.json`:
 
 * **WireGuard for Windows** (MSI) — нужен только для протокола WireGuard;
-* **SoftEther VPN Client 4.44** (официальный `.exe` с GitHub Releases) — для
-  SSTP / OpenVPN / SE-UDP / L2TP-хаба. Тихих ключей у установщика SoftEther нет
-  (см. [SoftEtherVPN#195](https://github.com/SoftEtherVPN/SoftEtherVPN/issues/195)),
-  поэтому в Setup.exe он запускается интерактивно, а в GUI клиента есть кнопка
-  «Установить»;
-* нативный **L2TP/IPsec** — зависимостей нет, штатный стек Windows.
+* ~~**SoftEther VPN Client 4.44**~~ и нативный L2TP/IPsec — удалены из манифеста
+  вместе с протоколами; единственная зависимость Windows — WireGuard MSI.
+  (У SoftEther, пока он был в продукте, не было тихих ключей — см.
+  [SoftEtherVPN#195](https://github.com/SoftEtherVPN/SoftEtherVPN/issues/195).)
 
 Файлы скачиваются в `packaging/windows/redist/` и кэшируются между запусками
 (в git не попадают). Сборочный скрипт проверяет SHA-256 скачанного и любого
 кэшированного файла по `deps.json`; несовпадающий кэш останавливает сборку.
-Release workflow использует `-RequireDeps` и требует оба проверенных файла.
+Release workflow использует `-RequireDeps` и требует проверенный файл WireGuard.
 Обычная dev-сборка может продолжиться без недоступного компонента; по ней нельзя
 судить о составе выпуска. Загрузка из GUI также проверяет закреплённый хеш.
 Хеши не подтверждают цифровую подпись или безопасность исходного издателя.

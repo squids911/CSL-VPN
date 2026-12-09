@@ -74,7 +74,7 @@ empty protected profile only when there is no existing service-owned profile.
 A pre-existing service profile is preserved and may contain networks; old
 ProgramData networks are not automatically available. Re-enrollment can create
 a duplicate device and is not a substitute for migration. The clean task does
-not resolve incomplete RAS recovery, enrollment atomicity or automatic network
+not resolve enrollment atomicity or automatic network
 switching and is not a production release. The ordinary migration path remains
 fail-closed; choosing the clean task is not administrator approval of legacy
 contents. No ACLs of the legacy directory are changed.
@@ -159,38 +159,17 @@ unchanged timestamp is unknown and must not trigger a reconnect.
 
 There is no integrated verified physical-network snapshot provider, trusted
 handshake probe, production automatic endpoint selection or verified recovery
-from all crash and RAS ownership states. Do not use the tray status as proof of
+from all crash states. Do not use the tray status as proof of
 VPN availability. Fake-driver unit/GUI tests cannot establish real Windows tray,
 sleep, network roaming, handshake, traffic, or WORK/HOME behavior. These remain
-release gates together with the existing protocol and RAS requirements.
+release gates; протокол в продукте один — WireGuard.
 
-### Disposable CI RAS cleanup observations
+### RAS-наблюдения CI (история, к текущему коду не относится)
 
-The application-level RAS smoke uses fake profiles and an SSTP loopback TCP
-listener, not a VPN server. After IPC disconnect, terminal `error` and `blocked`
-are accepted alongside `idle` only when `desired` is false: the tunnel
-controller's inactive contract requires that it hold no handle. `connecting`,
-`disconnecting`, `cleanup` and `retrying` do not qualify. Shutdown still must
-complete and the RAS ownership journal must be empty; changing the expected UI
-state does not authorize dropping a handle or bypass that check. Fake-driver
-unit tests cover these controller invariants, not OS behavior.
-
-A previous run timed out at `disconnect` with SSTP `disconnecting`; that is not
-explained by the separate inactive-error assertion. Disposable CI-only tracing
-now records fixed numeric operation stages and return codes for each test RAS
-session, without logging identities, credentials, handle values or exception
-text. It does not issue extra native status calls; a stuck stage is a hint, not
-a proof of which underlying Windows component is responsible. Consecutive
-successful CI runs do not prove the intermittent condition fixed.
-
-Microsoft documents that a non-null `RasDial` handle requires `RasHangUp` even
-after an error, and recommends waiting for `RasGetConnectStatus` to return
-`ERROR_INVALID_HANDLE` after hangup. Here an initially invalid status has been
-observed before a later valid status, so an isolated invalid result without
-established lifecycle evidence cannot be treated as proof of cleanup. See
-https://learn.microsoft.com/en-us/windows/win32/rras/disconnecting and
-https://learn.microsoft.com/en-us/windows/win32/api/ras/nf-ras-rashangupa.
-The journal continues to block unknown ownership across a crash, and native
-RAS calls may themselves block despite Python polling deadlines. These and
-phonebook ACL/identity races remain release blockers; no production RAS
-recovery guarantee is implied by the CI smoke.
+RAS-путь, телефонная книга Windows, журнал владения RAS и связанные smoke-тесты
+удалены вместе с L2TP/SSTP. Оставшиеся инварианты контроллера туннеля — «при
+`desired=false` не держать дескриптор», терминальные `idle`/`error`/`blocked`,
+пустой журнал владения при остановке — теперь относятся только к WireGuard и
+проверяются fake-driver тестами, а не Windows RAS. Исторические наблюдения
+(`disconnecting` у SSTP, коды RasClient 20221/20222/20227, ограничения
+`RasDial`/`RasHangUp`) сохранены в git-истории и относятся к удалённому коду.

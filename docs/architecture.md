@@ -11,20 +11,22 @@
  Rocky   ─┘            │          FastAPI + SQLAlchemy                │
           │            │          SQLite/PostgreSQL + аудит          │
           │            │                                              │
-          ├── UDP :51821.. ──▶ wg-cslN (WireGuard, ядро)             │
-          ├── TCP :443 (SNI/vhost) ──▶ SoftEther SSTP                 │
-          ├── UDP :1701/500 ──▶ SoftEther L2TP/IPsec (strongSwan)     │
-          └── UDP :5555 ──▶ SoftEther SE-UDP / :1194 OpenVPN          │
+          ├── UDP :51820+N ──▶ wg-cslN (WireGuard, ядро)              │
+          └── тот же порт ──▶ профиль wireguard-exit (0.0.0.0/0)      │
+                             + MASQUERADE ──▶ интернет узла           │
                        └──────────────────────────────────────────────┘
 ```
 
 * **Control plane** — FastAPI-приложение: REST API для клиентов, админ-панель, выпуск конфигураций,
   IPAM, аудит. Никакого состояния в памяти: всё в БД, поэтому перезапуск безопасен.
-* **Data plane** — WireGuard (интерфейс на сеть) и SoftEther (виртуальный хаб на сеть). Приложение
-  только **рендерит конфигурации** и вызывает `wg syncconf` / `vpncmd`; трафик через Python не идёт —
-  это принципиально для производительности.
-* **Клиент** — один бинарник/пакет: GUI (Tkinter) и CLI (`cslvpn`), общее ядро `core.py`,
-  платформенные адаптеры `tunnel.py`. Тот же код на Windows/Linux, без внешних зависимостей.
+* **Data plane** — только WireGuard: один интерфейс `wg-cslN` на сеть. Приложение лишь
+  **рендерит конфигурации** и вызывает `wg syncconf`; трафик через Python не идёт — это
+  принципиально для производительности. Выход в интернет через узел использует тот же
+  интерфейс: клиент поднимает второй туннель с `AllowedIPs = 0.0.0.0/0`, сервер делает
+  MASQUERADE для адресов участников, которым разрешён выход.
+* **Клиент** — один бинарник/пакет: GUI (PySide6) и CLI (`cslvpn`), общее ядро `core.py`,
+  платформенные адаптеры `tunnel.py` (`WireGuardTunnel`, `ExitWireGuardTunnel`).
+  Тот же код на Windows/Linux.
 
 ## 2. Модель данных
 
@@ -52,9 +54,9 @@
   │ выбор сети в выпадающем меню  │                                  │
   │ POST /api/v1/enroll           │ проверка токена/скрытости        │
   │──────────────────────────────▶│ IPAM: свободный IP               │
-  │                               │ ключи WG, учётка SoftEther       │
+  │                               │ ключи WG (сеть + выход)          │
   │ ◀── IP, agent_token, профили │                                  │
-  │ запись в WireGuard/SoftEther  │                                  │
+  │ запись в WireGuard-интерфейс  │                                  │
   │ POST /api/v1/heartbeat (30 с) │ статус online, rx/tx, endpoint   │
   │──────────────────────────────▶│                                  │
   │                               │ ── аудит, статистика ──▶ панель  │
@@ -69,18 +71,25 @@
 
 `server/cslvpn/protocols.py`:
 
-* `WireGuardAdapter` — генерация `<iface>.conf` из БД, `wg-quick up` / `wg syncconf`,
-  сбор статистики `wg show dump`, клиентский профиль с `AllowedIPs` по политике сети
-  (full-tunnel `0.0.0.0/0`, сплит-туннель, allow-lan).
-* `SoftEtherAdapter` — профиль хаба, создание пользователей через `vpncmd`
-  (`UserCreate`/`UserPasswordSet`), профили клиента для SSTP, L2TP, OpenVPN и SE-UDP.
+`WireGuardAdapter` — генерация `<iface>.conf` из БД, `wg-quick up` / `wg syncconf`,
+сбор статистики `wg show dump`, клиентские профили:
+
+| Профиль | `AllowedIPs` | Назначение |
+|---|---|---|
+| `wireguard` | подсеть сети (+ allow-lan) | связанность устройств, split tunnel |
+| `wireguard-exit` | `0.0.0.0/0` | выход в интернет через узел, файл `*-internet.conf` |
+
+Профиль `wireguard-exit` помечен `kind: exit`; `netfilter.render_rules(..., exit=[cidr])`
+добавляет MASQUERADE для подсетей, где выход включён, а список сегментов даёт
+`sync_wireguard.exit_node_segments(db)`. Других адаптеров нет: `SoftEtherAdapter` и
+все протокольные ветки L2TP/SSTP/OpenVPN удалены.
 
 Два режима:
 
 | Режим | Поведение | Где применять |
 |---|---|---|
 | `lab` (по умолчанию) | конфиги только пишутся в `data/`, команды не вызываются | разработка, CI, демо |
-| `real` | `wg syncconf`, `vpncmd`, проверка наличия бинарей, понятные ошибки | боевой сервер |
+| `real` | `wg syncconf`, проверка наличия `wg`/`iptables`, понятные ошибки | боевой сервер |
 
 ## 5. Синхронизация состояния
 
@@ -104,12 +113,13 @@
 * Control plane stateless → активный/пассивный на двух узлах с healthcheck.
 * WireGuard-сессии привязаны к IP узла: для переключения нужен либо плавающий VIP/anycast,
   либо переподключение клиента (клиент это делает автоматически при потере heartbeat).
-* SoftEther поддерживает кластеризацию; для L2TP — strongSwan с нескольких узлов.
+* Несколько узлов работают как обычные WireGuard-пиры; узел выхода — это узел с публичным
+  адресом и включённым NAT, он же попадает в каталог `GET /api/v1/exit-nodes`.
 
 ## 7. Безопасность (кратко, подробнее в security.md)
 
 * Пароли админов — PBKDF2-HMAC-SHA256 (210k итераций, соль 128 бит).
-* Приватные ключи клиентов и пароли SoftEther хранятся **зашифрованными** (AES-GCM, ключ из HKDF(secret)).
+* Приватные ключи клиентов хранятся **зашифрованными** (AES-GCM, ключ из HKDF(secret)).
 * Сессия панели — HttpOnly `SameSite=Lax` cookie с HMAC-подписью и TTL; CSRF-токен в формах.
 * Админ-API — Bearer `scope=admin`, агентский API — `scope=agent` (нельзя подменить).
 * Все изменения — в журнале (источник: web/api/agent/system), экспорт CSV.
