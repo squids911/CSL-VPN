@@ -63,9 +63,12 @@ jobs:
         run: |
           choco install innosetup --no-progress -y
           if ($LASTEXITCODE -ne 0) { Write-Host "::warning::choco innosetup не установился ($LASTEXITCODE) — Setup.exe не будет" }
+      - name: Проверка защиты зависимостей на тестовых файлах
+        shell: pwsh
+        run: ./scripts/smoke-windows-deps.ps1
       - name: Сборка
         shell: pwsh
-        run: ./scripts/build-client-windows.ps1 -Version "${{ needs.version.outputs.version }}" -ServerUrl "https://v.csl.by"
+        run: ./scripts/build-client-windows.ps1 -Version "${{ needs.version.outputs.version }}" -ServerUrl "https://v.csl.by" -RequireDeps
       - name: Проверка Setup и сохранения профиля
         shell: pwsh
         run: ./scripts/smoke-setup-preserve.ps1

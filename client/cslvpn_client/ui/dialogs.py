@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import webbrowser
 from pathlib import Path
@@ -19,9 +20,10 @@ from ..settings import APP_NAME, CLIENT_VERSION, PROTOCOLS, data_dir, is_windows
 from ..office import office_address
 from ..service_pipe import get_service_preferences, set_service_preferences
 from ..logs import LEVEL_NAMES
-from ..tunnel import (SOFTETHER_WINDOWS_URL, WIREGUARD_WINDOWS_URL, dry_run, hidden_subprocess_kwargs,
+from ..tunnel import (WIREGUARD_WINDOWS_URL, dry_run, hidden_subprocess_kwargs,
                       is_admin, platform_banner,
                       protocol_label, softether_vpncmd, wireguard_exe)
+from ..windows_dependencies import download_installer
 from .theme import ACCENT, GREEN, RED, YELLOW
 
 
@@ -75,28 +77,25 @@ def _warn(text: str) -> QLabel:
 # Установка недостающих компонентов
 # --------------------------------------------------------------------------- #
 def install_wireguard(invoker: Invoker, on_done) -> None:
-    url = "https://download.wireguard.com/windows-client/wireguard-amd64-0.5.3.msi"
-    target = Path(os.getenv("TEMP", ".")) / "wireguard-amd64.msi"
-
     def worker() -> None:
-        import urllib.request
-
-        urllib.request.urlretrieve(url, target)
-        subprocess.run(["msiexec", "/i", str(target), "/qn", "/norestart"],
-                       check=True, timeout=600, **hidden_subprocess_kwargs())
+        with tempfile.TemporaryDirectory(prefix='cslvpn-installer-') as directory:
+            target = download_installer('wireguard', Path(directory))
+            subprocess.run(["msiexec", "/i", str(target), "/qn", "/norestart"],
+                           check=True, timeout=600, **hidden_subprocess_kwargs())
+        if not wireguard_exe():
+            raise RuntimeError('Установка WireGuard не подтверждена')
 
     run_async(worker, invoker=invoker, on_done=lambda _r: on_done(None),
               on_error=on_done)
 
 
 def install_softether(invoker: Invoker, on_done) -> None:
-    target = Path(os.getenv("TEMP", ".")) / "softether-vpnclient.exe"
-
     def worker() -> None:
-        import urllib.request
-
-        urllib.request.urlretrieve(SOFTETHER_WINDOWS_URL, target)
-        subprocess.run([str(target)], check=False, timeout=1800)
+        with tempfile.TemporaryDirectory(prefix='cslvpn-installer-') as directory:
+            target = download_installer('softether', Path(directory))
+            subprocess.run([str(target)], check=True, timeout=1800)
+        if not softether_vpncmd():
+            raise RuntimeError('Установка SoftEther не подтверждена')
 
     run_async(worker, invoker=invoker, on_done=lambda _r: on_done(None),
               on_error=on_done)

@@ -17,7 +17,9 @@
 param(
     [string]$Version = "0.3.2",
     [string]$ServerUrl = "https://v.csl.by",
-    [switch]$SkipDeps
+    [switch]$SkipDeps,
+    [switch]$RequireDeps,
+    [switch]$CheckDepsOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -66,25 +68,49 @@ if (-not $SkipDeps) {
     $rc = Invoke-Native @("python", "-m", "pip", "install", "--upgrade", "pip", "pyinstaller", "PySide6-Essentials")
     if ($rc -ne 0) { throw "pip install pyinstaller завершился с ошибкой ($rc)" }
 
-    # Версии и ссылки — в packaging\windows\deps.json (один источник правды)
-    if (-not (Test-Path $depsFile)) { throw "Нет $depsFile" }
-    $deps = Get-Content $depsFile -Raw | ConvertFrom-Json
-    $redist = Join-Path $pkg "redist"
-    New-Item -ItemType Directory -Force -Path $redist | Out-Null
-    foreach ($dep in $deps.dependencies.PSObject.Properties) {
-        $name = $dep.Name
-        $info = $dep.Value
-        $target = Join-Path $redist $info.file
-        if (Test-Path $target) { continue }
+}
+
+# Проверять и загруженные, и кэшированные файлы перед включением в Setup.
+# Для выпуска отсутствие компонента — ошибка; локальная сборка может быть неполной.
+if (-not (Test-Path -LiteralPath $depsFile)) { throw "Нет описания зависимостей" }
+$deps = Get-Content -LiteralPath $depsFile -Raw | ConvertFrom-Json
+$names = @($deps.dependencies.PSObject.Properties.Name)
+if ($names.Count -ne 2 -or 'WireGuard' -notin $names -or 'SoftEther VPN Client' -notin $names) {
+    throw "Неверный состав зависимостей"
+}
+$redist = Join-Path $pkg "redist"
+New-Item -ItemType Directory -Force -Path $redist | Out-Null
+foreach ($dep in $deps.dependencies.PSObject.Properties) {
+    $name = $dep.Name
+    $info = $dep.Value
+    if ($info.sha256 -notmatch '^[a-f0-9]{64}$' -or $info.file -notmatch '^[A-Za-z0-9_.-]+$') {
+        throw "Неверное описание зависимости: $name"
+    }
+    $target = Join-Path $redist $info.file
+    if (-not (Test-Path -LiteralPath $target) -and -not $SkipDeps) {
+        $temporary = "$target.download-$([guid]::NewGuid().ToString('N'))"
         Write-Host "[cslvpn] Загрузка $name ($($info.file))"
         try {
-            Invoke-WebRequest -Uri $info.url -OutFile $target -UseBasicParsing
+            Invoke-WebRequest -Uri $info.url -OutFile $temporary -UseBasicParsing
+            if ((Get-FileHash -LiteralPath $temporary -Algorithm SHA256).Hash -ne $info.sha256) {
+                throw "SHA-256 mismatch"
+            }
+            Move-Item -LiteralPath $temporary -Destination $target
         } catch {
-            Write-Host "[cslvpn] Не удалось скачать $name — клиент соберётся без него" -ForegroundColor Yellow
-            Write-Host "         $($info.note)"
+            if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force }
+            if ($RequireDeps) { throw "Не удалось получить проверенный компонент: $name" }
+            Write-Warning "Не удалось получить проверенный компонент: $name"
         }
     }
+    if (Test-Path -LiteralPath $target) {
+        if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne $info.sha256) {
+            throw "SHA-256 проверка компонента не пройдена: $name"
+        }
+    } elseif ($RequireDeps) {
+        throw "Обязательный компонент отсутствует: $name"
+    }
 }
+if ($CheckDepsOnly) { exit 0 }
 
 # ---------------------------------------------------------------- PyInstaller
 Write-Host "[cslvpn] Сборка exe (PyInstaller, --noconsole)"

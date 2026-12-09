@@ -328,6 +328,10 @@ jobs:
             ~\AppData\Local\pip\Cache
           key: win-redist-${{ hashFiles('packaging/windows/deps.json', 'scripts/build-client-windows.ps1') }}
 
+      - name: Проверка защиты зависимостей на тестовых файлах
+        shell: pwsh
+        run: ./scripts/smoke-windows-deps.ps1
+
       - name: Диагностика окружения
         shell: pwsh
         run: |
@@ -363,7 +367,7 @@ jobs:
           $log = Join-Path $env:RUNNER_TEMP "win-build.log"
           $code = 0
           try {
-            & ./scripts/build-client-windows.ps1 -Version $version -ServerUrl "https://v.csl.by" *>&1 |
+            & ./scripts/build-client-windows.ps1 -Version $version -ServerUrl "https://v.csl.by" -RequireDeps *>&1 |
               Tee-Object -FilePath $log
             if (-not $?) { $code = 1 }
           } catch {

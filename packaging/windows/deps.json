@@ -8,7 +8,8 @@
       "required_for": [
         "wireguard"
       ],
-      "note": "Официальный клиент WireGuard (wireguard.com/install). Нужен только для протокола WireGuard."
+      "note": "Официальный клиент WireGuard (wireguard.com/install). Нужен только для протокола WireGuard.",
+      "sha256": "76fcec042c5989c5b816cd32eaed1e5b1c3b998a4b1c9eca55f299e3314ef7e4"
     },
     "SoftEther VPN Client": {
       "kind": "exe",
@@ -21,7 +22,8 @@
         "softether-udp"
       ],
       "note": "Официальный установщик SoftEther VPN Client 4.44 (GitHub Releases). Тихих ключей у него НЕТ — в установщике запускается интерактивно, в GUI клиента есть кнопка «Установить». Нативный L2TP/IPsec и WireGuard работают без него.",
-      "silent_args": null
+      "silent_args": null,
+      "sha256": "ab006331f1f646bc319585088239d55bc54ecde5c269009268e9598307da7a44"
     }
   },
   "no_dependency_needed": [

@@ -46,10 +46,7 @@ _WG_CANDIDATES = (
 # SoftEther VPN Client: официальный установщик (интерактивный — тихой установки
 # у него нет), флаг /S он игнорирует, поэтому в установщике клиента его запускаем
 # обычным образом. vpncmd используется клиентом для аккаунтов SSTP/SE-UDP.
-SOFTETHER_WINDOWS_URL = (
-    "https://github.com/SoftEtherVPN/SoftEtherVPN_Stable/releases/download/"
-    "v4.44-9807-rtm/softether-vpnclient-v4.44-9807-rtm-2025.04.16-windows-x86_x64-intel.exe"
-)
+from .windows_dependencies import SOFTETHER_URL as SOFTETHER_WINDOWS_URL
 _SOFTETHER_VPNCMD_CANDIDATES = (
     r"C:\Program Files\SoftEther VPN Client\vpncmd.exe",
     r"C:\Program Files (x86)\SoftEther VPN Client\vpncmd.exe",
