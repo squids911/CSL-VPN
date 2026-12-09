@@ -71,3 +71,31 @@ def test_exit_nodes_endpoint_hides_disabled(client, db):
 
 def test_exit_nodes_requires_token(client):
     assert client.get("/api/v1/exit-nodes").status_code == 401
+
+
+def test_exit_nat_works_without_exit_node_rows(db):
+    """Выход в интернет — функция продукта, а не запись в БД.
+
+    NAT для профиля wireguard-exit должен настраиваться сразу после создания
+    сети; запись ExitNode нужна только для ограничений/каталога.
+    """
+    from cslvpn.sync_wireguard import exit_node_segments
+
+    net = _net(db)
+    for node in db.scalars(select(ExitNode)):
+        db.delete(node)
+    db.commit()
+    assert net.cidr in exit_node_segments(db)
+
+
+def test_exit_nat_respects_node_switch_off(db):
+    from cslvpn.sync_wireguard import exit_node_segments
+
+    net = _net(db)
+    for node in db.scalars(select(ExitNode)):
+        db.delete(node)
+    db.commit()
+    db.add(ExitNode(name="Выключенный", public_host="v.csl.by", port=51900,
+                    enabled=True, allow_internet=False))
+    db.commit()
+    assert net.cidr not in exit_node_segments(db)

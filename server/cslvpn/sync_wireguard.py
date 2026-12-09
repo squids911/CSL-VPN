@@ -118,25 +118,30 @@ def vpn_segments(db: Session) -> list[netfilter.VpnSegment]:
 
 
 def exit_node_segments(db: Session) -> list[str]:
-    """Подсети сетей, у которых включён «выход в интернет через узел».
+    """Подсети сетей, которым разрешён «выход в интернет через узел».
 
     Возвращает список CIDR: их трафик получает MASQUERADE на внешний интерфейс.
-    Узел ExitNode сам по себе WireGuard-порт не занимает: он использует порт
-    сетевого интерфейса, поэтому NAT настраивается по подсети сети.
+    Узел выхода — это сам сервер (публичный адрес панели), поэтому отдельная
+    запись ExitNode не обязательна: функция продукта работает «из коробки»,
+    сразу после создания сети. Запись ExitNode нужна, только если сеть
+    ограничена по админам (`allow_internet=False` у узла) либо сеть сама
+    не разрешает выход (`Network.allow_internet=False` при наличии узла).
     """
     nodes = list(db.scalars(select(ExitNode).where(ExitNode.enabled.is_(True))))
-    if not nodes:
-        return []
-    allowed = {n.name for n in nodes if n.allow_internet}
+    nodes_allow = any(n.allow_internet for n in nodes)
     cidrs: list[str] = []
     for net in db.scalars(select(Network).where(Network.is_active.is_(True))):
         enabled = {l.protocol for l in net.listeners if l.enabled}
         if "wireguard" not in enabled:
             continue
-        # Сеть участвует в выходе, если админ разрешил интернет сети или
-        # существует включённый узел выхода.
-        if net.allow_internet or allowed:
-            cidrs.append(net.cidr)
+        # По умолчанию (нет записей ExitNode) выход разрешён всем сетям —
+        # NAT сам по себе не даёт доступа: клиент должен поднять профиль
+        # wireguard-exit со своим ключом WireGuard.
+        if nodes and not nodes_allow:
+            continue
+        if nodes and not net.allow_internet:
+            continue
+        cidrs.append(net.cidr)
     return cidrs
 
 
