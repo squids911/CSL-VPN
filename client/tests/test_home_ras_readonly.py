@@ -1,7 +1,7 @@
-"""Test preflight enumeration bounds with fake native calls (not real RAS)."""
-import ctypes as c
+"""State classification tests; no RAS API is called."""
 import importlib.util
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -11,31 +11,29 @@ mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 
 
-def test_success_and_resize():
-    calls = []
-    def fake(entries, size, count):
-        calls.append(len(entries))
-        assert entries[0].size == c.sizeof(mod.RasConn)
-        if len(entries) == 1:
-            c.cast(size, c.POINTER(mod.U32))[0] = c.sizeof(mod.RasConn) * 3
-            return 603
-        c.cast(count, c.POINTER(mod.U32))[0] = 3
-        return 0
-    assert mod.count_connections(fake) == 3
-    assert calls == [1, 3]
+def entries(*handles):
+    return [SimpleNamespace(handle=handle) for handle in handles]
 
 
-def test_invalid_and_failed_results_are_not_zero():
-    def bad_count(entries, size, count):
-        c.cast(count, c.POINTER(mod.U32))[0] = 2
-        return 0
-    with pytest.raises(ValueError): mod.count_connections(bad_count)
-    with pytest.raises(OSError): mod.count_connections(lambda *_: 5)
-    with pytest.raises(OSError): mod.count_connections(lambda *_: 603)
+def test_states_are_counted_and_handles_never_returned():
+    states = {10: 0x2000, 11: 0x2001, 12: 800}
+    result = mod.classify_connections(entries(10, 10, 11, 12), states.__getitem__)
+    assert result == (('connected', 2), ('disconnected', 1), ('other', 1))
+    assert '10' not in str(result)
 
 
-def test_excessive_required_buffer_is_rejected():
-    def too_large(entries, size, count):
-        c.cast(size, c.POINTER(mod.U32))[0] = c.sizeof(mod.RasConn) * 1025
-        return 603
-    with pytest.raises(ValueError): mod.count_connections(too_large)
+def test_null_handle_is_its_own_category():
+    assert mod.classify_connections(entries(0), lambda h: 0x2000) == (('null-handle', 1),)
+
+
+def test_unqueryable_handle_is_unknown_not_a_connection():
+    def broken(handle):
+        raise OSError(6)
+    assert mod.classify_connections(entries(5), broken) == (('unknown', 1),)
+
+
+def test_invalid_input_is_rejected():
+    with pytest.raises(ValueError):
+        mod.classify_connections('nope', lambda h: 0)
+    with pytest.raises(ValueError):
+        mod.classify_connections(entries(1) * 1025, lambda h: 0)
