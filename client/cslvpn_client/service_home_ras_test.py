@@ -39,6 +39,7 @@ class HomeRasTest:
         self._busy = False
         self._closed = False
         self._last_snapshot = None
+        self._released = threading.Event()
 
     def snapshot(self):
         with self._lock:
@@ -72,6 +73,22 @@ class HomeRasTest:
     def disconnect(self):
         return self._run(lambda: self._attempt.close())
 
+    def retain_dial_thread(self):
+        """Keep the RasDial calling thread alive until success or safe release.
+
+        An unconfirmed cancellation/timeout is not a terminal RAS notification.
+        The control host calls this from the same thread as connect(); another
+        worker may perform a verified disconnect and release. Unknown states or
+        failed snapshots wait indefinitely rather than terminating that thread.
+        This is not crash/reboot recovery and cannot stop process termination.
+        """
+        try:
+            state = self.snapshot()['state']
+        except BaseException:
+            state = 'blocked'
+        if state not in ('new', 'connected', 'finished'):
+            self._released.wait()
+
     def release(self):
         """Release handles only when no operation or journal ownership remains."""
         with self._lock:
@@ -92,6 +109,7 @@ class HomeRasTest:
                 # Drop this coordinator's references to in-memory credentials.
                 # Immutable Python strings cannot be reliably zeroized.
                 self._attempt = None
+                self._released.set()
         finally:
             with self._lock:
                 self._busy = False

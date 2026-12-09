@@ -163,3 +163,28 @@ def test_ambiguous_create_timeout_blocks_even_if_profile_not_visible_yet():
     platform.entries[exc.value.handle.name] = GUID
     with pytest.raises(RuntimeError): driver.disconnect('office', exc.value.handle)
     assert journal.entries() and platform.entries
+
+
+@pytest.mark.parametrize('output_handle', [None, 123])
+def test_native_dial_exception_cannot_release_journal_or_profile(output_handle):
+    import ctypes as c
+    from cslvpn_client import service_ras_dial as ras
+    from test_service_ras_dial import FakeRas
+    backend, platform, journal, driver = setup()
+    api = FakeRas()
+    def interrupted(_extension, _book, _ptr, _kind, _notifier, output):
+        if output_handle is not None:
+            c.cast(output, c.POINTER(ras.w.HANDLE)).contents.value = output_handle
+        raise OSError('synthetic native interruption')
+    api.RasDialW = interrupted
+    platform.new_session = lambda: ras.RasDialSession(api)
+    platform.start = lambda session, name, config: session.start('common.pbk', name, config.username, config.password)
+    platform.stop = lambda name, session: session.close()
+    with pytest.raises(TunnelCleanupRequired) as exc:
+        driver.connect('office', threading.Event())
+    handle = exc.value.handle
+    assert journal.entries()['office']['phase'] == 'dialing'
+    assert handle.name in platform.entries and not handle.session.closed()
+    with pytest.raises(TemporaryTunnelError):
+        driver.disconnect('office', handle)
+    assert journal.entries()['office']['phase'] == 'dialing' and handle.name in platform.entries

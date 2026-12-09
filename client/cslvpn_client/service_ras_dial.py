@@ -82,6 +82,10 @@ class RasDialSession:
         self._terminal = None
         self._dial_error = 0
         self._started = False
+        # Only a normal native return proves that a NULL output handle really
+        # means no handle was returned. An exception crossing the API boundary
+        # leaves the dial outcome unknown, even if the output is still NULL.
+        self._dial_call_completed = False
         self._hung_up = False
         # ERROR_INVALID_HANDLE can occur immediately after asynchronous
         # RasDial even though a subsequent status query succeeds. Do not use
@@ -111,6 +115,7 @@ class RasDialSession:
         try:
             self._dial_error = self._api.RasDialW(None, phonebook, c.byref(params), 2,
                                                    c.cast(self._callback, c.c_void_p), c.byref(self._handle))
+            self._dial_call_completed = True
         finally:
             c.memset(c.byref(params), 0, c.sizeof(params))
         # Do not raise here: even on error a non-NULL HRASCONN requires cleanup.
@@ -127,6 +132,8 @@ class RasDialSession:
 
     def wait_connected(self, cancel, timeout=60.0):
         if not self._started or timeout <= 0: raise ValueError('invalid RAS session')
+        if not self._dial_call_completed:
+            raise TemporaryTunnelError('RAS dial call outcome uncertain')
         end = time.monotonic() + timeout
         while True:
             if cancel.is_set(): raise TemporaryTunnelError('RAS dial cancelled')
@@ -148,11 +155,13 @@ class RasDialSession:
             cancel.wait(min(0.2, remaining))
 
     def closed(self):
-        # Before start no native call has occurred; after start an empty handle
-        # is set only after confirmed cleanup or a NULL return from RasDial.
-        return not bool(self._handle.value)
+        # An exception during the call may hide a live native operation. A
+        # NULL output buffer in that case is not proof that nothing started.
+        return (not self._started or self._dial_call_completed) and not bool(self._handle.value)
 
     def alive(self):
+        if self._started and not self._dial_call_completed:
+            raise TemporaryTunnelError('RAS dial call outcome uncertain')
         state = self._status()
         return bool(state and state[0] == _CONNECTED and not state[1])
 
@@ -175,6 +184,10 @@ class RasDialSession:
 
     def close(self, timeout=15.0):
         if timeout <= 0: raise ValueError('invalid RAS timeout')
+        if self._started and not self._dial_call_completed:
+            # We cannot establish that the operation ended or that any output
+            # handle is complete. Retain ownership and require recovery.
+            raise TemporaryTunnelError('RAS dial call outcome uncertain')
         if not self._handle.value: return
         deadline = time.monotonic() + timeout
         # A CI-observed Windows RAS race: calling RasHangUp while a just

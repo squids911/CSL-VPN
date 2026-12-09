@@ -41,6 +41,7 @@ class HomeRasController:
         self._factory = _factory
         self._lock = threading.Lock()
         self._stop = threading.Event()
+        self._lifetime_released = threading.Event()
         self._started = False
         self._starting = False
         self._cleaning = False
@@ -102,6 +103,7 @@ class HomeRasController:
         return True
 
     def _connect_worker(self, request):
+        test = None
         try:
             test = self._factory(self._id, request.profile())
             with self._lock:
@@ -121,6 +123,17 @@ class HomeRasController:
                 self._starting = False
                 self._faulted = True
                 self._final = {'state': 'blocked', 'outcome': 'unknown', 'traffic': 'unknown'}
+        finally:
+            if test is not None:
+                try:
+                    # Same thread that called RasDial. If the attempt timed
+                    # out with cleanup unresolved, it must not simply exit.
+                    test.retain_dial_thread()
+                except BaseException:
+                    with self._lock: self._faulted = True
+                    # A broken retention method is not proof of terminal RAS.
+                    # Only independently confirmed release can unblock it.
+                    self._lifetime_released.wait()
 
     def stop(self):
         with self._lock:
@@ -174,6 +187,7 @@ class HomeRasController:
                 with self._lock:
                     self._final = state
                     self._test = None  # drop local profile/secret references
+                    self._lifetime_released.set()
         except BaseException:
             # Unexpected controller failures are distinct from an ordinary
             # cleanup-required result. Retain the object and block recovery.

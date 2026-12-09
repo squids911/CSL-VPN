@@ -72,6 +72,25 @@ def main():
     session.close(timeout=1)
     assert session.closed() and api.hangs == 1
 
+    # If the call raises across the boundary, a NULL output does not prove the
+    # dial never started. This is a fake exception, not a Windows RAS call.
+    class InterruptedRas(FakeRas):
+        def RasDialW(self, *_args): raise OSError('synthetic interruption')
+    session = ras.RasDialSession(InterruptedRas())
+    try:
+        session.start('CI-only.pbk', 'cslv-' + 'c' * 20, 'fake', 'fake')
+    except OSError:
+        pass
+    else:
+        raise AssertionError('interrupted native call accepted')
+    assert not session.closed()
+    try:
+        session.close(timeout=.01)
+    except TemporaryTunnelError:
+        pass
+    else:
+        raise AssertionError('uncertain native call was incorrectly released')
+
     policy = AutoEndpointPolicy(trial_seconds=2)
     public = policy.start(0)
     assert policy.observe(public, 1, 'sent') is None

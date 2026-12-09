@@ -258,3 +258,41 @@ def test_status_error_during_grace_does_not_prevent_hangup():
     session = start(api)
     with pytest.raises(TemporaryTunnelError): session.close(timeout=.02)
     assert api.hangs == 1 and not session.closed()
+
+
+@pytest.mark.parametrize('output_handle', [None, 123])
+def test_exception_during_native_dial_never_proves_null_or_nonnull_handle_closed(output_handle, monkeypatch):
+    api = FakeRas()
+    def interrupted(_extension, _book, _ptr, _kind, _notifier, output):
+        if output_handle is not None:
+            c.cast(output, c.POINTER(ras.w.HANDLE)).contents.value = output_handle
+        raise OSError('synthetic unknown native call outcome')
+    api.RasDialW = interrupted
+    session = ras.RasDialSession(api)
+    original = ras.c.memset
+    wipes = []
+    def track(ptr, value, size):
+        result = original(ptr, value, size)
+        wipes.append(c.string_at(ptr, size))
+        return result
+    monkeypatch.setattr(ras.c, 'memset', track)
+    with pytest.raises(OSError):
+        session.start('common.pbk', NAME, 'alice@hub', 'secret')
+    assert wipes[-1] == bytes(c.sizeof(ras._DialParams))
+    assert not session.closed()
+    with pytest.raises(TemporaryTunnelError, match='uncertain'):
+        session.close()
+    with pytest.raises(TemporaryTunnelError, match='uncertain'):
+        session.wait_connected(threading.Event(), 1)
+    with pytest.raises(TemporaryTunnelError, match='uncertain'):
+        session.alive()
+    assert api.hangs == 0 and not session.closed()
+
+
+def test_normal_native_return_with_null_handle_can_be_closed():
+    api = FakeRas(handle=None, dial_error=691)
+    session = start(api)
+    with pytest.raises(AuthorizationRejected):
+        session.wait_connected(threading.Event(), 1)
+    session.close()
+    assert session.closed() and api.hangs == 0
