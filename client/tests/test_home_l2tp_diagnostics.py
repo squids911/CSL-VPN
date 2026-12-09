@@ -199,3 +199,15 @@ def test_labeled_mode_prints_names_but_never_users_or_messages(monkeypatch, caps
     out = capsys.readouterr().out
     assert 'CSL-VPN test-net' in out and CORR in out
     assert 'private-user' not in out and 'private-host' not in out
+
+
+def test_ipsec_ids_are_counted_without_any_other_data():
+    payload = _xml([(20227, 2, ['789'])])
+    ipsec = (b'<Event><System><Provider Name="IKEEXT"/><EventID>5451</EventID>'
+             b'<Computer>private-host</Computer></System></Event>')
+    assert mod.parse_id_counts(ipsec) == ((5451, 1),)
+    assert mod.parse_id_counts(b'') == ()
+    with pytest.raises(ValueError):
+        mod.parse_id_counts(b'<Event>')
+    with pytest.raises(ValueError):
+        mod.parse_id_counts(payload, 0)

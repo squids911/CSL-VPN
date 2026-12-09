@@ -296,6 +296,42 @@ def format_attempt(item):
     return ' '.join(parts)
 
 
+def parse_id_counts(payload, limit=_MAX_RECORDS):
+    """Count event ids only; used for IPsec providers where ids are the signal."""
+    if type(payload) is not bytes or type(limit) is not int or not 0 < limit <= _MAX_RECORDS:
+        raise ValueError('invalid payload')
+    import xml.etree.ElementTree as ET
+    text = payload.lstrip(b'\xef\xbb\xbf').strip()
+    while text.startswith(b'<?xml'):
+        end = text.find(b'?>')
+        if end < 0:
+            raise ValueError('payload is not XML')
+        text = text[end + 2:].lstrip()
+    if not text:
+        return ()
+    if len(text) > _MAX_PAYLOAD:
+        raise ValueError('payload too large')
+    try:
+        root = ET.fromstring(b'<Events>' + text + b'</Events>')
+    except ET.ParseError:
+        raise ValueError('payload is not XML') from None
+    counts = {}
+    for event in root:
+        if _local(event.tag) != 'Event':
+            continue
+        for section in event:
+            if _local(section.tag) != 'System':
+                continue
+            for field in section:
+                if _local(field.tag) != 'EventID':
+                    continue
+                value = (field.text or '').strip()
+                if value.isdigit() and len(value) <= 10:
+                    key = int(value, 10)
+                    counts[key] = counts.get(key, 0) + 1
+    return tuple((key, counts[key]) for key in sorted(counts))
+
+
 def _run_wevtutil(args, max_bytes=_MAX_PAYLOAD):
     """Run wevtutil without a shell; stdout is bounded and never printed."""
     completed = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -354,6 +390,17 @@ def main(argv=None):
         print('::warning::HOME Application event log unreadable; no L2TP conclusion', flush=True)
         return 1
     if labels:
+        # Did IPsec even start? IKE events carry no user data, only ids. Without
+        # any IKEEXT activity the failure is before IPsec negotiation.
+        try:
+            ipsec = parse_id_counts(_run_wevtutil(
+                ['wevtutil', 'qe', 'System', '/q:*[System[Provider[@Name="IKEEXT"]]]',
+                 '/rd:true', '/c:200', '/f:xml'], _MAX_PAYLOAD))
+            text = ','.join(f'id={key}:{count}' for key, count in ipsec) or 'none'
+            print(f'::notice::HOME IKEEXT recent ids: {text}', flush=True)
+        except (OSError, ValueError, AttributeError, NotImplementedError,
+                subprocess.SubprocessError):
+            print('::notice::HOME IKEEXT history unavailable', flush=True)
         # Only the local connection name and correlation id are printed; the
         # values are validated so no other field can reach the log.
         shown = 0
