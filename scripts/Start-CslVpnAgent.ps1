@@ -89,14 +89,15 @@ function Get-Diagnostics {
     $d["arch"] = (Get-CimInstance Win32_Processor | Select-Object -First 1).AddressWidth
     $d["powershell"] = $PSVersionTable.PSVersion.ToString()
     $d["admin"] = $isAdmin
-    $d["python"] = (try { (& python --version 2>&1) } catch { "нет" })
+    # PowerShell 5.1: `try` — оператор, не выражение; внутри значения словаря
+    # он падает с «Имя "try" не распознано как имя командлета».
+    try { $d["python"] = (& python --version 2>&1) } catch { $d["python"] = "нет" }
     $d["wireguard"] = Test-Path "C:\Program Files\WireGuard\wireguard.exe"
     $d["softether"] = Test-Path "C:\Program Files\SoftEther VPN Client\vpncmd.exe"
     $d["client_data"] = Test-Path "$env:ProgramData\CSL-VPN\client.json"
     $d["ipsec_service"] = (Get-Service PolicyAgent -ErrorAction SilentlyContinue).Status
-    $d["server_reachable"] = (try {
-        (Invoke-RestMethod -Uri "$Server/api/v1/health" -TimeoutSec 10).status
-    } catch { "нет: $($_.Exception.Message)" })
+    try { $d["server_reachable"] = (Invoke-RestMethod -Uri "$Server/api/v1/health" -TimeoutSec 10).status }
+    catch { $d["server_reachable"] = "нет: $($_.Exception.Message)" }
     return $d
 }
 

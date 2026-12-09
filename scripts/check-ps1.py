@@ -148,6 +148,7 @@ def check(path: Path) -> list[str]:
     problems += check_native_calls(text)
     problems += check_ssh_option_arrays(text)
     problems += check_foreach_pipe(text)
+    problems += check_try_expressions(text)
     return problems
 
 
@@ -231,6 +232,43 @@ def check_foreach_pipe(text: str) -> list[str]:
 # как имя командлета». check-ps1 ловит её до запуска на Windows.
 _HELPER_CALL = re.compile(r"^\s*(Write-Step|Write-Warn|Write-Err|Fail)\b", re.M)
 _HELPER_DEF = re.compile(r"^\s*function\s+(Write-Step|Write-Warn|Write-Err|Fail)\b", re.M)
+
+
+# PowerShell 5.1 не поддерживает `try`/`catch` как выражение: `try` — оператор,
+# поэтому `Add "x" (try { ... } catch { ... })` и `$v = try { ... } catch { ... }`
+# падают ДО выполнения с «Имя "try" не распознано как имя командлета».
+# В PowerShell 7 такое работает, поэтому ошибка видна только на Windows.
+_TRY_ASSIGN = re.compile(r"^\s*(?:\$[\w.]+\s*=|\[\w+\]\s*\$[\w.]+\s*=|return\s+)\s*\(?\s*try\s*\{")
+_TRY_INLINE = re.compile(r"\(\s*try\s*\{")
+_STMT_START = re.compile(r"^\s*(?:try\s*\{|catch\s*\{|finally\s*\{|\}\s*catch\b|\}\s*finally\b|\}\s*$)")
+
+
+def check_try_expressions(text: str) -> list[str]:
+    problems: list[str] = []
+    in_block = False
+    for no, line in enumerate(text.splitlines(), 1):
+        stripped = line.lstrip()
+        if in_block:
+            if "#>" in line:
+                in_block = False
+            continue
+        if stripped.startswith("<#"):
+            if "#>" not in line:
+                in_block = True
+            continue
+        if stripped.startswith("#"):
+            continue
+        # содержимое строковых литералов не считаем кодом
+        code = re.sub(r"'[^']*'|\"[^\"]*\"", '""', line)
+        if _TRY_ASSIGN.search(code):
+            problems.append(
+                f"строка {no}: try/catch как выражение (PowerShell 5.1 так не умеет) — "
+                f"сначала присвойте в переменную внутри try, затем используйте её")
+        elif _TRY_INLINE.search(code) and not _STMT_START.search(code):
+            problems.append(
+                f"строка {no}: try/catch внутри выражения (PowerShell 5.1 так не умеет) — "
+                f"сохраните результат в переменную через отдельный try/catch")
+    return problems
 
 
 def check_callable_helpers(text: str) -> list[str]:
