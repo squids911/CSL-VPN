@@ -139,6 +139,18 @@ jobs:
           $python = Join-Path $PWD.Path 'home-python\runtime\python.exe'
           & $python -B scripts/smoke_home_live_readonly.py
           if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Журнал владения RAS у службы (только фазы)
+        shell: powershell
+        working-directory: home-unit-${{ github.run_id }}
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          PYTHONNOUSERSITE: '1'
+        run: |
+          $python = Join-Path $PWD.Path 'home-python\runtime\python.exe'
+          & $python -B scripts/smoke_home_ras_journal_state.py
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host '::warning::RAS ownership journal was not readable'
+          }
       - name: Маршрут HOME и один ping (без адресов в логе)
         shell: powershell
         working-directory: home-unit-${{ github.run_id }}
