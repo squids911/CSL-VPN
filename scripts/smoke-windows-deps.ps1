@@ -39,3 +39,6 @@ try {
 } finally {
     if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture -Recurse -Force }
 }
+# Expected negative child tests leave LASTEXITCODE nonzero; GitHub's pwsh
+# wrapper otherwise treats a passing smoke step as failed.
+$global:LASTEXITCODE = 0
