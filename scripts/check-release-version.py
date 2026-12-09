@@ -9,9 +9,16 @@ import tomllib
 from pathlib import Path
 
 
+# 0.3.2 was already installed experimentally on HOME. A release must use a
+# newer version; reusing the number would make upgrades/rollback ambiguous.
+_INSTALLED_EXPERIMENTAL_FLOOR = (0, 3, 2)
+
+
 def check(version: str, root: Path) -> None:
     if not re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', version):
         raise ValueError('release version must be a numeric X.Y.Z')
+    if tuple(int(part) for part in version.split('.')) <= _INSTALLED_EXPERIMENTAL_FLOOR:
+        raise ValueError('release version must be newer than the installed experimental 0.3.2')
     tree = ast.parse((root / 'client/cslvpn_client/settings.py').read_text(encoding='utf-8'))
     assignments = [node.value for node in tree.body if isinstance(node, ast.Assign)
                    and any(isinstance(target, ast.Name) and target.id == 'CLIENT_VERSION'

@@ -1,9 +1,8 @@
 name: Release
 
-# Сборка релиза по тегу vX.Y.Z: Windows (Setup.exe) и Linux (.deb + .rpm)
-# прикрепляются к GitHub Release. Тег можно поставить с ПК:
-#   git tag v0.1.0 && git push origin v0.1.0
-# или руками в GitHub → Releases → Draft a new release.
+# Сборка по согласованному тегу vX.Y.Z или workflow_dispatch создаёт только
+# новый черновик GitHub Release с Setup.exe и Linux-пакетами. Публикация —
+# отдельное действие после проверки всех условий готовности к релизу.
 
 on:
   push:
@@ -11,9 +10,8 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Версия без префикса v (например 0.1.0)"
+        description: "Согласованная версия без v, выше 0.3.2 и совпадающая с кодом"
         required: true
-        default: "0.1.0"
 
 permissions:
   contents: write
@@ -25,6 +23,7 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
       tag: ${{ steps.v.outputs.tag }}
+      commit: ${{ steps.v.outputs.commit }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v7
@@ -45,6 +44,7 @@ jobs:
           python scripts/check-release-version.py "$version"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "Версия: ${version} (тег ${tag})"
 
   windows:
@@ -118,32 +118,50 @@ jobs:
           if-no-files-found: error
 
   publish:
-    name: Публикация релиза
+    name: Подготовить черновик релиза
     needs: [version, windows, linux]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+          fetch-depth: 0
+      - name: Проверить целевой тег и отсутствие релиза
+        env:
+          RELEASE_TAG: ${{ needs.version.outputs.tag }}
+          RELEASE_COMMIT: ${{ needs.version.outputs.commit }}
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/check-release-target.py
       - name: Скачать артефакты
         uses: actions/download-artifact@v6
         with:
           path: dist
           merge-multiple: true
 
-      - name: Список файлов
-        run: ls -lh dist
+      - name: Проверить состав и подготовить SHA-256
+        env:
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          python scripts/stage-release-artifacts.py "$RELEASE_VERSION" dist release-assets
+          ls -lh release-assets
 
-      - name: Создать/обновить релиз
+      - name: Создать черновик (без публикации)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.version.outputs.tag }}
+          target_commitish: ${{ needs.version.outputs.commit }}
           name: CSL-VPN ${{ needs.version.outputs.version }}
-          draft: false
+          draft: true
           generate_release_notes: true
           body: |
-            ## CSL-VPN ${{ needs.version.outputs.version }}
+            ## CSL-VPN ${{ needs.version.outputs.version }} — черновик
+
+            **Не публиковать и не устанавливать массово до проверки условий релиза.**
+            Этот черновик и успешная сборка не подтверждают реальную работу VPN.
 
             **Windows 10/11/Server 2016+**
-            * `CSL-VPN-Setup-<версия>.exe` — установщик (Inno Setup), рекомендован
-            * `CSL-VPN.exe` — портативный вариант (без установки)
+            * `CSL-VPN-Setup-<версия>.exe` — установщик (Inno Setup)
+            * `CSL-VPN.exe` — отдельный GUI-файл; работа без Setup не подтверждена
 
             **Ubuntu 24.04/26.04** — `cslvpn-client_<версия>_amd64.deb`
             **Rocky Linux 9/10** — `cslvpn-client-<версия>-*.rpm`
@@ -163,4 +181,4 @@ jobs:
             Клиент подключается к `https://v.csl.by`. Нативные SSTP и L2TP/IPsec
             используют Windows RAS и не требуют SoftEther VPN Client.
           files: |
-            dist/*
+            release-assets/*
