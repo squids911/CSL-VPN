@@ -58,6 +58,8 @@ _CORR = re.compile(r'\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-'
                    r'[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}\Z')
 _NAME = re.compile(r'[A-Za-z0-9 ._()#-]{1,64}\Z')
 _LABELED = frozenset(('coid', 'connectionname'))
+_TIME = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}')
+_CLOCK = re.compile(r'\d{2}:\d{2}:\d{2}Z')
 
 
 class _LogError(OSError):
@@ -209,7 +211,7 @@ def parse_query_xml(payload, limit=_MAX_RECORDS):
 
 
 def parse_labeled_events(payload, limit=_MAX_RECORDS):
-    """Return (event id, level, correlation id, connection name, code) tuples.
+    """Return (event id, level, corr id, connection name, code, time) tuples.
 
     Only labelled ``EventData`` values are used, so a different message layout
     can never be mistaken for a name. Unlabelled records yield empty strings.
@@ -236,12 +238,16 @@ def parse_labeled_events(payload, limit=_MAX_RECORDS):
         if _local(event.tag) != 'Event':
             continue
         event_id = level = 0
-        corr = name = ''
+        corr = name = stamp = ''
         values = []
         for section in event:
             section_name = _local(section.tag)
             if section_name == 'System':
                 for field in section:
+                    if _local(field.tag) == 'TimeCreated':
+                        raw = field.get('SystemTime')
+                        if type(raw) is str and _TIME.match(raw):
+                            stamp = raw[11:19] + 'Z'
                     field_name = _local(field.tag)
                     value = (field.text or '').strip()
                     if not value.isdigit() or len(value) > 10:
@@ -269,7 +275,7 @@ def parse_labeled_events(payload, limit=_MAX_RECORDS):
         code = ''
         if event_id in (_FAILED, _ENDED) and values and values[-1].strip().isdigit():
             code = values[-1].strip()
-        records.append((event_id, level, corr, name, code))
+        records.append((event_id, level, corr, name, code, stamp))
         if len(records) >= limit:
             break
     return tuple(records)
@@ -277,15 +283,17 @@ def parse_labeled_events(payload, limit=_MAX_RECORDS):
 
 def format_attempt(item):
     """One fixed-shape line per record: id, optional code, optional name/GUID."""
-    if type(item) is not tuple or len(item) != 5 or type(item[0]) is not int:
+    if type(item) is not tuple or len(item) != 6 or type(item[0]) is not int:
         raise ValueError('invalid attempt')
-    event_id, _level, corr, name, code = item
+    event_id, _level, corr, name, code, stamp = item
     if code and not code.isdigit():
         raise ValueError('invalid code')
     if name and not _NAME.match(name):
         raise ValueError('invalid name')
     if corr and not _CORR.match(corr):
         raise ValueError('invalid correlation id')
+    if stamp and not _CLOCK.match(stamp):
+        raise ValueError('invalid time')
     parts = [f'id={event_id}']
     if code:
         parts.append(f'code={code}')
@@ -293,6 +301,8 @@ def format_attempt(item):
         parts.append(f'connection="{name}"')
     if corr:
         parts.append(f'corr={corr}')
+    if stamp:
+        parts.append(f'at={stamp}')
     return ' '.join(parts)
 
 
@@ -394,7 +404,7 @@ def _user_ras_entries(read=None):
                 error = ras.RasEnumEntriesW(None, None, buffer, c.byref(size), c.byref(count))
                 if error == 0:
                     return [buffer[index].name for index in range(min(count.value, capacity))]
-                if error != 603:  # ERROR_INSUFFICIENT_BUFFER
+                if error not in (122, 603):  # ERROR_INSUFFICIENT_BUFFER / INVALID
                     raise OSError(error, 'cannot enumerate RAS entries')
                 capacity = max(int(size.value) // c.sizeof(Entry), capacity * 2)
             raise OSError('cannot enumerate RAS entries')

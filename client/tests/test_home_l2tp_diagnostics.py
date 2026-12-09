@@ -170,7 +170,7 @@ CORR = '{67908129-6B3F-46BD-A3E9-04B723FDC833}'
 def test_labeled_events_keep_only_connection_name_and_correlation():
     payload = _labeled(20227, 2, [('CoId', CORR), ('ConnectionName', 'CSL-VPN test-net')],
                        unlabeled=('private-user', '789'))
-    assert mod.parse_labeled_events(payload) == ((20227, 2, CORR, 'CSL-VPN test-net', '789'),)
+    assert mod.parse_labeled_events(payload) == ((20227, 2, CORR, 'CSL-VPN test-net', '789', ''),)
     line = mod.format_attempt(mod.parse_labeled_events(payload)[0])
     assert line == f'id=20227 code=789 connection="CSL-VPN test-net" corr={CORR}'
 
@@ -178,13 +178,15 @@ def test_labeled_events_keep_only_connection_name_and_correlation():
 def test_labeled_events_reject_unsafe_values():
     payload = _labeled(20227, 2, [('CoId', '{bad}'), ('ConnectionName', 'x; rm -rf /')],
                        unlabeled=('789',))
-    assert mod.parse_labeled_events(payload) == ((20227, 2, '', '', '789'),)
+    assert mod.parse_labeled_events(payload) == ((20227, 2, '', '', '789', ''),)
     with pytest.raises(ValueError):
-        mod.format_attempt((20227, 2, 'x', 'name', '789'))
+        mod.format_attempt((20227, 2, 'x', 'name', '789', ''))
     with pytest.raises(ValueError):
-        mod.format_attempt((20227, 2, '', 'name', 'not-a-code'))
+        mod.format_attempt((20227, 2, '', 'name', 'not-a-code', ''))
     with pytest.raises(ValueError):
-        mod.format_attempt((20227, 2, '', 'a\nb', '789'))
+        mod.format_attempt((20227, 2, '', 'a\nb', '789', ''))
+    with pytest.raises(ValueError):
+        mod.format_attempt((20227, 2, '', 'name', '789', 'yesterday'))
     with pytest.raises(ValueError):
         mod.format_attempt(('x',))
 
@@ -224,3 +226,12 @@ def test_entry_names_are_filtered_and_sorted():
 
 def test_user_entries_use_injected_reader_only():
     assert mod._user_ras_entries(lambda: ['CSL-VPN test']) == ('CSL-VPN test',)
+
+
+def test_time_created_is_reduced_to_utc_seconds():
+    payload = ('<Event><System><TimeCreated SystemTime="2026-12-03T04:05:06.789Z"/>'
+               '<EventID>20227</EventID><Level>2</Level></System><EventData>'
+               '<Data>a</Data><Data>789</Data></EventData></Event>').encode('utf-8')
+    item = mod.parse_labeled_events(payload)[0]
+    assert item == (20227, 2, '', '', '789', '04:05:06Z')
+    assert mod.format_attempt(item) == 'id=20227 code=789 at=04:05:06Z'
