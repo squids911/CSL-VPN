@@ -149,6 +149,23 @@ jobs:
           $python = Join-Path $PWD.Path 'home-python\runtime\python.exe'
           & $python -B scripts/smoke_home_live_route.py
           if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Протоколы сетей и история RasClient на HOME (только чтение)
+        shell: powershell
+        working-directory: home-unit-${{ github.run_id }}
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+          PYTHONNOUSERSITE: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $python = Join-Path $PWD.Path 'home-python\runtime\python.exe'
+          & $python -B scripts/smoke_home_live_readonly.py --protocols
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          # Read-only: no dial, no profile or registry change. An unreadable log
+          # is reported as its own category and is not a VPN diagnosis.
+          & $python -B scripts/smoke_home_l2tp_diagnostics.py --limit 100
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host '::warning::RasClient history was not readable; no L2TP conclusion'
+          }
 
   # ---------------------------------------------------------------------------
   # Сервер + клиент: тесты, проверки скриптов и кодировок.
