@@ -538,17 +538,20 @@ class TestAndroidExport:
         core.state.platform = "android"
         res = _enroll(core, nets[0])
         written = core.export_android(str(tmp_path), slug=res["network"]["slug"])
-        assert set(written) == {"wireguard", "l2tp-ipsec", "json"}
+        assert set(written) == {"wireguard", "wireguard-exit", "json"}
         conf = Path(written["wireguard"]).read_text()
         assert "[Interface]" in conf and "PrivateKey" in conf
-        l2tp = Path(written["l2tp-ipsec"]).read_text()
-        assert "IPsec PSK" in l2tp and "Сервер:" in l2tp
+        assert "AllowedIPs" in conf and "0.0.0.0/0" not in conf
+        exit_conf = Path(written["wireguard-exit"]).read_text()
+        assert "0.0.0.0/0" in exit_conf
+        assert Path(written["wireguard-exit"]).name.endswith("-internet.conf")
 
-    def test_provisioning_contains_six_protocols(self, core):
+    def test_provisioning_is_wireguard_only(self, core):
+        """WireGuard-only: сеть и профиль выхода, других протоколов нет."""
         nets = _open_networks(core)
         res = _enroll(core, nets[0])
         data = core.android_provisioning(res["network"]["slug"])
-        assert len(data["protocols"]) >= 4
+        assert set(data["protocols"]) == {"wireguard", "wireguard-exit"}
         assert data["recommended"] == "wireguard"
         assert data["wireguard_qr_svg"].startswith("<svg")
 
@@ -572,8 +575,8 @@ class TestProtocolList:
                          master_password=MASTER_PW)
         info = res["protocol_info"]
         assert info["wireguard"]["port"] >= 51820
-        if "softether-sstp" in info:
-            assert info["softether-sstp"]["port"] != 443  # 443 занят NPM
+        # WireGuard-only: сеть + профиль выхода, других протоколов нет.
+        assert set(info) == {"wireguard", "wireguard-exit"}
         assert info["wireguard"]["network_cidr"] == nets[0]["cidr"]
 
 

@@ -546,10 +546,11 @@ def _profile_params(text: str) -> dict:
 
 
 def android_provisioning(db: Session, member: Member) -> dict:
-    """Готовый набор для Android: WireGuard (QR + .conf).
+    """Готовый набор для Android: WireGuard (QR + .conf), включая профиль выхода.
 
-    Android не поддерживает SoftEther-клиент и OpenVPN «из коробки», поэтому:
-      * WireGuard — официальное приложение (импорт .conf или QR);
+    Android подключается только официальным приложением WireGuard:
+      * `wireguard` — связанность устройств сети;
+      * `wireguard-exit` — весь трафик через узел (`*-internet.conf`).
     """
     net = member.network
     bundle = client_bundle(db, member, {}, protocol=member.protocol)
@@ -579,4 +580,18 @@ def android_provisioning(db: Session, member: Member) -> dict:
         if settings.qr_enabled:
             out["wireguard_qr_svg"] = qr_svg(wg["config"])
 
+    exit_cfg = bundle["configs"].get("wireguard-exit")
+    if exit_cfg:
+        out["protocols"]["wireguard-exit"] = {
+            "label": "WireGuard · выход в интернет через узел",
+            "app": "com.wireguard.android",
+            "port": next((l.port for l in net.listeners if l.protocol == "wireguard"), None),
+            "host": server_endpoint(),
+            "config": exit_cfg["config"],
+            "filename": exit_cfg["filename"],
+        }
+        if settings.qr_enabled:
+            out["wireguard_exit_qr_svg"] = qr_svg(exit_cfg["config"])
+
+    if out["protocols"]:
         return out

@@ -156,6 +156,9 @@ def profile_from_response(response, slug, protocol):
     from .settings import NetworkProfile, PROTOCOLS
 
     known = {key for key, _label in PROTOCOLS}
+    # 'wireguard-exit' — дополнительный профиль того же протокола (весь трафик
+    # через узел), а не отдельный транспорт; сервер отдаёт его вместе с сетевым.
+    config_keys = known | {'wireguard-exit'}
     if type(response) is not dict:
         raise ValueError('invalid enrollment response')
     net = response.get('network')
@@ -176,11 +179,12 @@ def profile_from_response(response, slug, protocol):
     if response.get('active_protocol') != protocol:
         raise ValueError('invalid enrollment response')
     source = response.get('configs')
-    if type(source) is not dict or len(source) > len(known) or any(k not in known for k in source):
+    if type(source) is not dict or len(source) > len(config_keys) or any(k not in config_keys for k in source):
         raise ValueError('invalid enrollment response')
     configs = {}
     for key, value in source.items():
-        if type(value) is not dict or value.get('protocol') != key:
+        expected = 'wireguard' if key == 'wireguard-exit' else key
+        if type(value) is not dict or value.get('protocol') != expected:
             raise ValueError('invalid enrollment response')
         config, filename, description = value.get('config'), value.get('filename', ''), value.get('description', '')
         if (type(config) is not str or not config or len(config) > 256 * 1024

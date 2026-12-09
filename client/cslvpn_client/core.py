@@ -345,18 +345,22 @@ class ClientCore:
         return self.api.android_provisioning(profile.agent_token)
 
     def export_android(self, target_dir: str | None = None, slug: str | None = None) -> dict:
-        """Выгружает .conf WireGuard и текстовые параметры для Android."""
+        """Выгружает .conf WireGuard (сеть и выход в интернет) и параметры для Android."""
         import json as _json
 
         data = self.android_provisioning(slug)
         out_dir = Path(target_dir or (data_dir() / "android"))
         out_dir.mkdir(parents=True, exist_ok=True)
         written: dict[str, str] = {}
-        wg = data.get("protocols", {}).get("wireguard")
-        if wg:
-            path = out_dir / (wg.get("filename") or "cslvpn.conf")
-            path.write_text(wg["config"], encoding="utf-8")
-            written["wireguard"] = str(path)
+        protocols = data.get("protocols", {})
+        for key in ("wireguard", "wireguard-exit"):
+            item = protocols.get(key)
+            if not item or not item.get("config"):
+                continue
+            fallback = "cslvpn-internet.conf" if key == "wireguard-exit" else "cslvpn.conf"
+            path = out_dir / (item.get("filename") or fallback)
+            path.write_text(item["config"], encoding="utf-8")
+            written[key] = str(path)
         path = out_dir / "provisioning.json"
         path.write_text(_json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         written["json"] = str(path)

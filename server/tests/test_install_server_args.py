@@ -8,8 +8,10 @@ import pytest
 
 SCRIPT = Path(__file__).resolve().parents[2] / 'scripts' / 'install-server.sh'
 MARKER = '[[ $EUID -eq 0 ]] || die "запустите от root (sudo)"'
+# SoftEther удалён из продукта: и переменной WITH_SOFTETHER, и флага --no-softether
+# в разборе больше нет (флаг принимается как no-op ради старых скриптов).
 FIELDS = ('DOMAIN', 'EMAIL', 'BRANCH', 'REPO', 'REPO_EXPLICIT', 'GIT_SSH_KEY',
-          'WITH_CERTBOT', 'WITH_SOFTETHER', 'WITH_GIT', 'REFETCH', 'CODE_READY')
+          'WITH_CERTBOT', 'WITH_GIT', 'REFETCH', 'CODE_READY')
 
 
 def parse(args=(), env=None):
@@ -33,29 +35,39 @@ def test_defaults_do_not_depend_on_deleted_branch():
     assert result['BRANCH'] == 'main'
     assert result['REPO'] == 'https://github.com/squids911/CSL-VPN.git'
     assert result['REPO_EXPLICIT'] == '0'
-    assert (result['WITH_CERTBOT'], result['WITH_SOFTETHER'], result['WITH_GIT']) == ('1', '1', '1')
+    assert (result['WITH_CERTBOT'], result['WITH_GIT']) == ('1', '1')
 
 
 def test_cli_overrides_environment_and_preserves_all_flags(tmp_path):
     key = tmp_path / 'fake-key'; key.write_text('fixture')
     env = {'CSLVPN_BRANCH': 'from-env', 'CSLVPN_REPO': 'ssh://env/repo',
            'CSLVPN_GIT_SSH_KEY': '/nonexistent-env-key', 'CSLVPN_CERTBOT': '1',
-           'CSLVPN_SOFTETHER': '1', 'CSLVPN_GIT': '1', 'CSLVPN_REFETCH': '0'}
+           'CSLVPN_GIT': '1', 'CSLVPN_REFETCH': '0'}
     result = parse(['--branch', 'custom', '--repo', 'ssh://cli/repo', '--ssh-key', str(key),
                     '--domain', 'example.test', '--email', 'admin@example.test',
                     '--no-certbot', '--no-softether', '--no-git', '--refetch', '--code-ready'], env)
     assert result == dict(DOMAIN='example.test', EMAIL='admin@example.test', BRANCH='custom',
                           REPO='ssh://cli/repo', REPO_EXPLICIT='1', GIT_SSH_KEY=str(key),
-                          WITH_CERTBOT='0', WITH_SOFTETHER='0', WITH_GIT='0', REFETCH='1', CODE_READY='1')
+                          WITH_CERTBOT='0', WITH_GIT='0', REFETCH='1', CODE_READY='1')
 
 
 def test_environment_defaults_and_existing_origin_semantics():
     result = parse(env={'CSLVPN_BRANCH': 'custom-env', 'CSLVPN_REPO': 'ssh://env/repo',
-                        'CSLVPN_CERTBOT': '0', 'CSLVPN_SOFTETHER': '0', 'CSLVPN_GIT': '0',
-                        'CSLVPN_REFETCH': '1'})
+                        'CSLVPN_CERTBOT': '0', 'CSLVPN_GIT': '0', 'CSLVPN_REFETCH': '1'})
     assert result['BRANCH'] == 'custom-env' and result['REPO_EXPLICIT'] == '1'
     assert result['REPO'] == 'ssh://env/repo'
-    assert (result['WITH_CERTBOT'], result['WITH_SOFTETHER'], result['WITH_GIT'], result['REFETCH']) == ('0', '0', '0', '1')
+    assert (result['WITH_CERTBOT'], result['WITH_GIT'], result['REFETCH']) == ('0', '0', '1')
+
+
+def test_installer_has_no_softether_or_l2tp_dependencies():
+    # Комментарии не считаем: в шапке осталось историческое упоминание удалённых пакетов.
+    text = '\n'.join(line for line in SCRIPT.read_text(encoding='utf-8').splitlines()
+                     if not line.lstrip().startswith('#'))
+    for needle in ('vpnserver', 'vpncmd', 'strongswan', 'xl2tpd', 'CSLVPN_L2TP',
+                   'CSLVPN_SE_', 'CSLVPN_SOFTETHER', 'WITH_SOFTETHER', 'tap_csl'):
+        assert needle not in text, needle
+    # старый флаг остаётся no-op, чтобы прежние вызовы не падали
+    assert '--no-softether' in text
 
 
 def test_invalid_key_is_rejected_before_installation():
