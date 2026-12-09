@@ -105,6 +105,13 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("--network", default=None)
     a.add_argument("--out", default=None, help="каталог для .conf и параметров")
 
+    ex = sub.add_parser("exit", help="выход в интернет через узел сервера (exit node)")
+    ex.add_argument("--network", default=None, help="slug сети (по умолчанию — первая в профиле)")
+    ex.add_argument("--on", action="store_true", help="включить выход в интернет")
+    ex.add_argument("--off", action="store_true", help="выключить выход в интернет")
+    ex.add_argument("--node", default="", help="имя узла выхода (по умолчанию — первый доступный)")
+    ex.add_argument("--list", action="store_true", help="показать узлы выхода и состояние")
+
     lg = sub.add_parser("logs", help="последние записи журнала клиента")
     lg.add_argument("-n", "--lines", type=int, default=50)
     return p
@@ -643,6 +650,35 @@ def _run_local(args) -> int:
                 core.disconnect(args.network)
                 print("Отключено")
             return 0
+
+        if args.cmd == "exit":
+            slug = args.network or core.default_slug
+            if slug not in core.state.networks:
+                print(f"Сеть {slug or '(не выбрана)'} не найдена в профиле", file=sys.stderr)
+                return 1
+            if args.list:
+                rows = [{"network": slug, "enabled": core.exit_enabled(slug),
+                         "node": core.state.networks[slug].exit_node}]
+                rows[0]["nodes"] = core.exit_nodes(slug)
+                if args.json:
+                    _print_json(rows[0])
+                else:
+                    state = "включён" if rows[0]["enabled"] else "выключен"
+                    print(f"Выход в интернет: {state}"
+                          + (f" через {rows[0]['node']}" if rows[0]["node"] else ""))
+                    nodes = rows[0]["nodes"]
+                    if not nodes:
+                        print("Сервер не предлагает узлы выхода")
+                    for n in nodes:
+                        print(f"  · {n.get('name')} — {n.get('host')}:{n.get('port')}"
+                              f" {n.get('description', '')}".rstrip())
+                return 0
+            if not (args.on or args.off):
+                print("Укажите --on, --off или --list", file=sys.stderr)
+                return 2
+            st = core.set_exit_internet(args.on, slug, args.node)
+            print(st.text)
+            return 0 if st.state != "error" else 1
 
         if args.cmd == "logs":
             records = core.log.records()[-max(1, args.lines):]

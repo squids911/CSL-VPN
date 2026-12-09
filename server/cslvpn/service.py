@@ -505,6 +505,10 @@ def client_bundle(db: Session, member: Member, secrets_out: dict, protocol: str 
         if network.allow_lan:
             # Подсети LAN сервера (CSLVPN_LAN_SUBNETS); без них — частные диапазоны
             allowed_parts += settings.lan_subnet_list or ["192.168.0.0/16", "172.16.0.0/12"]
+        # Профиль «выход в интернет через узел»: тот же ключ и адрес, но маршрут
+        # 0.0.0.0/0 — клиент включает его вместо сетевого профиля по правому клику.
+        exit_parts = ["0.0.0.0/0"]
+        allowed_exit = ", ".join(dict.fromkeys(exit_parts))
         allowed = ", ".join(dict.fromkeys(allowed_parts))
         cfg = adapter.render_client_config(
             network_name=network.name,
@@ -523,6 +527,27 @@ def client_bundle(db: Session, member: Member, secrets_out: dict, protocol: str 
             "filename": f"cslvpn-{network.slug}-{member.hostname}.conf",
             "config": cfg,
             "description": f"WireGuard UDP {wg_lst.port} · быстрый, нативный клиент",
+        }
+        # Тот же туннель, но с маршрутом по умолчанию: клиент переключает
+        # его через контекстное меню «Выход в интернет через узел сервера».
+        exit_cfg = adapter.render_client_config(
+            network_name=network.name,
+            client_private_key=secrets_out["wg_private_key"],
+            client_address=member.vpn_ip,
+            server_public_key=keys.public_key,
+            endpoint_host=host,
+            endpoint_port=wg_lst.port,
+            allowed_ips=allowed_exit,
+            dns=network.dns_servers,
+            preshared_key=secrets_out["wg_preshared_key"],
+            tag=f"{member.hostname} · выход в интернет",
+        )
+        bundles["wireguard-exit"] = {
+            "protocol": "wireguard",
+            "filename": f"cslvpn-{network.slug}-{member.hostname}-internet.conf",
+            "config": exit_cfg,
+            "description": "WireGuard · весь трафик через узел (выход в интернет)",
+            "kind": "exit",
         }
 
     unsupported = unsupported_protocols()

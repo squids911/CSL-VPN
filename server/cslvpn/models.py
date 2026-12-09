@@ -245,6 +245,41 @@ class ServerPeerKey(Base):
     public_key: Mapped[str] = mapped_column(String(64))
 
 
+class ExitNode(Base, TimestampMixin):
+    """Узел выхода в интернет («через этот сервер — в глобальную сеть»).
+
+    Узел — это сама панель (её публичный адрес) плюс явные разрешения:
+      * enabled   — узел предлагается клиентам;
+      * allow_internet — транзит трафика в интернет разрешён (MASQUERADE);
+      * allowed_cidrs  — кто именно может пользоваться (пусто — только участники
+        сетей панели, они и так аутентифицированы ключом WireGuard).
+    Трафик участника к 0.0.0.0/0 приходит из его подсети; NAT включается только
+    для адресов, прошедших проверку списка сетей.
+    """
+
+    __tablename__ = "exit_nodes"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    # Публичный адрес, который клиент указывает в Endpoint профиля.
+    public_host: Mapped[str] = mapped_column(String(255), default="")
+    # Порт WireGuard для выхода в интернет. Отдельный от сетевых портов,
+    # чтобы «интернет через узел» не пересекался с обычной связанностью.
+    port: Mapped[int] = mapped_column(Integer, default=51900)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    allow_internet: Mapped[bool] = mapped_column(Boolean, default=True)
+    allowed_cidrs: Mapped[str] = mapped_column(Text, default="")
+    description: Mapped[str] = mapped_column(Text, default="")
+    # Собственный ключ узла (публичный показывается клиентам)
+    wg_public_key: Mapped[str] = mapped_column(String(64), default="")
+    wg_private_key_enc: Mapped[str] = mapped_column(Text, default="")
+    dns_servers: Mapped[str] = mapped_column(String(255), default="1.1.1.1, 8.8.8.8")
+
+    @property
+    def allowed_list(self) -> list[str]:
+        return [c.strip() for c in (self.allowed_cidrs or "").replace(";", ",").split(",") if c.strip()]
+
+
 class NetworkRequest(Base, TimestampMixin):
     """Заявка «создать новую сеть» из установщика клиента (ждёт одобрения админа)."""
 

@@ -57,6 +57,7 @@ def render_rules(
     lan_nets: list[str],
     wan_iface: str,
     lan_nat: bool,
+    exit: list[str] | None = None,
 ) -> tuple[str, str]:
     """Текст правил для iptables-restore --noflush: (filter, nat).
 
@@ -97,6 +98,13 @@ def render_rules(
             nat_rules.append(f"-A {NAT_CHAIN} -s {net} -o {wan} -j MASQUERADE")
     # Всё, что не разрешено выше и касается VPN-интерфейса, отбрасываем сами —
     # независимо от политики FORWARD (ufw может быть выключен или перезагружен).
+    # Узлы выхода в интернет: подсети, которым разрешён NAT на внешний интерфейс.
+    # Правила идут ДО итогового DROP, иначе трафик в 0.0.0.0/0 будет отброшен.
+    exit_networks = [_check_net(c) for c in (exit or [])]
+    for net in exit_networks:
+        fwd.append(f"-A {FORWARD_CHAIN} -s {net} -o {wan} -j ACCEPT")
+        fwd.append(f"-A {FORWARD_CHAIN} -d {net} -i {wan} -j ACCEPT")
+        nat_rules.append(f"-A {NAT_CHAIN} -s {net} -o {wan} -j MASQUERADE")
     for seg, _ in segs:
         fwd.append(f"-A {FORWARD_CHAIN} -i {seg.iface} -j DROP")
         fwd.append(f"-A {FORWARD_CHAIN} -o {seg.iface} -j DROP")
@@ -157,13 +165,15 @@ def apply_rules(
     lan_nets: list[str],
     wan_iface: str,
     lan_nat: bool,
+    exit: list[str] | None = None,
 ) -> None:
     """Применяет правила. Требует root и iptables."""
     if os.geteuid() != 0:
         raise NetfilterError("правила netfilter может применять только root")
     if not shutil.which("iptables") or not shutil.which("iptables-restore"):
         raise NetfilterError("iptables не установлен: пересылка между VPN и LAN не настроена")
-    filter_text, nat_text = render_rules(segments, lan_nets=lan_nets, wan_iface=wan_iface, lan_nat=lan_nat)
+    filter_text, nat_text = render_rules(segments, lan_nets=lan_nets, wan_iface=wan_iface,
+                                         lan_nat=lan_nat, exit=exit)
     _restore(filter_text)
     _ensure_hook("filter", "FORWARD", FORWARD_CHAIN)
     if any(line.startswith("-A ") for line in nat_text.splitlines()):

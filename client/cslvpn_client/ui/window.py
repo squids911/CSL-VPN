@@ -351,6 +351,12 @@ class MainWindow(QMainWindow):
             sub.addAction("Отключить" if connected else "Подключить",
                           lambda s=slug: self._toggle_network(s, connected))
             sub.addAction("Параметры сети…", lambda s=slug: self._open_network(s))
+            exit_on = bool(getattr(profile, "exit_internet", False))
+            sub.addSeparator()
+            sub.addAction("Выключить выход в интернет" if exit_on else "Выход в интернет через узел",
+                          lambda s=slug, e=exit_on: self._on_section_action(
+                              s, "exit_off" if e else "exit_on"))
+            sub.addAction("Выбрать узел выхода…", lambda s=slug: self._show_exit_nodes(s))
         if self.state.networks:
             menu.addAction("Подключить все", self._connect_all)
             menu.addAction("Отключить все", self._disconnect_all)
@@ -382,7 +388,9 @@ class MainWindow(QMainWindow):
             section.toggle.connect(self._toggle_network)
             section.configure.connect(self._open_network)
             section.member_action.connect(self._on_member_action)
+            section.section_action.connect(self._on_section_action)
             session = self.core.sessions.get(slug)
+            section.exit_pill.setVisible(bool(getattr(profile, "exit_internet", False)))
             if session is not None:
                 section.set_state(session.status.state)
                 if session.peers:
@@ -651,6 +659,54 @@ class MainWindow(QMainWindow):
             self._open_rdp(ip)
         elif action == "folder":
             self._open_folder(ip)
+
+    def _on_section_action(self, slug: str, action: str) -> None:
+        """Правый клик по сети: выход в интернет через узел и прочее."""
+        if action in ("exit_on", "exit_off"):
+            enabled = action == "exit_on"
+            if enabled:
+                self.statusBar().showMessage("Включаю выход в интернет через узел…", 4000)
+            else:
+                self.statusBar().showMessage("Выключаю выход в интернет…", 4000)
+
+            def done(status) -> None:
+                self.statusBar().showMessage(
+                    getattr(status, "text", "Готово"), 6000)
+                self._rebuild_sections()
+
+            def failed(exc) -> None:
+                QMessageBox.critical(self, APP_NAME, f"Выход в интернет: {exc}")
+
+            run_async(self.core.set_exit_internet, enabled, slug, "", invoker=self.invoker,
+                      on_done=done, on_error=failed)
+            return
+        if action.startswith("exit_node:"):
+            node = action.split(":", 1)[1]
+            run_async(self.core.set_exit_internet, True, slug, node, invoker=self.invoker,
+                      on_done=lambda st: self._rebuild_sections(),
+                      on_error=lambda exc: QMessageBox.critical(self, APP_NAME, str(exc)))
+            return
+
+    def _show_exit_nodes(self, slug: str) -> None:
+        """Каталог узлов выхода: клиент спрашивает сервер, рисует список."""
+        def done(nodes) -> None:
+            if not nodes:
+                QMessageBox.information(
+                    self, APP_NAME,
+                    "Сервер не предлагает узлы выхода в интернет.\n"
+                    "Администратор включает их в панели (Сети → узел выхода).")
+                return
+            menu = QMenu(self)
+            for node in nodes:
+                title = node.get("name") or node.get("host")
+                desc = node.get("description") or f"{node.get('host')}:{node.get('port')}"
+                menu.addAction(f"{title} — {desc}",
+                               lambda n=title: self._on_section_action(slug, f"exit_node:{n}"))
+            menu.exec(QApplication.instance().activeWindow().mapToGlobal(
+                QApplication.instance().activeWindow().rect().center()))
+
+        run_async(self.core.exit_nodes, slug, Invoker(self), on_done=done,
+                  on_error=lambda exc: QMessageBox.critical(self, APP_NAME, str(exc)))
 
     def _open_rdp(self, ip: str) -> None:
         if is_windows():

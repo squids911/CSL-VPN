@@ -29,11 +29,21 @@ from sqlalchemy.orm import Session
 from .config import settings
 from .db import get_db
 from .downloads import LATEST_PREFIX, latest as latest_artifacts
-from .models import EnrollmentToken, Listener, Member, Network, NetworkRequest, User, utcnow
+from .models import (
+    EnrollmentToken,
+    ExitNode,
+    Listener,
+    Member,
+    Network,
+    NetworkRequest,
+    User,
+    utcnow,
+)
 from .protocols import ALL_PROTOCOLS, NATIVE_PROTOCOLS, PROTOCOL_LABELS, SOFTETHER_PROTOCOLS
 from .security import client_agent_auth, verify_api_token
 from .service import (
     android_provisioning,
+    server_endpoint,
     check_master_password,
     client_bundle,
     create_member,
@@ -559,6 +569,38 @@ def android_provisioning_summary(
     """
     member = _member_from_subject(db, subject)
     return android_provisioning(db, member)
+
+
+class ExitNodeOut(BaseModel):
+    """Узел выхода в интернет, доступный этому устройству."""
+
+    slug: str
+    name: str
+    host: str
+    port: int
+    dns: str
+    description: str
+
+
+@router.get("/exit-nodes", response_model=list[ExitNodeOut])
+def exit_nodes(subject: str = Depends(client_agent_auth), db: Session = Depends(get_db)) -> list[ExitNodeOut]:
+    """Каталог узлов выхода: клиент рисует их в контекстном меню правой кнопки."""
+    _member_from_subject(db, subject)  # проверка токена устройства
+    nodes = db.scalars(select(ExitNode).where(ExitNode.enabled.is_(True)).order_by(ExitNode.id))
+    host = server_endpoint()
+    out: list[ExitNodeOut] = []
+    for node in nodes:
+        out.append(
+            ExitNodeOut(
+                slug=node.name,
+                name=node.name,
+                host=node.public_host or host,
+                port=node.port,
+                dns=node.dns_servers,
+                description=node.description,
+            )
+        )
+    return out
 
 
 @router.post("/config")

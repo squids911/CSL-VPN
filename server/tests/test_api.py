@@ -224,8 +224,10 @@ class TestMasterPasswordApi:
             "network_slug": net.slug, "hostname": "six", "device_id": "HWID-SIX",
             "master_password": PW})
         cfg = r.json()["configs"]
-        assert set(cfg) == {"wireguard", "softether-sstp", "softether-l2tp",
-                            "softether-openvpn", "softether-udp"}
+        assert set(cfg) == {"wireguard", "wireguard-exit", "softether-sstp",
+                            "softether-l2tp", "softether-openvpn", "softether-udp"}
+        # Профиль выхода в интернет: тот же туннель, маршрут по умолчанию
+        assert "AllowedIPs = 0.0.0.0/0" in cfg["wireguard-exit"]["config"]
 
     def test_android_platform_returns_provisioning(self, client, db):
         net = self._net(db)

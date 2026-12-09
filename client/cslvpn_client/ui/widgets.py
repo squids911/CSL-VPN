@@ -284,6 +284,10 @@ class NetworkSection(QFrame):
     toggle = Signal(str)
     configure = Signal(str)
     member_action = Signal(str, str, str, str)  # slug, ip, hostname, action
+    # Правый клик по заголовку сети: (slug, действие)
+    #   exit_on | exit_off — выход в интернет через узел сервера
+    #   exit_node:<имя>    — выход через конкретный узел из каталога
+    section_action = Signal(str, str)
 
     def __init__(self, slug: str, profile: NetworkProfile, parent: QWidget | None = None):
         super().__init__(parent)
@@ -302,6 +306,8 @@ class NetworkSection(QFrame):
         head = QHBoxLayout(header)
         head.setContentsMargins(10, 6, 8, 6)
         head.setSpacing(8)
+        self.exit_pill = Pill("интернет через узел", ACCENT)
+        self.exit_pill.setVisible(bool(getattr(profile, "exit_internet", False)))
         self.arrow = QLabel("▾")
         self.arrow.setFixedWidth(12)
         self.name = QLabel(profile.name or slug)
@@ -324,6 +330,10 @@ class NetworkSection(QFrame):
         head.addStretch(1)
         head.addWidget(self.button)
         head.addWidget(self.gear)
+        head.addWidget(self.exit_pill)
+        # Контекстное меню заголовка: «Интернет через этот узел»
+        header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        header.customContextMenuRequested.connect(self._header_menu)
 
         self.body = QWidget()
         self.body_layout = QVBoxLayout(self.body)
@@ -350,6 +360,20 @@ class NetworkSection(QFrame):
     def set_protocol(self, protocol: str) -> None:
         self.proto.setText(protocol_label(protocol))
         self.proto.set_color(protocol_color(protocol))
+
+    def _header_menu(self, pos) -> None:
+        menu = QMenu(self)
+        on = bool(getattr(self.profile, "exit_internet", False))
+        menu.addAction("Выход в интернет через этот узел",
+                       lambda: self.section_action.emit(self.slug, "exit_on"))
+        act_off = menu.addAction("Выключить выход в интернет",
+                                 lambda: self.section_action.emit(self.slug, "exit_off"))
+        act_off.setEnabled(on)
+        menu.addSeparator()
+        menu.addAction("Подключить" if not on else "Подключить сеть",
+                       lambda: self.toggle.emit(self.slug))
+        menu.addAction("Параметры сети…", lambda: self.configure.emit(self.slug))
+        menu.exec(self.mapToGlobal(pos))
 
     def set_state(self, state: str) -> None:
         self._state = state

@@ -192,6 +192,11 @@ class ServerApi:
         """Участники сети устройства: имя, адрес, онлайн, трафик."""
         return self._request("GET", "/api/v1/peers", token=token)
 
+    def exit_nodes(self, token: str) -> list[dict]:
+        """Узлы выхода в интернет (контекстное меню «Интернет через…»)."""
+        payload = self._request("GET", "/api/v1/exit-nodes", token=token)
+        return payload if isinstance(payload, list) else []
+
     # ----------------------------------------------------------------- #
     # Обновление клиента и диагностика
     # ----------------------------------------------------------------- #

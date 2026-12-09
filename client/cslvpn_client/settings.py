@@ -125,6 +125,10 @@ class NetworkProfile:
     auto_connect: bool = True       # подключать при старте клиента
     collapsed: bool = False         # состояние секции в списке сетей
     last_error: str = ""
+    # «Выход в интернет через узел»: весь трафик идёт через сервер.
+    # Хранится в профиле, поэтому восстанавливается после перезапуска клиента.
+    exit_internet: bool = False
+    exit_node: str = ""             # имя узла (сервер / узел из каталога)
 
     @property
     def enrolled(self) -> bool:

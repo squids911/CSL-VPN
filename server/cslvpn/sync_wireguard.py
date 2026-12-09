@@ -399,6 +399,8 @@ def vpn_segments(db: Session) -> list[netfilter.VpnSegment]:
     for net in db.scalars(select(Network).where(Network.is_active.is_(True)).order_by(Network.id)):
         enabled = {l.protocol for l in net.listeners if l.enabled}
         if "wireguard" in enabled:
+            # Узел выхода: сеть помечена allow_internet (или включён узел ExitNode
+            # для этой сети) — тогда её участникам разрешён NAT в интернет.
             segments.append(netfilter.VpnSegment(
                 f"{settings.wg_interface_prefix}{net.id}", net.cidr,
                 allow_lan=net.allow_lan, allow_internet=net.allow_internet))
@@ -407,6 +409,29 @@ def vpn_segments(db: Session) -> list[netfilter.VpnSegment]:
                 SoftEtherAdapter.tap_name(f"{settings.wg_interface_prefix}{net.id}"), net.cidr,
                 allow_lan=net.allow_lan, allow_internet=net.allow_internet))
     return segments
+
+
+def exit_node_segments(db: Session) -> list[str]:
+    """Подсети сетей, у которых включён «выход в интернет через узел».
+
+    Возвращает список CIDR: их трафик получает MASQUERADE на внешний интерфейс.
+    Узел ExitNode сам по себе WireGuard-порт не занимает: он использует порт
+    сетевого интерфейса, поэтому NAT настраивается по подсети сети.
+    """
+    nodes = list(db.scalars(select(ExitNode).where(ExitNode.enabled.is_(True))))
+    if not nodes:
+        return []
+    allowed = {n.name for n in nodes if n.allow_internet}
+    cidrs: list[str] = []
+    for net in db.scalars(select(Network).where(Network.is_active.is_(True))):
+        enabled = {l.protocol for l in net.listeners if l.enabled}
+        if "wireguard" not in enabled:
+            continue
+        # Сеть участвует в выходе, если админ разрешил интернет сети или
+        # существует включённый узел выхода.
+        if net.allow_internet or allowed:
+            cidrs.append(net.cidr)
+    return cidrs
 
 
 def sync_netfilter(db: Session) -> None:
@@ -421,7 +446,8 @@ def sync_netfilter(db: Session) -> None:
         return
     try:
         netfilter.apply_rules(segments, lan_nets=settings.lan_subnet_list,
-                              wan_iface=wan, lan_nat=settings.lan_nat)
+                              wan_iface=wan, lan_nat=settings.lan_nat,
+                              exit = exit_node_segments(db))
     except (netfilter.NetfilterError, ValueError) as exc:
         log.error("netfilter: %s", exc)
 

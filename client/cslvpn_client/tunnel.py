@@ -538,6 +538,21 @@ class L2TPTunnel(NativeL2tpTunnel):
     name = "softether-l2tp"
 
 
+class ExitWireGuardTunnel(WireGuardTunnel):
+    """Второй туннель той же сети: маршрут 0.0.0.0/0 через узел сервера.
+
+    Отдельный интерфейс (`cslvpn-<slug>-exit`), потому что WireGuard-Windows не
+    позволяет менять AllowedIPs у работающей службы — проще поднять второй
+    профиль и держать его рядом с сетевым. Выключается одной кнопкой в меню.
+    """
+
+    name = "wireguard-exit"
+
+    def __init__(self, slug: str = "", iface: str | None = None):
+        key = tunnel_key(slug) if slug else ""
+        super().__init__(slug, iface or (f"cslvpn-{key}-exit" if key else "cslvpn-exit"))
+
+
 # --------------------------------------------------------------------------- #
 # Фабрика
 # --------------------------------------------------------------------------- #
@@ -545,6 +560,8 @@ def make_tunnel(protocol: str, slug: str = ""):
     """Создать объект туннеля по имени протокола (и сети — для уникальных имён)."""
     if protocol == "wireguard":
         return WireGuardTunnel(slug)
+    if protocol == "wireguard-exit":
+        return ExitWireGuardTunnel(slug)
     if protocol in {"softether-sstp", "softether-udp", "softether-openvpn"}:
         return SoftEtherTunnel(slug)
     if protocol == "softether-l2tp":
@@ -557,6 +574,7 @@ def make_tunnel(protocol: str, slug: str = ""):
 def protocol_label(protocol: str) -> str:
     return {
         "wireguard": "WireGuard",
+        "wireguard-exit": "WireGuard · интернет",
         "softether-sstp": "SSTP",
         "softether-l2tp": "L2TP/IPsec",
         "l2tp-ipsec": "L2TP/IPsec",

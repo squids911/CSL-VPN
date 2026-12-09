@@ -113,9 +113,10 @@ class TestMembers:
         member, secrets = create_member(db, network=net, hostname="bundle", admin="test")
         bundle = client_bundle(db, member, secrets)
         assert set(bundle["configs"]) == {
-            "wireguard", "softether-sstp", "softether-l2tp", "softether-openvpn",
-            "softether-udp",
+            "wireguard", "wireguard-exit", "softether-sstp", "softether-l2tp",
+            "softether-openvpn", "softether-udp",
         }
+        assert "AllowedIPs = 0.0.0.0/0" in bundle["configs"]["wireguard-exit"]["config"]
         l2tp = bundle["configs"]["softether-l2tp"]["config"]
         assert "[L2TP]" in l2tp and f"PreSharedKey={settings.l2tp_psk}" in l2tp
         # Системный клиент Windows не умеет указывать хаб — он в суффиксе логина

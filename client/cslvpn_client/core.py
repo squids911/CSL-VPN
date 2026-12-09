@@ -29,7 +29,15 @@ RECONNECT_DELAYS = (5, 10, 20, 40, 60)
 MAX_RECONNECT_ATTEMPTS = len(RECONNECT_DELAYS)
 
 
-@dataclass
+def _host_of(url: str) -> str:
+    """Имя хоста из адреса панели (для подписи «интернет через …»)."""
+    text = (url or "").strip()
+    for prefix in ("https://", "http://"):
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+    return text.split("/")[0]
+
+
 class ClientEvents:
     """Колбэки для GUI (все опциональны)."""
 
@@ -69,6 +77,9 @@ class NetworkSession:
         self.reconnect_attempts = 0
         self.next_retry_at = 0.0
         self.listener: PeerListener | None = None
+        # Второй туннель — «выход в интернет через узел» (маршрут 0.0.0.0/0)
+        self.exit_tunnel = None
+        self.exit_status = Status()
         self.lock = threading.RLock()
 
     @property
@@ -244,6 +255,82 @@ class ClientCore:
         self._register_secrets()
         self.save()
         return bundle
+
+    # ------------------------------------------------------------------ #
+    # Выход в интернет через узел (правый клик в окне клиента)
+    # ------------------------------------------------------------------ #
+    def exit_nodes(self, slug: str | None = None) -> list[dict]:
+        """Каталог узлов выхода, доступных этому устройству."""
+        profile = self._profile(slug)
+        try:
+            return self.api.exit_nodes(profile.agent_token)
+        except (ApiError, AttributeError) as exc:
+            self.log.warn("core", f"каталог узлов выхода недоступен: {exc}")
+            return []
+
+    def exit_enabled(self, slug: str | None = None) -> bool:
+        session = self._session(slug or self.default_slug)
+        return bool(session and session.profile.exit_internet)
+
+    def set_exit_internet(self, enabled: bool, slug: str | None = None,
+                          node: str = "") -> Status:
+        """Включить/выключить весь трафик через узел сервера.
+
+        Включение поднимает ВТОРОЙ WireGuard-туннель с тем же ключом и адресом,
+        но с AllowedIPs = 0.0.0.0/0. Основной сетевой туннель остаётся — так
+        связанность внутри сети не теряется, а маршрут по умолчанию уходит
+        в туннель выхода.
+        """
+        slug = slug or self.default_slug
+        session = self._session(slug)
+        if session is None:
+            return Status("error", "Сеть не найдена")
+        profile = session.profile
+        if enabled and not session.connected:
+            return Status("error", "Сначала подключитесь к сети")
+        with session.lock:
+            if enabled:
+                cfg = (profile.configs or {}).get("wireguard-exit")
+                if not cfg:
+                    try:
+                        bundle = self.refresh_config(slug, profile.protocol)
+                        cfg = (bundle.get("configs") or {}).get("wireguard-exit")
+                    except ApiError as exc:
+                        return Status("error", f"Сервер не выдал профиль выхода: {exc}")
+                if not cfg:
+                    return Status("error", "Сервер не поддерживает выход в интернет для этой сети")
+                tunnel = make_tunnel("wireguard-exit", slug)
+                res = tunnel.up(cfg["config"])
+                if not res.ok:
+                    return Status("error", f"Не удалось включить выход в интернет: {res.message}",
+                                  detail=res.detail)
+                deadline = time.monotonic() + 6.0
+                while time.monotonic() < deadline and not tunnel.alive():
+                    time.sleep(0.5)
+                if not tunnel.alive():
+                    tunnel.down()
+                    return Status("error", "Туннель выхода не появился: интерфейс не поднялся")
+                session.exit_tunnel = tunnel
+                profile.exit_internet = True
+                profile.exit_node = node or profile.exit_node or _host_of(self.state.server)
+                st = Status("connected", f"Интернет через {profile.exit_node}")
+            else:
+                if session.exit_tunnel is not None:
+                    session.exit_tunnel.down()
+                    session.exit_tunnel = None
+                profile.exit_internet = False
+                st = Status("connected", "Выход в интернет выключен")
+            session.exit_status = st
+            self.save()
+            self.log.info("core", f"[{slug}] выход в интернет: "
+                                  f"{'включён' if enabled else 'выключен'}")
+            if self.events.on_status:
+                self.events.on_status(slug, st)
+            return st
+
+    def toggle_exit_internet(self, slug: str | None = None) -> Status:
+        slug = slug or self.default_slug
+        return self.set_exit_internet(not self.exit_enabled(slug), slug)
 
     def remove_network(self, slug: str) -> None:
         """Отключиться и забыть сеть (профиль и токен удаляются с диска)."""
