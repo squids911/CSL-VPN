@@ -39,7 +39,7 @@ from .models import (
     User,
     utcnow,
 )
-from .protocols import ALL_PROTOCOLS, NATIVE_PROTOCOLS, PROTOCOL_LABELS, SOFTETHER_PROTOCOLS
+from .protocols import ALL_PROTOCOLS, PROTOCOL_LABELS
 from .security import client_agent_auth, verify_api_token
 from .service import (
     android_provisioning,
@@ -294,16 +294,7 @@ def _server_vpn_ip(db: Session, net: Network) -> str:
             Listener.enabled.is_(True),
         )
     )
-    if has_wg:
-        return net.gateway
-    if settings.native_l2tp:
-        from .service import _l2tp_local_ip
-
-        return _l2tp_local_ip(net)
-    from . import ipam
-
-    plan = ipam.hub_plan(net.cidr)
-    return plan.tap_ip if plan else net.gateway
+    return net.gateway
 
 
 def _speedtest_url(db: Session, net: Network) -> str:
@@ -325,9 +316,8 @@ def _member_online(member: Member, now: datetime) -> bool:
 def _protocol_info(db: Session, net, configs: dict) -> dict:
     """Реальные порты протоколов этой сети (а не значения «по умолчанию»).
 
-    Важно для клиента: SSTP по умолчанию слушает 4443 (443 занят Nginx Proxy
-    Manager), WireGuard — свой порт на сеть. Если отдавать константы из
-    ALL_PROTOCOLS, клиент подключится не туда.
+    Важно для клиента: у каждой сети свой порт WireGuard (51820 + id). Если
+    отдавать константы из ALL_PROTOCOLS, клиент подключится не туда.
     """
     ports = {
         lst.protocol: lst.port

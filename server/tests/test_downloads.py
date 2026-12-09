@@ -131,7 +131,7 @@ class TestPages:
         assert r.status_code == 200
         assert "/download/latest/windows-setup" in r.text
         assert "/download/latest/windows-msi" not in r.text
-        assert "OpenVPN и SoftEther UDP пока не поддерживаются" in r.text
+        assert "Успешное VPN-соединение" in r.text
         assert "/download/latest/linux-deb" in r.text
         assert "/download/latest/linux-rpm" in r.text
         # версия берётся из свежего файла, а не из CSLVPN_CLIENT_VERSION

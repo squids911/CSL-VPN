@@ -40,7 +40,7 @@
         <input id="invite" placeholder="Код приглашения (альтернатива)" style="max-width:280px">
       </div>
       <p class="hint">Для присоединения к сети нужен <strong>мастер-пароль</strong> (выдаёт администратор)
-         либо персональный код приглашения. Android может подключиться и без установки ПО — по L2TP/IPsec.</p>
+         либо персональный код приглашения. Протокол один — WireGuard, он же даёт «выход в интернет через узел».</p>
       <p id="net-hint" class="muted"></p>
     </section>
 
@@ -54,7 +54,7 @@
         <li>В мастере выберите сеть из выпадающего меню и нажмите «Зарегистрировать и подключиться».</li>
       </ol>
       {% if win and win.version and win.version >= (0, 3, 2) %}
-      <p><strong>Ограничения Windows-службы:</strong> OpenVPN и SoftEther UDP пока не поддерживаются.
+      <p><strong>Ограничения Windows-службы:</strong>
          Успешное VPN-соединение и запуск после перезагрузки для этой версии ещё не проверены.
          При неопределённом состоянии RAS после сбоя может потребоваться ручное восстановление.
          Перед массовой установкой проверьте обновление на отдельном компьютере и сохраните профиль.</p>
@@ -83,10 +83,8 @@ sudo cslvpn setup</pre>
       <ol class="steps">
         <li><strong>WireGuard</strong> (рекомендуется): приложение из Google Play, затем админ выдаёт
             QR-код (панель → Сеть → «Android»).</li>
-        <li><strong>L2TP/IPsec PSK</strong> — без установки ПО: Настройки → Сеть и интернет → VPN → «＋»,
-            тип <em>L2TP/IPsec PSK</em>. Сервер, логин, пароль и PSK выдаёт администратор.</li>
-        <li><strong>OpenVPN</strong> — приложение «OpenVPN for Android», профиль из панели.</li>
-        <li><strong>SSTP</strong> — приложение-клиент SSTP (если UDP/1701 и 51820 блокируются).</li>
+        <li><strong>WireGuard из Google Play</strong> — импорт .conf или QR-код из панели.
+            Других протоколов нет (L2TP/SSTP/OpenVPN удалены).</li>
       </ol>
       <p class="hint">В клиенте CSL-VPN (Windows/Linux) кнопка «Android (QR)» выгружает .conf и текстовые
          параметры для всех протоколов.</p>
@@ -101,7 +99,7 @@ sudo cslvpn setup</pre>
        "device_id":"<hwid>","protocol":"wireguard","token":"<код>"}'</pre>
     </section>
 
-    <footer class="foot">CSL-VPN · {{ domain }} · протоколы: WireGuard, SoftEther SSTP/L2TP</footer>
+    <footer class="foot">CSL-VPN · {{ domain }} · протокол: WireGuard</footer>
   </main>
 </div>
 <script>

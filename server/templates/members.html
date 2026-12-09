@@ -31,7 +31,7 @@
           <td><a href="/members/{{ m.id }}">{{ m.hostname }}</a><br><span class="muted">{{ m.device_os }} {{ m.device_arch }}</span></td>
           <td class="mono">{{ m.vpn_ip }}</td>
           <td>{{ m.network.name }}</td>
-          <td><span class="tag proto">{{ m.protocol.replace('softether-','se-') }}</span></td>
+          <td><span class="tag proto">{{ protocol_labels.get(m.protocol, m.protocol) }}</span></td>
           <td>
             {% if m.status == 'online' %}<span class="dot on"></span>онлайн
             {% elif m.status == 'blocked' %}<span class="dot blocked"></span>заблокирован

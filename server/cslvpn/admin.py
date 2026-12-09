@@ -29,7 +29,7 @@ from .models import (
     User,
     utcnow,
 )
-from .protocols import ALL_PROTOCOLS, NATIVE_PROTOCOLS, PROTOCOL_LABELS, SOFTETHER_PROTOCOLS
+from .protocols import ALL_PROTOCOLS, PROTOCOL_LABELS
 from .security import (
     current_admin,
     make_api_token,
@@ -64,13 +64,12 @@ templates = Jinja2Templates(directory=str(BASE / "templates"))
 templates.env.globals.update(
     protocol_labels=PROTOCOL_LABELS,
     all_protocols=ALL_PROTOCOLS,
-    # Протоколы, доступные при текущем стеке L2TP (нативный L2TP и SoftEther-L2TP
-    # одновременно работать не могут — общий UDP 500/4500)
+    # В продукте остался только WireGuard — в шаблоны уходит один протокол.
     active_protocols={k: v for k, v in ALL_PROTOCOLS.items() if k not in unsupported_protocols()},
     domain=settings.domain,
     client_version=settings.client_version,
-    softether_protocols=SOFTETHER_PROTOCOLS,
-    l2tp_stack=settings.l2tp_stack,
+    softether_protocols={},
+    l2tp_stack="",
     now=utcnow,
 )
 
@@ -326,15 +325,12 @@ def network_detail(
             request, admin, "networks", network=net, members=members, tokens=tokens,
             fixed_port_protocols=FIXED_PORT_PROTOCOLS,
             server_pubkey=keys.public_key,
-            # При включённом SoftEther участникам доступна нижняя половина подсети
-            capacity=ipam.host_capacity(net.cidr, softether=softether_enabled(net)),
+            capacity=ipam.host_capacity(net.cidr),
             ipam_used=len(members), wg_port=next(
                 (l.port for l in net.listeners if l.protocol == "wireguard"), 0
             ),
             listeners=[l for l in net.listeners if l.protocol not in unsupported],
             inactive_listeners=[l for l in net.listeners if l.protocol in unsupported],
-            # В SoftEther PSK общий для узла, в нативном стеке — свой у каждой сети
-            l2tp_psk=net.l2tp_psk if settings.native_l2tp else settings.l2tp_psk,
         ),
     )
 
@@ -398,13 +394,10 @@ def network_delete(
     return _redirect("/networks", msg=f"Сеть «{name}» удалена")
 
 
-# Протоколы, у которых порт уникален для каждой сети (остальные слушают один общий
-# порт узла: SSTP, OpenVPN/1194, SE-UDP/5555, L2TP/1701 — там порт общий).
+# WireGuard — единственный протокол; его порт уникален для каждой сети
+# (базовый 51820 + id сети), поэтому отдельных «портов узла» больше нет.
 PER_NETWORK_PORT_PROTOCOLS = {"wireguard"}
-
-# Порты, привязанные к узлу, а не к сети: SSTP/OpenVPN/SE-UDP/SoftEther-L2TP делят
-# общий SSL/UDP-порт, а нативный L2TP работает поверх общего IKE (UDP 500).
-FIXED_PORT_PROTOCOLS = set(ALL_PROTOCOLS) - PER_NETWORK_PORT_PROTOCOLS
+FIXED_PORT_PROTOCOLS: set[str] = set()
 
 
 def all_protocols_transport(protocol: str) -> str:
@@ -443,9 +436,7 @@ async def network_listeners(
             return _redirect(f"/networks/{net_id}",
                              err=f"Порт для {lst.protocol} должен быть в диапазоне 1–65535")
         new_port = int(raw)
-        # порт может совпадать с другим протоколом, только если это тот же транспорт
-        # (например L2TP через SoftEther и нативный L2TP оба слушают 1701/udp —
-        # фактически его обрабатывает один обработчик на узле)
+        # в WG-only протокол один; проверка оставлена на случай будущих протоколов
         transport = all_protocols_transport(lst.protocol)
         for other in listeners:
             if other.id == lst.id or all_protocols_transport(other.protocol) != transport:
@@ -466,23 +457,12 @@ async def network_listeners(
                     f"общий для узла и не меняется",
             )
         wanted[lst.id] = new_port
-    # Один и тот же порт узла не может обслуживать две сети: сравниваем по
-    # транспорту (L2TP-SoftEther и SSE-UDP оба UDP, но порты разные).
+    # Один и тот же UDP-порт не может обслуживать две сети.
     other_ports = {
         (l.port, all_protocols_transport(l.protocol))
         for l in db.scalars(select(Listener).where(Listener.network_id != net.id))
         if l.enabled and l.protocol in PER_NETWORK_PORT_PROTOCOLS
     }
-    # Нативный L2TP на узле один (общий IKE UDP/500 + один LNS): включать его
-    # одновременно у двух сетей нельзя.
-    l2tp_taken = db.scalar(
-        select(Listener).where(
-            Listener.network_id != net.id,
-            Listener.protocol == "l2tp-ipsec",
-            Listener.enabled.is_(True),
-        )
-    ) is not None
-
     # 2) применяем
     updated = []
     for lst in listeners:
@@ -495,8 +475,6 @@ async def network_listeners(
         if new_port != lst.port:
             updated.append(f"{lst.protocol}={new_port}")
             lst.port = new_port
-        # Протоколы, недоступные при текущем стеке L2TP, в форму не попадают —
-        # тем самым они выключаются при первом же сохранении.
         lst.enabled = bool(form.get(f"enabled_{lst.id}"))
     if not any(lst.enabled for lst in listeners):
         return _redirect(f"/networks/{net_id}", err="Нужно оставить хотя бы один протокол включённым")
@@ -508,12 +486,6 @@ async def network_listeners(
     except Exception as exc:  # noqa: BLE001
         return _redirect(f"/networks/{net_id}", err=f"Сохранено, но конфиг не применён: {exc}")
     msg = "Порты и протоколы обновлены"
-    native = next((l for l in listeners if l.protocol == "l2tp-ipsec" and l.enabled), None)
-    if not settings.native_l2tp:
-        native = None
-    if native and l2tp_taken:
-        msg += (" · внимание: нативный L2TP уже включён у другой сети — на узле один LNS "
-                "(UDP 500/4500/1701), работать будет только один из них")
     return _redirect(f"/networks/{net_id}", msg=msg)
 
 
@@ -906,15 +878,12 @@ def member_reissue(
     member = db.get(Member, member_id)
     if not member:
         raise HTTPException(404)
-    from .crypto import seal, safe_token, wg_generate_keypair, wg_psk
+    from .crypto import seal, wg_generate_keypair, wg_psk
 
     priv, pub = wg_generate_keypair()
     member.wg_public_key = pub
     member.wg_private_key_enc = seal(settings.secret_key, priv, b"wg-private") if settings.store_client_keys else ""
     member.wg_preshared_key = wg_psk()
-    member.se_username = f"u{safe_token(6).lower().replace('-', '')[:8]}"
-    se_pass = safe_token(12)
-    member.se_password = seal(settings.secret_key, se_pass, b"softether")
     member.status = "offline"
     audit(db, actor=admin.username, action="member.reissue", target=member.hostname)
     db.commit()
@@ -922,8 +891,6 @@ def member_reissue(
         "wg_private_key": priv,
         "wg_public_key": pub,
         "wg_preshared_key": member.wg_preshared_key,
-        "se_username": member.se_username,
-        "se_password": se_pass,
     }
     bundle = client_bundle(db, member, secrets_out, protocol=member.protocol)
     return templates.TemplateResponse(

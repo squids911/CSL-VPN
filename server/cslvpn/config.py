@@ -83,17 +83,10 @@ class Settings:
     wg_mode: str = os.getenv("CSLVPN_WG_MODE", "lab")  # lab | real
     wg_interface_prefix: str = os.getenv("CSLVPN_WG_PREFIX", "csl")
     wg_base_port: int = _env_int("CSLVPN_WG_PORT", 51820)
-    softether_mode: str = os.getenv("CSLVPN_SE_MODE", "lab")  # lab | real
-    l2tp_mode: str = os.getenv("CSLVPN_L2TP_MODE", "lab")  # lab | real (xl2tpd + strongSwan)
-    # IPsec PSK. В стеке softether он общий для всего узла (SoftEther держит
-    # один PSK и один IKE-сервер на UDP 500/4500), в стеке native — запасной
-    # для сетей без собственного l2tp_psk. Установщик генерирует случайный.
-    l2tp_psk: str = os.getenv("CSLVPN_L2TP_PSK", "cslvpn-l2tp-psk")
-    # Стек L2TP/IPsec на узле:
-    #   native    — xl2tpd + strongSwan (один LNS, обслуживает одну сеть);
-    #   softether — встроенная функция L2TP/IPsec в SoftEther (любое число сетей).
-    # Оба используют UDP 500/4500, поэтому одновременно работать не могут.
-    l2tp_stack: str = os.getenv("CSLVPN_L2TP_STACK", "softether").strip().lower()
+    # Протоколы, кроме WireGuard (SoftEther SSTP/L2TP/OpenVPN/UDP, нативный
+    # L2TP/IPsec на xl2tpd + strongSwan), удалены из продукта. Переменные
+    # окружения CSLVPN_SE_MODE / CSLVPN_L2TP_* больше не читаются: если они
+    # остались в /etc/cslvpn/server.env, они просто игнорируются.
     # Подсети LAN сервера через запятую: их получают клиенты сетей с allow_lan
     # (маршруты WireGuard и правила firewall). Пусто — определять нечего.
     lan_subnets: str = os.getenv("CSLVPN_LAN_SUBNETS", "")
@@ -103,9 +96,6 @@ class Settings:
     #   0 — маршрутизация без NAT: на шлюзе LAN нужен статический маршрут
     #       в подсети VPN через этот сервер.
     lan_nat: bool = _env_bool("CSLVPN_LAN_NAT", True)
-    # Порт SSTP по умолчанию для новых сетей. TLS панели обслуживает Nginx Proxy
-    # Manager (443/tcp занят им), поэтому SSTP по умолчанию — 4443.
-    sstp_port: int = _env_int("CSLVPN_SSTP_PORT", 4443)
     # Порт панели внутри туннеля: по нему клиент меряет скорость до сервера.
     # Публичный 443 обслуживает Nginx Proxy Manager, а в туннеле панель доступна
     # напрямую (uvicorn слушает 0.0.0.0:<panel_port>).
@@ -114,13 +104,6 @@ class Settings:
     require_master_password: bool = _env_bool("CSLVPN_MASTER_PASSWORD_REQUIRED", True)
     public_network_requests_fallback: bool = _env_bool("CSLVPN_REQUESTS_FALLBACK", False)
     store_client_keys: bool = _env_bool("CSLVPN_STORE_KEYS", True)
-    vpncmd_path: str = os.getenv("CSLVPN_VPNCMD", "/usr/local/libexec/softether/vpncmd/vpncmd")
-    # Пароль администратора SoftEther (пусто — без пароля, как после установки)
-    softether_password: str = os.getenv("CSLVPN_SE_PASSWORD", "")
-    # TLS-сертификат для SSTP/OpenVPN в SoftEther: fullchain и ключ в PEM.
-    # Reconciler загружает их в SoftEther при изменении файлов.
-    se_cert: str = os.getenv("CSLVPN_SE_CERT", "")
-    se_key: str = os.getenv("CSLVPN_SE_KEY", "")
     heartbeat_online_seconds: int = _env_int("CSLVPN_HEARTBEAT_ONLINE", 120)
 
     # --- клиентские сборки ---
@@ -134,8 +117,13 @@ class Settings:
 
     @property
     def native_l2tp(self) -> bool:
-        """True — L2TP/IPsec обслуживает xl2tpd + strongSwan, а не SoftEther."""
-        return self.l2tp_stack == "native"
+        """Совместимость: L2TP в продукте больше нет."""
+        return False
+
+    @property
+    def softether_mode(self) -> str:
+        """Совместимость: SoftEther в продукте больше нет."""
+        return "off"
 
     @property
     def lan_subnet_list(self) -> list[str]:

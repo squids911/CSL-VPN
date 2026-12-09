@@ -26,8 +26,8 @@ async def lifespan(app: FastAPI):
     init_db()
     with SessionLocal() as db:
         bootstrap(db)
-    log.info("CSL-VPN сервер запущен: домен=%s режим_wg=%s режим_se=%s",
-             settings.domain, settings.wg_mode, settings.softether_mode)
+    log.info("CSL-VPN сервер запущен: домен=%s режим_wg=%s протокол=wireguard",
+             settings.domain, settings.wg_mode)
     yield
 
 
@@ -188,5 +188,4 @@ def version() -> dict:
         "version": settings.client_version,
         "domain": settings.domain,
         "protocols": default_protocols(),
-        "l2tp_stack": settings.l2tp_stack,
     }

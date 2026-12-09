@@ -11,7 +11,7 @@
 <section class="cards">
   <div class="card stat"><span>IP-адрес</span><strong class="mono">{{ member.vpn_ip }}</strong><s>{{ member.network.name }}</s></div>
   <div class="card stat"><span>Сеть</span><strong class="mono">{{ member.network.cidr }}</strong><s>шлюз {{ member.network.gateway }}</s></div>
-  <div class="card stat"><span>Протокол по умолчанию</span><strong>{{ member.protocol.replace('softether-','SE ') }}</strong><s>{{ domain }}</s></div>
+  <div class="card stat"><span>Протокол по умолчанию</span><strong>{{ protocol_labels.get(member.protocol, member.protocol) }}</strong><s>{{ domain }}</s></div>
 </section>
 
 <section class="card">
@@ -19,9 +19,6 @@
   <p class="kv"><span>Приватный ключ клиента</span><code class="mono">{{ secrets.wg_private_key }}</code></p>
   <p class="kv"><span>Публичный ключ клиента</span><code class="mono">{{ secrets.wg_public_key }}</code></p>
   <p class="kv"><span>PresharedKey</span><code class="mono">{{ secrets.wg_preshared_key }}</code></p>
-  <h3>Учётная запись SoftEther</h3>
-  <p class="kv"><span>Логин</span><code class="mono">{{ secrets.se_username }}</code></p>
-  <p class="kv"><span>Пароль</span><code class="mono">{{ secrets.se_password }}</code></p>
   <button class="btn" onclick="copyAll()" type="button">Скопировать всё</button>
 </section>
 

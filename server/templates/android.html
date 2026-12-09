@@ -9,12 +9,11 @@
 <section class="card">
   <h2>Как подключить Android</h2>
   <ol class="steps">
-    <li><strong>WireGuard</strong> (рекомендуется): приложение <em>WireGuard</em> из Google Play →
+    <li><strong>WireGuard</strong>: приложение <em>WireGuard</em> из Google Play →
         «＋» → «Сканировать QR-код» — профиль уже содержит ключи и адрес.</li>
-    <li><strong>L2TP/IPsec</strong> (без установки ПО): Настройки Android → Сеть и интернет → VPN →
-        «＋» → тип <em>L2TP/IPsec PSK</em>, параметры ниже.</li>
-    <li><strong>OpenVPN</strong>: приложение <em>OpenVPN for Android</em> + логин/пароль ниже.</li>
-    <li><strong>SSTP</strong>: приложение-клиент SSTP (обход блокировок DPI), параметры ниже.</li>
+    <li><strong>Выход в интернет через узел</strong>: второй профиль (<code>*-internet.conf</code>)
+        с маршрутом 0.0.0.0/0 — импортируется так же и включается отдельно.</li>
+    <li>Других протоколов в продукте нет: только WireGuard.</li>
   </ol>
 </section>
 
@@ -79,7 +78,6 @@
     <h2>QR-код появится здесь</h2>
     <p class="hint">Выберите устройство слева. QR-код содержит приватный ключ WireGuard —
       показывайте его только владельцу устройства.</p>
-    {% if data and data.l2tp_qr_svg %}{{ data.l2tp_qr_svg | safe }}{% endif %}
   </div>
   {% endif %}
 </section>

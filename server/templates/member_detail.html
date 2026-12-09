@@ -11,7 +11,7 @@
   <div class="card stat"><span>IP-адрес</span><strong class="mono">{{ member.vpn_ip }}</strong><s>{{ member.network.cidr }}</s></div>
   <div class="card stat"><span>Статус</span><strong>{{ {'online':'онлайн','offline':'офлайн','blocked':'заблокирован'}.get(member.status) }}</strong><s>{{ member.last_seen_at|ago }}</s></div>
   <div class="card stat"><span>Трафик</span><strong>{{ (member.rx_bytes + member.tx_bytes)|bytes }}</strong><s>↓ {{ member.rx_bytes|bytes }} · ↑ {{ member.tx_bytes|bytes }}</s></div>
-  <div class="card stat"><span>Срок доступа</span><strong>{{ member.expires_at.strftime('%d.%m.%Y') if member.expires_at else 'бессрочно' }}</strong><s>{{ member.protocol.replace('softether-','se-') }}</s></div>
+  <div class="card stat"><span>Срок доступа</span><strong>{{ member.expires_at.strftime('%d.%m.%Y') if member.expires_at else 'бессрочно' }}</strong><s>{{ protocol_labels.get(member.protocol, member.protocol) }}</s></div>
 </section>
 
 <section class="grid-2">
@@ -62,7 +62,6 @@
     <h3>Технические данные</h3>
     <p class="kv"><span>HWID</span><code class="mono">{{ member.device_id or '—' }}</code></p>
     <p class="kv"><span>WireGuard pubkey</span><code class="mono">{{ member.wg_public_key }}</code></p>
-    <p class="kv"><span>SoftEther логин</span><code class="mono">{{ member.se_username }}</code></p>
     <p class="kv"><span>Последний endpoint</span><code class="mono">{{ member.last_endpoint or '—' }}</code></p>
     <p class="hint">{{ sealed_hint }}</p>
   </div>
@@ -91,7 +90,7 @@
 
   <div class="card">
     <h2>Конфигурации клиента</h2>
-    <p class="hint">Готовые профили под каждый включённый в сети протокол. Приватный ключ WireGuard показывается только при создании/перевыпуске — здесь доступны профили с уже установленным секретом только для SoftEther.</p>
+    <p class="hint">Готовые профили WireGuard: сетевой и профиль выхода в интернет (маршрут 0.0.0.0/0). Приватный ключ показывается только при создании или перевыпуске.</p>
     {% for proto, item in bundle.configs.items() %}
       <details class="cfg" {% if loop.first %}open{% endif %}>
         <summary><strong>{{ protocol_labels.get(proto, proto) }}</strong> <span class="muted">{{ item.description }}</span></summary>

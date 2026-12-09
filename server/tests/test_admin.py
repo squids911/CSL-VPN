@@ -208,18 +208,19 @@ class TestMasterPasswordAdmin:
         net = db.scalar(select(Network).where(Network.name == "Сеть-с-паролем"))
         assert net.master_password_hash
         protos = {l.protocol for l in db.scalars(select(Listener).where(Listener.network_id == net.id))}
-        assert protos == {"wireguard", "softether-sstp"}
+        # WireGuard-only: лишние протоколы из формы не создаются
+        assert protos == {"wireguard"}
 
-    def test_create_network_drops_l2tp_of_inactive_stack(self, admin_client, csrf, db):
-        """Стек SoftEther: нативный L2TP из формы молча убирается (UDP 500/4500 общий)."""
+    def test_create_network_drops_foreign_protocols(self, admin_client, csrf, db):
+        """Старая форма с L2TP/SSTP: в сети остаётся только WireGuard."""
         r = admin_client.post("/networks", data={
-            "name": "Стек-SoftEther", "cidr": "10.237.0.0/24", "csrf": csrf,
+            "name": "Только-WG-форма", "cidr": "10.237.0.0/24", "csrf": csrf,
             "protocols": ["wireguard", "softether-l2tp", "l2tp-ipsec"],
         }, follow_redirects=False)
         assert r.status_code == 303
-        net = db.scalar(select(Network).where(Network.name == "Стек-SoftEther"))
+        net = db.scalar(select(Network).where(Network.name == "Только-WG-форма"))
         protos = {l.protocol for l in db.scalars(select(Listener).where(Listener.network_id == net.id))}
-        assert protos == {"wireguard", "softether-l2tp"}
+        assert protos == {"wireguard"}
 
     def test_csrf_required_for_password_change(self, admin_client, db):
         net = create_network(db, name="CSRF-пароль", cidr="10.244.0.0/24", admin="test")
@@ -261,27 +262,25 @@ class TestListenerPorts:
         db.expire_all()
         assert db.get(Listener, wg.id).port == 52010
 
-    def test_shared_port_change_rejected(self, admin_client, csrf, db):
-        """Порт SSTP общий для узла (его проксирует NPM) — менять из панели нельзя."""
-        net = create_network(db, name="Порты-SSTP", cidr="10.253.0.0/24", admin="test")
-        sstp = db.scalar(select(Listener).where(
-            Listener.network_id == net.id, Listener.protocol == "softether-sstp"))
-        data = {"csrf": csrf}
-        for lst in db.scalars(select(Listener).where(Listener.network_id == net.id)):
-            data[f"port_{lst.id}"] = str(lst.port)
-            data[f"enabled_{lst.id}"] = "on"
-        data[f"port_{sstp.id}"] = "992"
-        r = admin_client.post(f"/networks/{net.id}/listeners", data=data, follow_redirects=False)
+    def test_duplicate_port_between_networks_rejected(self, admin_client, csrf, db):
+        """Один UDP-порт WireGuard не может обслуживать две сети."""
+        a = create_network(db, name="Порты-А", cidr="10.232.0.0/24", admin="test")
+        b = create_network(db, name="Порты-Б", cidr="10.234.0.0/24", admin="test")
+        wg_b = db.scalar(select(Listener).where(
+            Listener.network_id == b.id, Listener.protocol == "wireguard"))
+        wg_a = db.scalar(select(Listener).where(
+            Listener.network_id == a.id, Listener.protocol == "wireguard"))
+        data = {"csrf": csrf, f"port_{wg_a.id}": str(wg_a.port), f"enabled_{wg_a.id}": "on",
+                f"port_{wg_b.id}": str(wg_a.port), f"enabled_{wg_b.id}": "on"}
+        r = admin_client.post(f"/networks/{b.id}/listeners", data=data, follow_redirects=False)
         assert "err=" in r.headers["location"]
-        db.expire_all()
-        assert db.get(Listener, sstp.id).port != 992
 
-    def test_sstp_default_port_is_4443(self, db):
-        """443/tcp занят Nginx Proxy Manager → SSTP по умолчанию 4443."""
+    def test_default_wireguard_port_scheme(self, db):
+        """Порт WireGuard = 51820 + id сети (у каждой сети свой)."""
         net = create_network(db, name="Порты-дефолт", cidr="10.254.0.0/24", admin="test")
-        sstp = db.scalar(select(Listener).where(
-            Listener.network_id == net.id, Listener.protocol == "softether-sstp"))
-        assert sstp.port == 4443
+        wg = db.scalar(select(Listener).where(
+            Listener.network_id == net.id, Listener.protocol == "wireguard"))
+        assert wg.port == 51820 + net.id
 
     def test_invalid_port_rejected(self, admin_client, csrf, db):
         net = create_network(db, name="Порты-ошибка", cidr="10.248.0.0/24", admin="test")
@@ -291,16 +290,11 @@ class TestListenerPorts:
                                     f"enabled_{lst.id}": "on"}, follow_redirects=False)
         assert "err=" in r.headers["location"]
 
-    def test_tcp_port_conflict_rejected(self, admin_client, csrf, db):
+    def test_reserved_ssh_port_rejected(self, admin_client, csrf, db):
         net = create_network(db, name="Порты-конфликт", cidr="10.249.0.0/24", admin="test")
-        data = {"csrf": csrf}
-        for l in db.scalars(select(Listener).where(Listener.network_id == net.id)):
-            data[f"port_{l.id}"] = str(l.port)
-            data[f"enabled_{l.id}"] = "on"
-        # «softether-udp» — UDP; ставим ему порт SSH
-        udp = db.scalar(select(Listener).where(Listener.network_id == net.id,
-                                              Listener.protocol == "softether-udp"))
-        data[f"port_{udp.id}"] = "22"
+        wg = db.scalar(select(Listener).where(
+            Listener.network_id == net.id, Listener.protocol == "wireguard"))
+        data = {"csrf": csrf, f"port_{wg.id}": "22", f"enabled_{wg.id}": "on"}
         r = admin_client.post(f"/networks/{net.id}/listeners", data=data, follow_redirects=False)
         assert "err=" in r.headers["location"]
 

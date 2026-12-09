@@ -42,7 +42,7 @@
     {% if error %}<div class="flash err">{{ error }}</div>{% endif %}
     <div id="form-error" class="flash err" hidden></div>
     {% block content %}{% endblock %}
-    <footer class="foot">CSL-VPN · WireGuard + SoftEther · {{ now().strftime('%d.%m.%Y %H:%M') }} UTC</footer>
+    <footer class="foot">CSL-VPN · WireGuard · {{ now().strftime('%d.%m.%Y %H:%M') }} UTC</footer>
   </main>
 </div>
 <script src="/static/app.js"></script>

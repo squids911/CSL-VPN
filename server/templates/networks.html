@@ -17,7 +17,7 @@
           </td>
           <td class="mono">{{ net.cidr }}</td>
           <td class="mono">{{ net.gateway }}</td>
-          <td>{% for l in net.listeners %}<span class="tag proto">{{ l.protocol.replace('softether-','se-') }}:{{ l.port }}</span>{% endfor %}</td>
+          <td>{% for l in net.listeners %}<span class="tag proto">{{ protocol_labels.get(l.protocol, l.protocol) }}:{{ l.port }}</span>{% endfor %}</td>
           <td>{{ member_count(net) }} <span class="muted">/ онлайн {{ members_online(net) }}</span></td>
         </tr>
       {% else %}

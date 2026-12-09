@@ -8,7 +8,7 @@ from cslvpn.service import client_bundle, create_member, create_network
 def _net(db):
     net = db.scalar(select(Network).where(Network.name == "EXIT-сеть"))
     if not net:
-        net = create_network(db, name="EXIT-сеть", cidr="10.211.0.0/24",
+        net = create_network(db, name="EXIT-сеть", cidr="10.242.0.0/24",
                              master_password="EXIT-PASS-2026", admin="test")
     return net
 
