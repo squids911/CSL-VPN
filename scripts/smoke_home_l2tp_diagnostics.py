@@ -237,7 +237,9 @@ def main(argv=None):
     print(f'::notice::HOME NAT-T AssumeUDPEncapsulationContextOnSendRule={bit}', flush=True)
     try:
         records = _read_events(_windows_imports(), limit)
-    except (OSError, ValueError, AttributeError, NotImplementedError):
+    except (OSError, ValueError, AttributeError, NotImplementedError) as error:
+        code = getattr(error, 'winerror', None)
+        print(f'::notice::HOME event log read failed; win32={code if type(code) is int else "unknown"}', flush=True)
         # Reading the log can require rights or the log can be disabled. Never
         # claim anything about L2TP on this path.
         print('::error::HOME Application event log unreadable; no L2TP conclusion', flush=True)
