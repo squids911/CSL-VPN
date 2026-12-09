@@ -3,24 +3,25 @@
 Event log: Windows writes RasClient events (e.g. 20222 dial attempt, 20227
 failed dial with a numeric error code). Only the source, event id, level and the
 numeric error code are summarized; messages, user names, connection names,
-addresses and GUIDs are dropped before output. Event log reading can fail for
-permissions - that is reported as a fixed category, not as an L2TP diagnosis.
+addresses and GUIDs are dropped before output. The history is read with
+``wevtutil qe ... /f:xml`` and the XML is parsed in-process. Reading can fail for
+permissions or when the log is disabled - that stays a fixed category and is
+never an L2TP diagnosis.
 
 Host state: the configuration bit ``AssumeUDPEncapsulationContextOnSendRule``
 under ``HKLM\\SYSTEM\\CurrentControlSet\\Services\\PolicyAgent`` is read with a
 plain query (no create, no write). It is 0/absent by default; 1 allows a server
-behind NAT, 2 allows client and server behind NAT. This value is reported, never
+behind NAT, 2 allows client and server behind NAT. The value is reported, never
 changed, because changing it needs administrator rights and a reboot.
 
-Nothing here proves a handshake, a route or working traffic.
+This script does not dial. Nothing here proves a handshake, a route or traffic.
 """
 from __future__ import annotations
 
-import ctypes
 import os
+import subprocess
 import sys
 
-_EVENT_LOG_QUERY = 0x0004  # EVENT_LOG_BACKWARDS_READ | EVENT_LOG_SEQUENTIAL_READ
 _CHANNEL = 'Application'
 _SOURCE = 'RasClient'
 # Fixed ids only; 20222 attempt, 20227 failure. Everything else is `other`.
@@ -43,25 +44,15 @@ _HINT = {
     13801: 'IPsec authentication failure (PSK mismatch)',
 }
 _MAX_RECORDS = 2000
-_MAX_STRING = 4096
+_MAX_PAYLOAD = 8 << 20
 
 
 class _LogError(OSError):
-    """Read failure with an optional Win32 error number for the fixed log line."""
+    """Read failure with an optional exit/error code for the fixed log line."""
 
     def __init__(self, message, win32=None):
         super().__init__(message)
         self.win32 = win32
-
-
-class _EventRecord(ctypes.Structure):
-    _fields_ = [('EventID', ctypes.c_ulong), ('Level', ctypes.c_ubyte),
-                ('Reserved', ctypes.c_ubyte), ('Reserved2', ctypes.c_ushort),
-                ('TimeCreated', ctypes.c_ulonglong), ('RecordId', ctypes.c_ulong),
-                ('ProviderId', ctypes.c_ubyte * 16), ('Channel', ctypes.c_char * 16),
-                ('Computer', ctypes.c_char * 17), ('UserId', ctypes.c_ubyte * 16),
-                ('Version', ctypes.c_uint), ('Properties', ctypes.c_void_p),
-                ('PropertyCount', ctypes.c_uint)]
 
 
 def summarize_record(event_id, level, strings):
@@ -134,95 +125,91 @@ def read_host_bit(read_value=None):
     return 'other'
 
 
-def _wide(pointer, length):
-    """Copy at most `length` wide characters; control characters are replaced."""
-    if not pointer or type(length) is not int or not 0 < length <= _MAX_STRING:
-        raise ValueError('invalid wide string')
-    text = ctypes.wstring_at(pointer, length)
-    return ''.join(ch if ch.isprintable() else ' ' for ch in text).strip()
+def _local(tag):
+    if type(tag) is not str or not tag:
+        raise ValueError('invalid tag')
+    return tag.rsplit('}', 1)[-1]
 
 
-class _Variant(ctypes.Structure):
-    # Layout of EVT_VARIANT: type, reserved, then an 8-byte aligned union.
-    _fields_ = [('type', ctypes.c_ulong), ('reserved', ctypes.c_ulong),
-                ('value', ctypes.c_void_p)]
+def _clean(text):
+    return ''.join(' ' if not ch.isprintable() else ch for ch in text).strip()
 
 
-def _record_strings(buffer, record, max_strings=8):
-    """Copy the record's string substitutions; arrays and other types are skipped."""
-    if type(max_strings) is not int or not 0 < max_strings <= 32:
-        raise ValueError('invalid string limit')
-    if not record.Properties or not 0 < record.PropertyCount <= max_strings * 4:
+def parse_query_xml(payload, limit=_MAX_RECORDS):
+    """Parse wevtutil `/f:xml` output into (event id, level, strings) tuples.
+
+    Only System/EventID, System/Level and the EventData string values are kept.
+    Events of other ids are dropped; at most `limit` records are returned.
+    """
+    if type(payload) is not bytes or type(limit) is not int or not 0 < limit <= _MAX_RECORDS:
+        raise ValueError('invalid payload')
+    import xml.etree.ElementTree as ET
+    text = payload.lstrip(b'\xef\xbb\xbf').strip()
+    # wevtutil may print an XML declaration before the first element; the
+    # declaration is only legal at the very start of a document.
+    while text.startswith(b'<?xml'):
+        end = text.find(b'?>')
+        if end < 0:
+            raise ValueError('payload is not XML')
+        text = text[end + 2:].lstrip()
+    if not text:
         return ()
-    base = record.Properties - ctypes.addressof(buffer)
-    size = ctypes.sizeof(_Variant)
-    if base < 0 or base + size * record.PropertyCount > len(buffer):
-        raise ValueError('variant array outside buffer')
-    strings = []
-    for index in range(record.PropertyCount):
-        variant = _Variant.from_buffer(buffer, base + index * size)
-        if variant.type != 1:  # EVT_VARIANT_TYPE_STRING only
+    if len(text) > _MAX_PAYLOAD:
+        raise ValueError('payload too large')
+    try:
+        root = ET.fromstring(b'<Events>' + text + b'</Events>')
+    except ET.ParseError:
+        raise ValueError('payload is not XML') from None
+    records = []
+    for event in root:
+        if _local(event.tag) != 'Event':
             continue
-        strings.append(_wide(variant.value, _MAX_STRING))
-        if len(strings) >= max_strings:
+        event_id = level = 0
+        strings = ()
+        for section in event:
+            name = _local(section.tag)
+            if name == 'System':
+                for field in section:
+                    field_name = _local(field.tag)
+                    value = (field.text or '').strip()
+                    if not value.isdigit() or len(value) > 10:
+                        continue
+                    if field_name == 'EventID':
+                        event_id = int(value, 10)
+                    elif field_name == 'Level':
+                        level = int(value, 10)
+            elif name == 'EventData':
+                strings = tuple(_clean(item.text or '') for item in section
+                                if _local(item.tag) == 'Data')[:8]
+        if event_id not in (_DIAL, _FAILED, 20221, 20226):
+            continue
+        records.append((event_id, level, strings))
+        if len(records) >= limit:
             break
-    return tuple(strings)
+    return tuple(records)
 
 
-def _read_events(imports, limit, max_size=1 << 22):
-    """Read up to `limit` Application records with the legacy Event Logging API."""
+def _run_wevtutil(args, max_bytes=_MAX_PAYLOAD):
+    """Run wevtutil without a shell; stdout is bounded and never printed."""
+    completed = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                               timeout=60, check=False)
+    if completed.returncode != 0:
+        raise _LogError('event log query failed', completed.returncode)
+    if not isinstance(completed.stdout, bytes):
+        raise _LogError('event log output unusable')
+    if len(completed.stdout) > max_bytes:
+        raise _LogError('event log output too large')
+    return completed.stdout
+
+
+def _query_events(run, limit):
+    """Ask wevtutil for recent RasClient records; only stdout is interpreted."""
     if type(limit) is not int or not 0 < limit <= _MAX_RECORDS:
         raise ValueError('invalid record limit')
-    handle = imports['OpenEventLogW'](None, _CHANNEL)
-    if not handle:
-        raise _LogError('event log unavailable', imports['GetLastError']())
-    try:
-        size = 4096
-        while True:
-            buffer = ctypes.create_string_buffer(size)
-            used = ctypes.c_ulong()
-            need = ctypes.c_ulong()
-            if imports['ReadEventLogW'](handle, _EVENT_LOG_QUERY, 0, buffer, size,
-                                        ctypes.byref(used), ctypes.byref(need)):
-                break
-            error = imports['GetLastError']()
-            if error != 122:  # ERROR_INSUFFICIENT_BUFFER
-                raise _LogError('event log read failed', error)
-            if size >= max_size:
-                raise _LogError('event log too large')
-            size = min(max(need.value, size * 2), max_size)
-        records = []
-        offset = 0
-        while offset + 4 <= used.value and len(records) < limit:
-            length = ctypes.c_ulong.from_buffer(buffer, offset).value
-            if length < ctypes.sizeof(_EventRecord) or offset + length > used.value:
-                break
-            record = _EventRecord.from_buffer(buffer, offset)
-            if record.EventID in (_DIAL, _FAILED, 20221, 20226):
-                records.append((int(record.EventID), int(record.Level),
-                                _record_strings(buffer, record)))
-            offset += length
-        return tuple(records)
-    finally:
-        imports['CloseEventLog'](handle)
-
-
-def _windows_imports():
-    from ctypes import wintypes
-    advapi32 = ctypes.WinDLL('advapi32')
-    kernel32 = ctypes.WinDLL('kernel32')
-    advapi32.OpenEventLogW.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR)
-    advapi32.OpenEventLogW.restype = wintypes.HANDLE
-    advapi32.ReadEventLogW.argtypes = (wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD,
-                                       ctypes.c_void_p, wintypes.DWORD,
-                                       ctypes.POINTER(wintypes.DWORD),
-                                       ctypes.POINTER(wintypes.DWORD))
-    advapi32.ReadEventLogW.restype = wintypes.BOOL
-    advapi32.CloseEventLog.argtypes = (wintypes.HANDLE,)
-    advapi32.CloseEventLog.restype = wintypes.BOOL
-    kernel32.GetLastError.restype = wintypes.DWORD
-    return {'OpenEventLogW': advapi32.OpenEventLogW, 'ReadEventLogW': advapi32.ReadEventLogW,
-            'CloseEventLog': advapi32.CloseEventLog, 'GetLastError': kernel32.GetLastError}
+    query = "*[System[Provider[@Name='" + _SOURCE + "']]]"
+    result = run(['wevtutil', 'qe', _CHANNEL, '/q:' + query, '/rd:true',
+                  '/c:' + str(limit), '/f:xml'], _MAX_PAYLOAD)
+    return parse_query_xml(result, limit)
 
 
 def main(argv=None):
@@ -245,23 +232,26 @@ def main(argv=None):
     bit = read_host_bit()
     print(f'::notice::HOME NAT-T AssumeUDPEncapsulationContextOnSendRule={bit}', flush=True)
     try:
-        records = _read_events(_windows_imports(), limit)
-    except (OSError, ValueError, AttributeError, NotImplementedError) as error:
-        code = getattr(error, 'win32', None) or getattr(error, 'winerror', None)
-        print(f'::notice::HOME event log read failed; win32={code if type(code) is int else "unknown"}', flush=True)
-        # Reading the log can require rights or the log can be disabled. Never
-        # claim anything about L2TP on this path, and do not fail the job.
+        records = _query_events(_run_wevtutil, limit)
+    except (OSError, ValueError, AttributeError, NotImplementedError,
+            subprocess.SubprocessError) as error:
+        code = getattr(error, 'win32', None)
+        print(f'::notice::HOME event log query failed; code={code if type(code) is int else "unknown"}',
+              flush=True)
+        # Reading can require rights or the log can be disabled. Never claim
+        # anything about L2TP on this path, and do not fail the job.
         print('::warning::HOME Application event log unreadable; no L2TP conclusion', flush=True)
         return 1
     try:
         summary = summarize_events(records)
     except ValueError:
-        print('::error::HOME event records not understood; no L2TP conclusion', flush=True)
+        print('::warning::HOME event records not understood; no L2TP conclusion', flush=True)
         return 1
     text = ','.join(f'{key}:{count}' for key, count in summary) or 'none'
     print(f'::notice::HOME RasClient history: scanned={len(records)}; {text}', flush=True)
-    hints = sorted({_HINT[int(key.split('code=')[-1])] for key, _ in summary
-                    if key.split('code=')[-1].isdigit() and int(key.split('code=')[-1]) in _HINT})
+    hints = sorted({_HINT[int(key.rsplit('code=', 1)[-1])] for key, _ in summary
+                    if key.rsplit('code=', 1)[-1].isdigit()
+                    and int(key.rsplit('code=', 1)[-1]) in _HINT})
     for hint in hints:
         print(f'::warning::RasClient history contains code meaning: {hint}', flush=True)
     print('::warning::Event history only; no dial, handshake or traffic was attempted.', flush=True)

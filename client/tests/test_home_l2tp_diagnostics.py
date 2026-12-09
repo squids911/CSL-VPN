@@ -80,9 +80,9 @@ def test_unreadable_log_never_claims_a_cause(monkeypatch, capsys):
     monkeypatch.setattr(mod, 'os', SimpleNamespace(name='nt'))
     monkeypatch.setattr(mod, 'read_host_bit', lambda: 'absent(0)')
 
-    def broken():
+    def broken(args, max_bytes=0):
         raise OSError('private-path')
-    monkeypatch.setattr(mod, '_windows_imports', broken)
+    monkeypatch.setattr(mod, '_run_wevtutil', broken)
     assert mod.main([]) == 1
     out = capsys.readouterr().out
     assert 'no L2TP conclusion' in out and 'private-path' not in out
@@ -92,3 +92,58 @@ def test_log_error_keeps_win32_number_only():
     error = mod._LogError('event log unavailable', 5)
     assert error.win32 == 5 and str(error) == 'event log unavailable'
     assert mod._LogError('x').win32 is None
+
+
+def _xml(rows, extra=''):
+    body = ''.join(
+        f'<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event"><System>'
+        f'<Provider Name="RasClient"/><EventID Qualifiers="0">{event_id}</EventID>'
+        f'<Level>{level}</Level>'
+        f'<Computer>private-host</Computer></System>'
+        f'<EventData><Data>private-guid</Data><Data>private-user</Data>'
+        f'<Data>private-network</Data>'
+        + ''.join(f'<Data>{value}</Data>' for value in values) +
+        f'</EventData></Event>' for event_id, level, values in rows)
+    return ('<?xml version="1.0" encoding="utf-8"?>' + body + extra).encode('utf-8')
+
+
+def test_xml_parsing_keeps_only_ids_and_strings_of_known_events():
+    payload = _xml([(20227, 2, ['789']), (12345, 4, ['1'])])
+    assert mod.parse_query_xml(payload) == ((20227, 2, ('private-guid', 'private-user',
+                                                       'private-network', '789')),)
+
+
+def test_xml_parsing_rejects_malformed_oversized_or_empty():
+    assert mod.parse_query_xml(b'   ') == ()
+    with pytest.raises(ValueError):
+        mod.parse_query_xml(b'<Event><System>')
+    with pytest.raises(ValueError):
+        mod.parse_query_xml(_xml([(20227, 2, ['789'])]), 0)
+    with pytest.raises(ValueError):
+        mod.parse_query_xml(b'x' * ((8 << 20) + 1))
+
+
+def test_xml_limit_stops_early():
+    payload = _xml([(20227, 2, ['691'])] * 3)
+    assert len(mod.parse_query_xml(payload, 2)) == 2
+
+
+def test_query_uses_fixed_arguments_without_shell():
+    seen = {}
+
+    def run(args, max_bytes=0):
+        seen['args'] = args
+        return _xml([(20227, 2, ['809'])])
+
+    assert mod._query_events(run, 100) == ((20227, 2, ('private-guid', 'private-user',
+                                                       'private-network', '809')),)
+    assert seen['args'][:2] == ['wevtutil', 'qe']
+    assert 'RasClient' in seen['args'][3] and seen['args'][-1] == '/f:xml'
+
+
+def test_failed_query_reports_fixed_code_only():
+    def run(args, max_bytes=0):
+        raise mod._LogError('event log query failed', 5)
+    with pytest.raises(mod._LogError) as info:
+        mod._query_events(run, 10)
+    assert info.value.win32 == 5
