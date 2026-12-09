@@ -99,3 +99,22 @@ def test_exit_nat_respects_node_switch_off(db):
                     enabled=True, allow_internet=False))
     db.commit()
     assert net.cidr not in exit_node_segments(db)
+
+
+def test_exit_nodes_default_to_server_without_rows(client, db):
+    """Даже без записей ExitNode клиент получает узел — сам сервер."""
+    net = _net(db)
+    for node in db.scalars(select(ExitNode)):
+        db.delete(node)
+    db.commit()
+    r = client.post("/api/v1/enroll", json={
+        "network_slug": net.slug, "hostname": "exit-default", "device_id": "HWID-EXIT-DEF",
+        "master_password": "EXIT-PASS-2026"})
+    assert r.status_code == 200, r.text
+    token = r.json()["agent_token"]
+    got = client.get("/api/v1/exit-nodes", headers={"Authorization": f"Bearer {token}"})
+    assert got.status_code == 200
+    items = got.json()
+    assert len(items) == 1
+    assert items[0]["port"] == 51820 + net.id
+    assert items[0]["host"]

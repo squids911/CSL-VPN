@@ -590,6 +590,22 @@ def exit_nodes(subject: str = Depends(client_agent_auth), db: Session = Depends(
                 description=node.description,
             )
         )
+    if not out:
+        # Узел выхода по умолчанию — сам сервер: функция работает «из коробки»,
+        # без предварительной записи в панели. Порт — порт сети устройства.
+        member = _member_from_subject(db, subject)
+        port = next((l.port for l in member.network.listeners
+                     if l.protocol == "wireguard" and l.enabled), None)
+        out.append(
+            ExitNodeOut(
+                slug="server",
+                name=f"{host} (сервер)",
+                host=host,
+                port=port or settings.wg_base_port,
+                dns=member.network.dns_servers,
+                description="Основной узел: весь трафик уходит через сервер CSL-VPN",
+            )
+        )
     return out
 
 
