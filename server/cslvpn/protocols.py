@@ -953,6 +953,11 @@ class NativeL2TPAdapter:
             f"conn cslvpn-{self.slug}\n"
             "    keyexchange=ikev1\n"
             "    authby=secret\n"
+            # Windows предлагает DH2/DH14 и 3DES или AES-CBC со SHA-1/SHA-2.
+            # strongSwan 6 по умолчанию эти наборы не предлагает, поэтому
+            # перечисляем явно, иначе Windows получит NO_PROPOSAL_CHOSEN (789).
+            "    ike=aes256-sha256-modp2048,aes128-sha1-modp1024,3des-sha1-modp1024\n"
+            "    esp=aes256-sha256,aes128-sha1,3des-sha1\n"
             "    left=%defaultroute\n"
             f"    leftid={settings.domain}\n"
             f"    leftsubnet={cidr}\n"
