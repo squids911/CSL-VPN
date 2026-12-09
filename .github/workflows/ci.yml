@@ -330,7 +330,9 @@ jobs:
 
       - name: Проверка защиты зависимостей на тестовых файлах
         shell: pwsh
-        run: ./scripts/smoke-windows-deps.ps1
+        run: |
+          try { ./scripts/smoke-windows-deps.ps1 }
+          catch { Write-Host ("::error::Dependency smoke: " + $_.Exception.Message); throw }
 
       - name: Диагностика окружения
         shell: pwsh
