@@ -27,6 +27,12 @@ _SOURCE = 'RasClient'
 # Fixed ids only; 20222 attempt, 20227 failure. Everything else is `other`.
 _DIAL = 20222
 _FAILED = 20227
+# RasClient stages: 20221 start, 20223/20224 link up, 20226 terminated.
+_START = 20221
+_LINK = 20223
+_LINK_USER = 20224
+_ENDED = 20226
+_STAGES = (_START, _DIAL, _LINK, _LINK_USER, _ENDED, _FAILED, 20220)
 _LEVELS = {1: 'critical', 2: 'error', 3: 'warning', 4: 'information', 5: 'verbose'}
 _KNOWN_CODES = frozenset((0, 691, 720, 721, 722, 723, 726, 728, 741, 742, 757, 766, 768, 769,
                           781, 786, 787, 788, 789, 790, 791, 792, 793, 794, 795, 796, 797, 798,
@@ -61,7 +67,7 @@ def summarize_record(event_id, level, strings):
         raise ValueError('invalid event record')
     level_name = _LEVELS.get(level, 'other')
     code = None
-    if event_id == _FAILED and strings and type(strings[-1]) is str:
+    if event_id in (_FAILED, _ENDED) and strings and type(strings[-1]) is str:
         try:
             value = int(strings[-1].strip(), 10)
         except (TypeError, ValueError):
@@ -72,10 +78,16 @@ def summarize_record(event_id, level, strings):
         kind = 'dial-attempt'
     elif event_id == _FAILED:
         kind = 'dial-failed' if code is not None else 'dial-failed-unparsed'
-    elif event_id == 20221:
-        kind = 'connection-state'
-    elif event_id == 20226:
+    elif event_id == _START:
+        kind = 'dial-start'
+    elif event_id == _LINK:
         kind = 'link-established'
+    elif event_id == _LINK_USER:
+        kind = 'link-established-user'
+    elif event_id == _ENDED:
+        kind = 'terminated' if code is not None else 'terminated-unparsed'
+    elif event_id == 20220:
+        kind = 'establishment-error'
     else:
         kind = 'other'
     if code is None:
@@ -181,7 +193,7 @@ def parse_query_xml(payload, limit=_MAX_RECORDS):
             elif name == 'EventData':
                 strings = tuple(_clean(item.text or '') for item in section
                                 if _local(item.tag) == 'Data')[:8]
-        if event_id not in (_DIAL, _FAILED, 20221, 20226):
+        if event_id not in _STAGES:
             continue
         records.append((event_id, level, strings))
         if len(records) >= limit:

@@ -26,7 +26,14 @@ def test_unknown_and_unparsed_codes_are_not_echoed():
 
 def test_other_ids_and_levels_are_mapped_to_fixed_names():
     assert mod.summarize_record(12345, 9, ()) == ('other', 'other', 'unknown')
-    assert mod.summarize_record(20226, 3, ()) == ('link-established', 'warning', 'unknown')
+    assert mod.summarize_record(20221, 4, ()) == ('dial-start', 'information', 'unknown')
+    assert mod.summarize_record(20223, 4, ()) == ('link-established', 'information', 'unknown')
+    assert mod.summarize_record(20224, 4, ()) == ('link-established-user', 'information', 'unknown')
+
+
+def test_termination_reason_is_a_separate_stage_from_failure():
+    assert mod.summarize_record(20226, 2, ('a', 'b', 'c', '829')) == ('terminated', 'error', '829')
+    assert mod.summarize_record(20226, 2, ('a', 'b', 'c')) == ('terminated-unparsed', 'error', 'unknown')
 
 
 def test_invalid_records_are_rejected():
