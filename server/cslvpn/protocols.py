@@ -1063,12 +1063,53 @@ class NativeL2TPAdapter:
                 "нет команды ipsec: установлен strongswan-swanctl вместо strongswan-starter. "
                 "Выполните: apt-get install -y strongswan-starter && systemctl restart strongswan-starter"
             )
+        # xl2tpd не умеет include: мастер-файл собирается из фрагментов сетей.
+        # Без секции [lns default] xl2tpd слушает 1701, но не принимает туннели.
+        self._assemble_xl2tpd(files.get("xl2tpd"))
         for cmd in (["ipsec", "reload"], ["systemctl", "restart", "xl2tpd"]):
             res = subprocess.run(cmd, capture_output=True, text=True, check=False)
             if res.returncode != 0:
                 raise ProtocolError(f"{' '.join(cmd)}: {res.stderr.strip() or res.stdout.strip()}")
 
     # ---------------- клиентская сторона ---------------- #
+    def _assemble_xl2tpd(self, fragment: "RenderedConfig | None") -> None:
+        """Собирает /etc/xl2tpd/xl2tpd.conf: [global] + [lns default] из фрагмента сети.
+
+        xl2tpd не поддерживает include, поэтому мастер-файл приходится собирать.
+        На узле допустим один LNS: [global] берём наш, [lns default] — из фрагмента.
+        """
+        src = Path(f"/etc/xl2tpd/cslvpn.d/{self.slug}.conf")
+        if fragment is None or not src.exists():
+            return
+        kept: list[str] = []
+        in_global = False
+        for line in src.read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            if stripped.startswith("[global]"):
+                in_global = True
+                continue
+            if in_global:
+                if not stripped.startswith("["):
+                    continue
+                in_global = False
+            if stripped.startswith("# Сгенерировано") or stripped.startswith("; "):
+                continue
+            kept.append(line)
+        body = "\n".join(kept).strip()
+        main = (
+            "; # cslvpn managed — файл пересобирается CSL-VPN, правки вручную будут потеряны\n"
+            "[global]\n"
+            "port = 1701\n"
+            "access control = no\n"
+            + (body + "\n" if body else "")
+        )
+        target = Path("/etc/xl2tpd/xl2tpd.conf")
+        try:
+            target.write_text(main, encoding="utf-8")
+            target.chmod(0o600)
+        except OSError as exc:
+            raise ProtocolError(f"Не удалось записать {target}: {exc}") from exc
+
     def render_client_profile(
         self, *, host: str, username: str, password: str, psk: str, network_name: str = ""
     ) -> str:
