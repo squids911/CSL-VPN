@@ -161,7 +161,7 @@ class ServerApi:
         )
 
     def android_provisioning(self, token: str) -> dict:
-        """Параметры для Android-мастера: профили, QR, L2TP PSK."""
+        """Параметры для Android-мастера: профиль WireGuard и QR-код."""
         return self._request("GET", "/api/v1/android/provisioning", token=token)
 
     def heartbeat(self, token: str, member_id: int, rx: int, tx: int,

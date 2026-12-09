@@ -22,8 +22,10 @@ from .settings import PROTOCOLS
 APP_SETTINGS = frozenset({'auto_connect', 'auto_reconnect'})
 # Protocol v1 wire-format assignments: append new bits only, never reorder or
 # reuse. GUI and service can be on different versions during an upgrade.
-PROTOCOL_BITS = {'wireguard': 1, 'softether-sstp': 2, 'softether-l2tp': 4,
-                 'l2tp-ipsec': 8, 'softether-openvpn': 16, 'softether-udp': 32}
+# Биты 2..32 остаются зарезервированными за удалёнными протоколами
+# (SSTP/L2TP/OpenVPN/SoftEther): их нельзя выдавать другим значениям, иначе
+# старый GUI после обновления прочитает чужой протокол как свой.
+PROTOCOL_BITS = {'wireguard': 1}
 _NETWORK_ID = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?\Z')
 
 

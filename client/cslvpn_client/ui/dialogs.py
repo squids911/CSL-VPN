@@ -22,7 +22,7 @@ from ..service_pipe import get_service_preferences, set_service_preferences
 from ..logs import LEVEL_NAMES
 from ..tunnel import (WIREGUARD_WINDOWS_URL, dry_run, hidden_subprocess_kwargs,
                       is_admin, platform_banner,
-                      protocol_label, softether_vpncmd, wireguard_exe)
+                      protocol_label, wireguard_exe)
 from ..windows_dependencies import download_installer
 from .theme import ACCENT, GREEN, RED, YELLOW
 
@@ -84,18 +84,6 @@ def install_wireguard(invoker: Invoker, on_done) -> None:
                            check=True, timeout=600, **hidden_subprocess_kwargs())
         if not wireguard_exe():
             raise RuntimeError('Установка WireGuard не подтверждена')
-
-    run_async(worker, invoker=invoker, on_done=lambda _r: on_done(None),
-              on_error=on_done)
-
-
-def install_softether(invoker: Invoker, on_done) -> None:
-    def worker() -> None:
-        with tempfile.TemporaryDirectory(prefix='cslvpn-installer-') as directory:
-            target = download_installer('softether', Path(directory))
-            subprocess.run([str(target)], check=True, timeout=1800)
-        if not softether_vpncmd():
-            raise RuntimeError('Установка SoftEther не подтверждена')
 
     run_async(worker, invoker=invoker, on_done=lambda _r: on_done(None),
               on_error=on_done)
@@ -219,7 +207,7 @@ class AddNetworkDialog(QDialog):
             self.env_box.addLayout(row)
         if is_windows() and not wireguard_exe():
             row = QHBoxLayout()
-            row.addWidget(_warn("⚠ WireGuard for Windows не найден (нужен для протокола WireGuard)."), 1)
+            row.addWidget(_warn("⚠ WireGuard for Windows не найден — без него туннель не поднимется."), 1)
             install = QPushButton("Установить")
             install.clicked.connect(self._install_wireguard)
             site = QPushButton("Сайт")
@@ -227,26 +215,10 @@ class AddNetworkDialog(QDialog):
             row.addWidget(install)
             row.addWidget(site)
             self.env_box.addLayout(row)
-        if is_windows() and not softether_vpncmd():
-            row = QHBoxLayout()
-            row.addWidget(_warn("⚠ SoftEther VPN Client не найден (нужен для SSTP/SE-UDP/OpenVPN; "
-                                "L2TP/WireGuard работают без него)."), 1)
-            install = QPushButton("Установить")
-            install.clicked.connect(self._install_softether)
-            row.addWidget(install)
-            self.env_box.addLayout(row)
 
     def _install_wireguard(self) -> None:
         self.status.setText("Скачиваю WireGuard (около 10 МБ) и устанавливаю…")
         install_wireguard(self.invoker, self._after_install("WireGuard установлен"))
-
-    def _install_softether(self) -> None:
-        if not is_admin():
-            QMessageBox.warning(self, APP_NAME, "Для установки нужны права администратора — "
-                                                "перезапустите клиент от имени администратора.")
-            return
-        self.status.setText("Скачиваю SoftEther VPN Client (~56 МБ) и запускаю мастер установки…")
-        install_softether(self.invoker, self._after_install("SoftEther VPN Client установлен"))
 
     def _after_install(self, message: str):
         def done(error) -> None:
@@ -617,23 +589,17 @@ class NetworkDialog(QDialog):
         info.addRow("Профили", QLabel(", ".join(profile.configs.keys()) or "—"))
         root.addLayout(info)
 
-        proto_box = QGroupBox("Протокол")
+        proto_box = QGroupBox("Протокол и выход в интернет")
         proto_layout = QVBoxLayout(proto_box)
-        self.protocol = QComboBox()
-        available = [p for p in PROTOCOLS if p[0] in profile.configs] or list(PROTOCOLS)
-        for key, label in available:
-            self.protocol.addItem(label, key)
-        index = self.protocol.findData(profile.protocol)
-        if index >= 0:
-            self.protocol.setCurrentIndex(index)
-        row = QHBoxLayout()
-        apply_btn = QPushButton("Применить")
-        apply_btn.setObjectName("accent")
-        apply_btn.clicked.connect(self._apply_protocol)
-        row.addWidget(self.protocol, 1)
-        row.addWidget(apply_btn)
-        proto_layout.addLayout(row)
-        proto_layout.addWidget(_muted("Если сеть подключена, клиент переподключится с новым протоколом."))
+        self.exit_toggle = QCheckBox("Выход в интернет через узел CSL-VPN")
+        self.exit_toggle.setChecked(bool(getattr(profile, "exit_internet", False)))
+        self.exit_toggle.toggled.connect(self._toggle_exit)
+        proto_layout.addWidget(self.exit_toggle)
+        self.exit_hint = _muted(
+            "WireGuard — единственный протокол. Выход в интернет поднимает второй "
+            "WireGuard-туннель этой же сети с маршрутом 0.0.0.0/0; сетевой туннель "
+            "остаётся, связанность внутри сети не теряется.")
+        proto_layout.addWidget(self.exit_hint)
         self.auto = QCheckBox("Подключать эту сеть при старте клиента")
         self.auto.setChecked(profile.auto_connect)
         self.auto.toggled.connect(self._auto_changed)
@@ -666,11 +632,9 @@ class NetworkDialog(QDialog):
         tools_layout = QHBoxLayout(tools)
         speed = QPushButton("Тест скорости до сервера")
         speed.clicked.connect(self._speedtest)
-        l2tp = QPushButton("L2TP/IPsec")
-        l2tp.clicked.connect(self._l2tp)
         android = QPushButton("Android")
         android.clicked.connect(self._android)
-        for btn in (speed, l2tp, android):
+        for btn in (speed, android):
             tools_layout.addWidget(btn)
         root.addWidget(tools)
 
@@ -731,31 +695,27 @@ class NetworkDialog(QDialog):
 
         run_async(reconnect, invoker=self.invoker, on_done=done, on_error=failed)
 
-    def _apply_protocol(self) -> None:
-        protocol = self.protocol.currentData()
-        profile = self.core.state.networks[self.slug]
-        if not protocol or protocol == profile.protocol:
-            return
-        profile.protocol = protocol
-        self.core.save()
-        self.changed.emit()
-        if self.core.is_connected(self.slug):
-            self.status.setText(f"Переподключаюсь через {protocol_label(protocol)}…")
+    def _toggle_exit(self, enabled: bool) -> None:
+        self.exit_toggle.setEnabled(False)
+        self.status.setText("Включаю выход в интернет…" if enabled else "Выключаю выход в интернет…")
 
-            def done(status) -> None:
-                self.status.setText(status.text)
+        def done(status) -> None:
+            self.exit_toggle.setEnabled(True)
+            self.exit_toggle.setChecked(bool(self.core.exit_enabled(self.slug)))
+            self.status.setText(status.text)
+            self.changed.emit()
 
-            run_async(self.core.connect, self.slug, True, invoker=self.invoker,
-                      on_done=done, on_error=lambda exc: self.status.setText(f"Ошибка: {exc}"))
-        else:
-            self.status.setText(f"Протокол переключён на {protocol_label(protocol)}.")
+        def failed(exc) -> None:
+            self.exit_toggle.setEnabled(True)
+            self.exit_toggle.setChecked(bool(self.core.exit_enabled(self.slug)))
+            self.status.setText(f"Ошибка: {exc}")
+
+        run_async(self.core.set_exit_internet, enabled, self.slug, "", invoker=self.invoker,
+                  on_done=done, on_error=failed)
 
     def _speedtest(self) -> None:
         dialog = SpeedTestDialog(self.core, self.slug, parent=self)
         dialog.exec()
-
-    def _l2tp(self) -> None:
-        L2tpDialog(self.core, self.slug, self).exec()
 
     def _android(self) -> None:
         AndroidDialog(self.core, self.slug, self).exec()
@@ -870,65 +830,6 @@ class SpeedTestDialog(QDialog):
 # --------------------------------------------------------------------------- #
 # L2TP/IPsec и Android
 # --------------------------------------------------------------------------- #
-class L2tpDialog(QDialog):
-    def __init__(self, core, slug: str, parent: QWidget | None = None):
-        super().__init__(parent)
-        self.core = core
-        self.slug = slug
-        self.invoker = Invoker()
-        self.invoker.invoke.connect(lambda fn: fn())
-        self.setWindowTitle("L2TP/IPsec для системного VPN")
-        self.setMinimumWidth(520)
-        root = QVBoxLayout(self)
-        root.addWidget(_muted("Windows 10/11/Server: Параметры → Сеть → VPN → Добавить → "
-                              "L2TP/IPsec с предварительным ключом (PSK). Кнопка «Подключить» "
-                              "создаст подключение сама (нужны права администратора)."))
-        self.text = QPlainTextEdit()
-        self.text.setReadOnly(True)
-        root.addWidget(self.text)
-        self.status = _muted("")
-        root.addWidget(self.status)
-        row = QHBoxLayout()
-        copy_btn = QPushButton("Скопировать")
-        copy_btn.clicked.connect(self._copy)
-        connect_btn = QPushButton("Подключить системным VPN")
-        connect_btn.setObjectName("accent")
-        connect_btn.clicked.connect(self._connect_native)
-        close = QPushButton("Закрыть")
-        close.clicked.connect(self.accept)
-        row.addWidget(copy_btn)
-        row.addWidget(connect_btn)
-        row.addStretch(1)
-        row.addWidget(close)
-        root.addLayout(row)
-        self._rows: list[tuple[str, str]] = []
-        run_async(core.l2tp_params, slug, invoker=self.invoker, on_done=self._fill,
-                  on_error=lambda exc: self.status.setText(f"Ошибка: {exc}"))
-
-    def _fill(self, data: dict) -> None:
-        self._rows = [("Сервер", data["server"]), ("Пользователь", data["username"]),
-                      ("Пароль", data["password"]), ("IPsec PSK", data["psk"]),
-                      ("Подсеть сети", data["cidr"])]
-        self.text.setPlainText("\n".join(f"{k}: {v or '—'}" for k, v in self._rows))
-        self._protocol = data["protocol"]
-
-    def _copy(self) -> None:
-        QApplication.clipboard().setText("\n".join(f"{k}: {v}" for k, v in self._rows if v))
-        self.status.setText("Параметры скопированы в буфер обмена.")
-
-    def _connect_native(self) -> None:
-        profile = self.core.state.networks[self.slug]
-        profile.protocol = getattr(self, "_protocol", "l2tp-ipsec")
-        self.core.save()
-        self.status.setText("Подключаю…")
-
-        def done(status) -> None:
-            self.status.setText(status.text + (f" · {status.detail}" if status.detail else ""))
-
-        run_async(self.core.connect, self.slug, invoker=self.invoker, on_done=done,
-                  on_error=lambda exc: self.status.setText(f"Ошибка: {exc}"))
-
-
 class AndroidDialog(QDialog):
     def __init__(self, core, slug: str, parent: QWidget | None = None):
         super().__init__(parent)
@@ -994,7 +895,8 @@ class AboutDialog(QDialog):
         root.addWidget(title)
         root.addWidget(_muted(f"Версия клиента {CLIENT_VERSION}\n{platform_banner()}\n"
                               f"Профили: {data_dir()}"))
-        root.addWidget(_muted("Протоколы: " + ", ".join(protocol_label(k) for k, _ in PROTOCOLS)))
+        root.addWidget(_muted("Протокол: " + ", ".join(protocol_label(k) for k, _ in PROTOCOLS)
+                              + " (выход в интернет — вторым профилем)"))
         box = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok)
         box.button(QDialogButtonBox.StandardButton.Ok).setText("Закрыть")
         box.accepted.connect(self.accept)

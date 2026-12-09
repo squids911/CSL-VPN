@@ -97,10 +97,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("doctor", help="проверка окружения: права, WireGuard, сервер, профиль")
 
-    l = sub.add_parser("l2tp", help="параметры L2TP/IPsec для системного VPN (можно без клиента)")
-    l.add_argument("--network", default=None)
-    l.add_argument("--out", default=None, help="каталог для файла параметров")
-
     a = sub.add_parser("android", help="параметры подключения Android и QR (сохраняет файлы)")
     a.add_argument("--network", default=None)
     a.add_argument("--out", default=None, help="каталог для .conf и параметров")
@@ -199,40 +195,6 @@ def cmd_doctor(core: ClientCore, args) -> int:
             for problem in core.preflight(slug):
                 print(f" ! [{profile.name}] {problem}")
     return 0 if all(ok for _, ok, _ in checks) else 1
-
-
-def cmd_l2tp(core: ClientCore, args) -> int:
-    """Параметры нативного L2TP/IPsec: сервер / логин / пароль / PSK.
-
-    Нужны, когда клиент не хочется ставить: набрать эти 4 поля в Windows/Android
-    можно вручную. В файл пишем с правами 0600.
-    """
-    data = core.l2tp_params(args.network)
-    if args.json:
-        _print_json(data)
-    else:
-        print("L2TP/IPsec (Windows: Параметры → Сеть → VPN → L2TP/IPsec PSK)\n")
-        print(f"  Сервер:        {data['server']}")
-        print(f"  Пользователь:  {data['username']}")
-        print(f"  Пароль:        {data['password']}")
-        print(f"  IPsec PSK:     {data['psk']}")
-        print("\nМаршрутизация: только подсеть сети (интернет через VPN не идёт).")
-    out_dir = Path(args.out) if args.out else data_dir()
-    out_dir.mkdir(parents=True, exist_ok=True)
-    target = out_dir / "l2tp-ipsec.txt"
-    target.write_text(
-        "L2TP/IPsec PSK\n"
-        f"Сервер: {data['server']}\nПользователь: {data['username']}\n"
-        f"Пароль: {data['password']}\nPSK: {data['psk']}\n",
-        encoding="utf-8",
-    )
-    try:
-        os.chmod(target, 0o600)
-    except OSError:
-        pass
-    if not args.json:
-        print(f"\nСохранено: {target}")
-    return 0
 
 
 def _print_speedtest(result) -> None:
@@ -524,9 +486,6 @@ def _run_local(args) -> int:
         if args.cmd == "doctor":
             return cmd_doctor(core, args)
 
-        if args.cmd == "l2tp":
-            return cmd_l2tp(core, args)
-
         if args.cmd == "android":
             written = core.export_android(args.out, slug=args.network)
             if args.json:
@@ -535,7 +494,7 @@ def _run_local(args) -> int:
                 print("Готово для Android:")
                 for k, v in written.items():
                     print(f"  {k}: {v}")
-                print("WireGuard: импортируйте .conf; L2TP/IPsec: параметры в l2tp-ipsec.txt")
+                print("Импортируйте .conf (сетевой и *-internet.conf для выхода в интернет)")
             return 0
 
         if args.cmd == "status":

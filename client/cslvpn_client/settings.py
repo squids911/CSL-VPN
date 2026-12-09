@@ -17,14 +17,12 @@ from pathlib import Path
 APP_NAME = "CSL-VPN"
 CLIENT_VERSION = "0.3.2"
 
-# Каталог протоколов (единый для GUI и CLI; порядок = порядок в интерфейсе).
+# Каталог протоколов (единый для GUI и CLI). CSL-VPN работает только по
+# WireGuard: SSTP/L2TP/OpenVPN/SoftEther удалены из продукта. Второй профиль
+# ("wireguard-exit") — тот же туннель с маршрутом 0.0.0.0/0 для выхода в
+# интернет через узел; он включается отдельной командой, а не выбирается.
 PROTOCOLS = [
-    ("wireguard", "WireGuard (UDP) — максимальная скорость"),
-    ("softether-sstp", "SSTP (TLS) — обход блокировок DPI"),
-    ("softether-l2tp", "L2TP/IPsec (SoftEther) + IPsec PSK"),
-    ("l2tp-ipsec", "L2TP/IPsec (нативный, сервер xl2tpd)"),
-    ("softether-openvpn", "OpenVPN (SoftEther)"),
-    ("softether-udp", "SoftEther UDP — низкая задержка"),
+    ("wireguard", "WireGuard (UDP) — единственный протокол"),
 ]
 DEFAULT_SERVER = os.getenv("CSLVPN_SERVER", "https://v.csl.by")
 

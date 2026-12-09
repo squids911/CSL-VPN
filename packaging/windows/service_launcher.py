@@ -86,7 +86,6 @@ def experimental_wireguard_worker(stop, ready):
     from cslvpn_client.service_owned_wireguard import OwnedWireGuardDriver
     from cslvpn_client.service_wireguard_windows import WindowsWireGuardPlatform
     from cslvpn_client.service_wireguard_api import WireGuardAccess
-    from cslvpn_client.service_ras_journal import require_no_ras_ownership
 
     backend = None
     try:
@@ -94,9 +93,7 @@ def experimental_wireguard_worker(stop, ready):
             nonlocal backend
             # The managed worker has already acquired the machine-wide lease.
             # Reading the journal before that point can observe stale intents.
-            # An earlier experimental multi-protocol run may have left an
-            # in-flight RAS call: never silently bypass its recovery policy.
-            require_no_ras_ownership()
+            # RAS/L2TP удалён из продукта: проверять нечего, водитель один.
             backend = WindowsTunnelJournalBackend()
             journal = TunnelOwnershipJournal(backend)
             platform = WindowsWireGuardPlatform()
@@ -113,44 +110,25 @@ def experimental_wireguard_worker(stop, ready):
 def experimental_multiprotocol_worker(stop, ready, *, clean_profile=False):
     """Experimental Setup-managed worker; not ready for a public release.
 
-    A crash during RAS dial intentionally blocks recovery, including potentially
-    after reboot, until boot identity and pending calls are safely handled.
+    WireGuard-only: водитель один — собственный WireGuard-туннель. Драйверы
+    RAS/L2TP/SSTP удалены из продукта вместе с протоколами.
     """
     from cslvpn_client.service_profile import PROFILE_REG_PATH
     from cslvpn_client.service_enrollment import JOURNAL_PATH
     from cslvpn_client.service_tunnel_journal import TunnelOwnershipJournal, WindowsTunnelJournalBackend
-    from cslvpn_client.service_ras_journal import RasOwnershipJournal, WindowsRasJournalBackend
     from cslvpn_client.service_owned_wireguard import OwnedWireGuardDriver
-    from cslvpn_client.service_owned_l2tp import OwnedL2tpDriver
     from cslvpn_client.service_wireguard_windows import WindowsWireGuardPlatform
-    from cslvpn_client.service_l2tp_windows import WindowsSystemL2tpProfiles
-    from cslvpn_client.service_tunnel_router import ProtocolTunnelRouter
     from cslvpn_client.service_wireguard_api import TunnelAccess
-    from cslvpn_client.service_l2tp_config import parse_l2tp_config
-    from cslvpn_client.service_sstp_config import parse_sstp_config
 
     backends = []
     try:
         def factory(get_profile):
             wg_backend = WindowsTunnelJournalBackend(); backends.append(wg_backend)
-            ras_backend = WindowsRasJournalBackend(); backends.append(ras_backend)
             profile = lambda slug: get_profile(slug)[1]
             wg_access = TunnelAccess(get_profile, protocol='wireguard')
-            native_access = TunnelAccess(get_profile, protocol='l2tp-ipsec')
-            soft_access = TunnelAccess(get_profile, protocol='softether-l2tp')
-            sstp_access = TunnelAccess(get_profile, protocol='softether-sstp')
-            wg = OwnedWireGuardDriver(TunnelOwnershipJournal(wg_backend), WindowsWireGuardPlatform(), profile,
-                                      check_access=wg_access.check, heartbeat=wg_access.heartbeat)
-            def access_for(slug):
-                return {'softether-l2tp': soft_access, 'softether-sstp': sstp_access,
-                        'l2tp-ipsec': native_access}[profile(slug).protocol]
-            def parse(profile_):
-                return parse_sstp_config(profile_) if profile_.protocol == 'softether-sstp' else parse_l2tp_config(profile_)
-            ras = OwnedL2tpDriver(RasOwnershipJournal(ras_backend), WindowsSystemL2tpProfiles(), profile,
-                check_access=lambda slug: access_for(slug).check(slug),
-                heartbeat=lambda slug: access_for(slug).heartbeat(slug), parser=parse)
-            return ProtocolTunnelRouter(profile, {'wireguard': wg, 'l2tp-ipsec': ras,
-                                        'softether-l2tp': ras, 'softether-sstp': ras})
+            return OwnedWireGuardDriver(TunnelOwnershipJournal(wg_backend), WindowsWireGuardPlatform(),
+                                        profile, check_access=wg_access.check,
+                                        heartbeat=wg_access.heartbeat)
         # Clean-profile mode is a distinct registered service command. It must
         # never open the legacy profile even if the protected store is absent.
         from cslvpn_client.settings import ClientState

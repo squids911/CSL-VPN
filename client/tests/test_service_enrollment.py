@@ -386,7 +386,7 @@ def test_unsupported_protocol_is_rejected_before_enrollment_intent_or_api(monkey
     from cslvpn_client.service_runtime import ServiceApplication
     from cslvpn_client.settings import ClientState
     class Driver:
-        supported_protocols = frozenset(('wireguard', 'softether-sstp'))
+        supported_protocols = frozenset(('wireguard',))
         def connect(self, *_): pytest.fail('unexpected connect')
         def disconnect(self, *_): pytest.fail('unexpected disconnect')
         def alive(self, *_): pytest.fail('unexpected health query')
@@ -397,7 +397,8 @@ def test_unsupported_protocol_is_rejected_before_enrollment_intent_or_api(monkey
     app = ServiceApplication(ServiceProfileStore(ProfileBackend(), lambda: ClientState(server='https://example.test')),
                              EnrollmentJournal(journal_backend), tunnel_driver=Driver())
     try:
-        with pytest.raises(RuntimeError, match='protocol unavailable'):
+        # Валидация IPC отвергает не-WireGuard ещё до записи намерения.
+        with pytest.raises(ValueError):
             app.start_enrollment('office', 'softether-openvpn', '', '', 'secret')
         assert journal_backend.value is None and not app._core.state.networks
     finally:

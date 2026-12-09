@@ -14,13 +14,10 @@ GREEN = "#2ecc8f"
 RED = "#ef5b5b"
 YELLOW = "#e8b339"
 
+# В продукте остался один протокол — WireGuard (плюс профиль выхода в интернет).
 PROTOCOL_COLORS = {
     "wireguard": "#2ecc8f",
-    "softether-sstp": "#2f9dff",
-    "softether-l2tp": "#b48cff",
-    "l2tp-ipsec": "#b48cff",
-    "softether-openvpn": "#ff9f43",
-    "softether-udp": "#3ad1d1",
+    "wireguard-exit": "#2f9dff",
 }
 
 LEVEL_COLORS = {

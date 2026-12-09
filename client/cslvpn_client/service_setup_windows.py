@@ -294,18 +294,9 @@ class WindowsServiceSetup:
         from .service_tunnel_journal import TunnelOwnershipJournal, WindowsTunnelJournalBackend
         from .service_owned_wireguard import OwnedWireGuardDriver
         from .service_wireguard_windows import WindowsWireGuardPlatform
-        from .service_ras_journal import RasOwnershipJournal, WindowsRasJournalBackend
         with WindowsCoreLease():
-            # Setup runs as an elevated user, not in LocalSystem's profile.
-            # Do not touch that user's phonebook or pretend a RAS dial is gone.
-            # Until SYSTEM-side recovery exists, retain the service registration
-            # whenever an experimental RAS intent is present or unreadable.
-            ras_backend = WindowsRasJournalBackend()
-            try:
-                if RasOwnershipJournal(ras_backend).entries():
-                    raise SetupError('RAS ownership requires LocalSystem recovery before uninstall')
-            finally:
-                ras_backend.close()
+            # RAS/L2TP удалён из продукта вместе с протоколом, поэтому журнала
+            # RAS больше нет: чистим только собственные WireGuard-туннели.
             backend = WindowsTunnelJournalBackend()
             try:
                 journal = TunnelOwnershipJournal(backend)

@@ -362,9 +362,10 @@ class TestTunnel:
         assert a.iface != b.iface
         assert a.iface.startswith("cslvpn-") and len(a.iface) <= 32
         assert tunnel_key("ofis") != tunnel_key("Офис")
-        assert make_tunnel("l2tp-ipsec", "ofis").conn != make_tunnel("l2tp-ipsec", "dev").conn
-        assert make_tunnel("softether-sstp", "ofis").account != \
-            make_tunnel("softether-sstp", "dev").account
+        # выход в интернет — отдельный интерфейс у каждой сети
+        assert make_tunnel("wireguard-exit", "ofis").iface != \
+            make_tunnel("wireguard-exit", "dev").iface
+        assert make_tunnel("wireguard-exit", "ofis").iface.endswith("-exit")
 
     def test_wireguard_config_written(self, data_dir):
         from cslvpn_client.tunnel import WireGuardTunnel
@@ -375,55 +376,16 @@ class TestTunnel:
         assert t.up("[Interface]\nPrivateKey = x\n").ok  # dry-run
         assert t.down().ok
 
-    def test_softether_params_parsing(self):
-        from cslvpn_client.core import _softether_params
-
-        p = _softether_params("# x\n[SSTP]\nServer=v.csl.by:443\nUsername=u1\nPassword=p1\nHub=CSL_X\n")
-        assert p["host"] == "v.csl.by" and p["port"] == 443
-        assert p["username"] == "u1" and p["hub"] == "CSL_X"
-
-    def test_l2tp_profile_parsing(self):
-        """Профиль нативного L2TP от сервера разбирается в поля для RAS."""
-        from cslvpn_client.core import _softether_params
-
-        text = (
-            "# CSL-VPN · L2TP/IPsec · сеть «Офис»\n[L2TP]\nServer=v.csl.by\n"
-            "Username=u123\nPassword=p@ss\nPreSharedKey=PSK-XYZ\nAuthType=MSCHAPv2\n"
-        )
-        p = _softether_params(text)
-        assert p["host"] == "v.csl.by"
-        assert p["username"] == "u123"
-        assert p["password"] == "p@ss"
-        assert p["psk"] == "PSK-XYZ"      # ключ приводится к общему имени
-
-    def test_wireguard_profile_parsing(self):
-        from cslvpn_client.core import _softether_params
-
-        text = "[Interface]\nAddress = 10.255.0.5/32\n\n[Peer]\nEndpoint = v.csl.by:51821\n"
-        # адрес сервера из WG-профиля не вытаскиваем: шлюз берётся из Endpoint-профиля
-        assert _softether_params(text).get("host", "") == ""
-
-    def test_softether_account_configure_dry_run(self):
-        from cslvpn_client.tunnel import SoftEtherTunnel
-
-        t = SoftEtherTunnel("ofis")
-        res = t.configure(host="v.csl.by", port=443, hub="CSL_X", username="u", password="p")
-        assert res.ok
-
-    def test_l2tp_dry_run(self):
-        from cslvpn_client.tunnel import L2TPTunnel
-
-        t = L2TPTunnel("ofis")
-        assert t.configure(host="v.csl.by", username="u", password="p", psk="k").ok
-
     def test_factory(self):
-        from cslvpn_client.tunnel import L2TPTunnel, SoftEtherTunnel, WireGuardTunnel, make_tunnel
+        from cslvpn_client.tunnel import ExitWireGuardTunnel, WireGuardTunnel, make_tunnel
 
         assert isinstance(make_tunnel("wireguard"), WireGuardTunnel)
-        assert isinstance(make_tunnel("softether-sstp"), SoftEtherTunnel)
-        assert isinstance(make_tunnel("softether-l2tp"), L2TPTunnel)
-        with pytest.raises(ValueError):
-            make_tunnel("ipsec-ikev1")
+        assert isinstance(make_tunnel("wireguard-exit"), ExitWireGuardTunnel)
+        # Всё, кроме WireGuard, удалено из продукта — ошибка, а не тихий откат.
+        for dead in ("ipsec-ikev1", "softether-sstp", "softether-l2tp", "l2tp-ipsec",
+                     "softether-openvpn", "softether-udp"):
+            with pytest.raises(ValueError):
+                make_tunnel(dead)
 
     def test_every_protocol_has_tunnel(self):
         """Все 6 протоколов должны иметь реализацию (раньше l2tp-ipsec падал)."""
@@ -437,8 +399,9 @@ class TestTunnel:
         """Пароль/PSK не должны попадать в текст ошибки (он уходит в GUI и логи)."""
         from cslvpn_client import tunnel as tn
 
-        t = tn.make_tunnel("l2tp-ipsec")
-        res = t.configure(host="v.csl.by", username="u1", password="SECRET-PW", psk="SECRET-PSK")
+        # PSK/ключ из конфига не должны попадать в текст ошибки
+        t = tn.make_tunnel("wireguard")
+        res = t.up("[Interface]\nPrivateKey = SECRET-PW\n\n[Peer]\nPresharedKey = SECRET-PSK\n")
         assert "SECRET-PW" not in res.detail and "SECRET-PSK" not in res.detail
 
 
@@ -527,43 +490,6 @@ class TestHiddenSubprocess:
 class TestWindowsDeps:
     """Проверки окружения Windows-клиента — без сервера и без Windows."""
 
-    def test_softether_vpncmd_env_override(self, tmp_path, monkeypatch):
-        from cslvpn_client.tunnel import softether_vpncmd
-
-        fake = tmp_path / "vpncmd.exe"
-        fake.write_text("", encoding="utf-8")
-        monkeypatch.setenv("CSLVPN_VPNCMD", str(fake))
-        assert softether_vpncmd() == str(fake)
-
-        monkeypatch.setenv("CSLVPN_VPNCMD", str(tmp_path / "нет-такого.exe"))
-        # несуществующий override игнорируется, дальше — поиск по стандартным путям
-        assert softether_vpncmd() != str(tmp_path / "нет-такого.exe")
-
-    def test_softether_installer_url_is_official(self):
-        from cslvpn_client.tunnel import SOFTETHER_WINDOWS_URL
-
-        assert SOFTETHER_WINDOWS_URL.startswith(
-            "https://github.com/SoftEtherVPN/SoftEtherVPN_Stable/releases/download/"
-        )
-        assert SOFTETHER_WINDOWS_URL.endswith(".exe")
-
-    def test_deps_json_matches_client_url(self):
-        import json
-
-        from cslvpn_client.tunnel import SOFTETHER_WINDOWS_URL
-
-        deps = json.loads(
-            (Path(__file__).resolve().parents[2] / "packaging/windows/deps.json").read_text(
-                encoding="utf-8"
-            )
-        )
-        se = deps["dependencies"]["SoftEther VPN Client"]
-        assert se["url"] == SOFTETHER_WINDOWS_URL, "ссылка в deps.json и в клиенте разошлась"
-        assert se["file"].endswith(".exe")
-        assert se["kind"] == "exe"
-
-
-class TestCli:
     def test_networks_output(self, capsys, server_url, data_dir):
         from cslvpn_client.cli import main
 
@@ -628,15 +554,15 @@ class TestAndroidExport:
 
 
 class TestProtocolList:
-    def test_all_six_protocols_defined(self):
+    def test_only_wireguard_defined(self):
+        """WireGuard-only: в каталоге протоколов остался один пункт."""
         from cslvpn_client.settings import PROTOCOLS
 
         keys = {k for k, _ in PROTOCOLS}
-        assert keys == {"wireguard", "softether-sstp", "softether-l2tp",
-                        "l2tp-ipsec", "softether-openvpn", "softether-udp"}
+        assert keys == {"wireguard"}
 
     def test_protocol_info_has_real_ports(self, api):
-        """Сервер обязан отдавать порты этой сети (SSTP 4443, WG 518xx), а не константы."""
+        """Сервер обязан отдавать реальный порт WireGuard этой сети (518xx)."""
         nets = api.networks()
         if not nets:
             return
@@ -749,7 +675,7 @@ class TestDiagnostics:
 
 
 class TestWindowsPolling:
-    def test_no_periodic_console_for_wireguard_and_ras(self, tmp_path, monkeypatch):
+    def test_no_periodic_console_for_wireguard_tunnels(self, tmp_path, monkeypatch):
         from cslvpn_client import tunnel as tn
 
         monkeypatch.delenv("CSLVPN_DRY_RUN", raising=False)
@@ -762,9 +688,10 @@ class TestWindowsPolling:
         wg = tn.WireGuardTunnel("test")
         assert wg.stats() == {"rx": 100, "tx": 200}
         assert wg.alive()
-        ras = tn.NativeL2tpTunnel("test")
-        assert ras.stats() == {"rx": 100, "tx": 200}
-        assert ras.alive()
+        # Туннель выхода в интернет — тоже WireGuard: консольных опросов нет.
+        exit_tunnel = tn.ExitWireGuardTunnel("test")
+        assert exit_tunnel.stats() == {"rx": 100, "tx": 200}
+        assert exit_tunnel.alive()
 
     def test_windows_ping_uses_native_api(self, monkeypatch):
         from cslvpn_client import speedtest, windows_network
@@ -950,12 +877,12 @@ class TestOfficeMode:
     def test_office_mode_rejects_other_protocols(self, core):
         from cslvpn_client.settings import NetworkProfile
 
-        slug = "office-l2tp"
+        slug = "office-foreign"
         core.state.networks[slug] = NetworkProfile(slug=slug, member_id=100, agent_token="token", office_mode=True,
-                                                 protocol="l2tp-ipsec")
-        configs = {"l2tp-ipsec": {"config": "[L2TP]\nServer=v.csl.by\n"}}
-        tunnel, error = core._prepare_tunnel(slug, configs, "l2tp-ipsec")
-        assert tunnel is None and "только для WireGuard" in error
+                                                 protocol="softether-sstp")
+        configs = {"softether-sstp": {"config": "[SSTP]\nServer=v.csl.by\n"}}
+        tunnel, error = core._prepare_tunnel(slug, configs, "softether-sstp")
+        assert tunnel is None and "WireGuard" in error
 
     def test_conflicting_vpn_subnet_rejected(self):
         from cslvpn_client.office import office_wireguard_config

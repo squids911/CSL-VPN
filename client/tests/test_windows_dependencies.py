@@ -15,9 +15,9 @@ ROOT = Path(__file__).resolve().parents[2]
 def test_manifest_and_runtime_downloads_match_pinned_official_files():
     manifest = json.loads((ROOT / 'packaging/windows/deps.json').read_text(encoding='utf-8'))['dependencies']
     assert (manifest['WireGuard']['url'], manifest['WireGuard']['sha256']) == (deps.WIREGUARD_URL, deps.WIREGUARD_SHA256)
-    assert (manifest['SoftEther VPN Client']['url'], manifest['SoftEther VPN Client']['sha256']) == (deps.SOFTETHER_URL, deps.SOFTETHER_SHA256)
     assert deps.WIREGUARD_SHA256 == '76fcec042c5989c5b816cd32eaed1e5b1c3b998a4b1c9eca55f299e3314ef7e4'
-    assert deps.SOFTETHER_SHA256 == 'ab006331f1f646bc319585088239d55bc54ecde5c269009268e9598307da7a44'
+    # WireGuard-only: сторонних VPN-клиентов в манифесте быть не должно.
+    assert set(manifest) == {'WireGuard'}
 
 
 def test_verified_download_uses_exclusive_file_and_preserves_collision(tmp_path, monkeypatch):
@@ -68,8 +68,10 @@ def test_gui_does_not_run_unverified_file_or_report_unconfirmed_install(monkeypa
     assert isinstance(results.pop(), RuntimeError) and calls == [1]
     def failed_installer(*args, **kwargs): raise subprocess.CalledProcessError(1, 'synthetic')
     monkeypatch.setattr(dialogs.subprocess, 'run', failed_installer)
-    dialogs.install_softether(None, results.append)
+    dialogs.install_wireguard(None, results.append)
     assert isinstance(results.pop(), subprocess.CalledProcessError)
+    # Установщика SoftEther в продукте больше нет.
+    assert not hasattr(dialogs, 'install_softether')
 
 
 def test_release_requires_verified_dependencies_and_windows_smoke():

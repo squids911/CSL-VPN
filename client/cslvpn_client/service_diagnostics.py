@@ -16,14 +16,7 @@ _STATES = {
     'blocked': 'доступ запрещён',
     'error': 'ошибка туннеля',
 }
-_PROTOCOLS = {
-    'wireguard': 'WireGuard',
-    'softether-sstp': 'SSTP',
-    'softether-l2tp': 'L2TP/IPsec (SoftEther)',
-    'l2tp-ipsec': 'L2TP/IPsec',
-    'softether-openvpn': 'OpenVPN',
-    'softether-udp': 'SoftEther UDP',
-}
+_PROTOCOLS = {'wireguard': 'WireGuard'}
 
 
 def _toggle(value):

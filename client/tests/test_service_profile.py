@@ -315,8 +315,10 @@ def test_network_protocol_rpc_is_restricted_persistent_and_rollback_safe():
         session.status.state = 'connected'
         assert request('office', 'wireguard')['ok'] is False
         session.status.state = 'idle'
-        backend.fail_write = True
-        assert request('office', 'wireguard')['ok'] is False
+        # WireGuard-only: тот же протокол — идемпотентный успех без записи на диск.
+        assert request('office', 'wireguard')['ok'] is True
+        # Незнакомый протокол отвергается до любых изменений.
+        assert request('office', 'softether-sstp') == {'ok': False, 'error': 'invalid request'}
         assert store.read().networks['office'].protocol == old
         assert app._core.state.networks['office'].protocol == old
     finally:
@@ -334,7 +336,9 @@ def test_available_protocols_match_stored_configs_and_never_disclose_fields():
         assert network['protocol_mask'] == 1
         assert network['network_cidr'] == '10.93.0.0/24'
         assert 'fake-secret' not in str(network) and 'bad-secret-name' not in str(network)
-        with pytest.raises(RuntimeError):
+        # L2TP удалён из продукта: смена протокола на него отвергается как
+        # неизвестное значение (проверка в начале метода, до изменений).
+        with pytest.raises(ValueError):
             app.update_network_protocol('office', 'l2tp-ipsec')
         assert app.update_network_protocol('office', 'wireguard') == 'wireguard'
         app._core.state.networks['office'].network_cidr = 'not a network secret'
@@ -344,9 +348,9 @@ def test_available_protocols_match_stored_configs_and_never_disclose_fields():
 
 
 def test_protocol_bit_assignments_are_stable_for_service_gui_upgrades():
+    """Биты 2..32 зарезервированы за удалёнными протоколами и не переиспользуются."""
     from cslvpn_client.service_runtime import PROTOCOL_BITS
-    assert PROTOCOL_BITS == {'wireguard': 1, 'softether-sstp': 2, 'softether-l2tp': 4,
-                             'l2tp-ipsec': 8, 'softether-openvpn': 16, 'softether-udp': 32}
+    assert PROTOCOL_BITS == {'wireguard': 1}
 
 
 def test_remove_inactive_profile_is_durable_and_recovery_aware():
@@ -443,28 +447,31 @@ def test_complete_single_network_legacy_profile_still_migrates(tmp_path):
 
 
 def test_runtime_protocol_capabilities_do_not_advertise_unimplemented_drivers(monkeypatch):
+    """Драйвер объявляет только WireGuard; всё остальное отвергается."""
     from cslvpn_client.service_runtime import ServiceApplication
     state = fixture()
     state.auto_connect = False
     state.networks['office'].configs = {p: {'config': 'test'} for p in (
-        'wireguard', 'softether-sstp', 'l2tp-ipsec', 'softether-openvpn', 'softether-udp')}
+        'wireguard', 'softether-sstp', 'l2tp-ipsec')}
     class Driver:
-        supported_protocols = frozenset(('wireguard', 'softether-sstp', 'l2tp-ipsec'))
+        supported_protocols = frozenset(('wireguard',))
         def connect(self, *_): pytest.fail('unexpected connect')
         def disconnect(self, *_): pytest.fail('unexpected disconnect')
         def alive(self, *_): pytest.fail('unexpected health query')
     class Api:
         def networks(self): return [{'slug': 'other', 'name': 'Other', 'cidr': '10.94.0.0/24',
-            'protocols': ['wireguard', 'softether-sstp', 'softether-openvpn', 'softether-udp']}]
+            'protocols': ['wireguard']}]
     monkeypatch.setattr('cslvpn_client.service_runtime._service_api', lambda *a, **kw: Api())
     app = ServiceApplication(ServiceProfileStore(Backend(), lambda: state), tunnel_driver=Driver())
     try:
-        assert app.snapshot()['networks'][0]['protocol_mask'] == 1 + 2 + 8
-        assert app._discover_networks('https://example.test')['networks'][0]['protocols'] == ['wireguard', 'softether-sstp']
-        with pytest.raises(RuntimeError, match='protocol unavailable'):
-            app.update_network_protocol('office', 'softether-openvpn')
-        assert app.update_network_protocol('office', 'softether-sstp') == 'softether-sstp'
+        assert app.snapshot()['networks'][0]['protocol_mask'] == 1
+        assert app._discover_networks('https://example.test')['networks'][0]['protocols'] == ['wireguard']
+        for dead in ('softether-sstp', 'l2tp-ipsec', 'softether-openvpn', 'softether-udp'):
+            with pytest.raises(ValueError):
+                app.update_network_protocol('office', dead)
+        assert app.update_network_protocol('office', 'wireguard') == 'wireguard'
         app._core.state.networks['office'].protocol = 'softether-udp'
         with pytest.raises(RuntimeError): app.set_tunnel_desired('office', True)
     finally:
         app.close()
+

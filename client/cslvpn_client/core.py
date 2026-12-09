@@ -357,42 +357,10 @@ class ClientCore:
             path = out_dir / (wg.get("filename") or "cslvpn.conf")
             path.write_text(wg["config"], encoding="utf-8")
             written["wireguard"] = str(path)
-        # L2TP/IPsec: нативный стек сервера (l2tp-ipsec) или SoftEther (softether-l2tp) —
-        # для системного VPN Android это один и тот же тип подключения «L2TP/IPsec PSK».
-        protos = data.get("protocols", {})
-        l2tp = protos.get("l2tp-ipsec") or protos.get("softether-l2tp")
-        if l2tp:
-            path = out_dir / "l2tp-ipsec.txt"
-            path.write_text(
-                "Android → Настройки → Сеть и интернет → VPN → L2TP/IPsec PSK\n"
-                f"Сервер: {l2tp['host']}\nПользователь: {l2tp['username']}\n"
-                f"Пароль: {l2tp['password']}\nIPsec PSK: {l2tp['psk']}\n",
-                encoding="utf-8",
-            )
-            written["l2tp-ipsec"] = str(path)
         path = out_dir / "provisioning.json"
         path.write_text(_json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         written["json"] = str(path)
         return written
-
-    def l2tp_params(self, slug: str | None = None) -> dict:
-        """Параметры L2TP/IPsec для системного VPN: сервер/логин/пароль/PSK."""
-        profile = self._profile(slug)
-        key, cfg = l2tp_config(profile.configs)
-        if not cfg:
-            bundle = self.refresh_config(slug)
-            key, cfg = l2tp_config(bundle.get("configs", {}))
-        if not cfg:
-            raise ApiError("Сервер не выдал профиль L2TP/IPsec: включён ли протокол в панели?")
-        params = _softether_params(cfg["config"])
-        return {
-            "protocol": key,
-            "server": params.get("host", ""),
-            "username": params.get("username", ""),
-            "password": params.get("password", ""),
-            "psk": params.get("presharedkey") or params.get("psk", ""),
-            "cidr": profile.network_cidr or "10.255.0.0/16",
-        }
 
     # ------------------------------------------------------------------ #
     # Подключение
@@ -446,33 +414,16 @@ class ClientCore:
 
     def _prepare_tunnel(self, slug: str, configs: dict, protocol: str):
         """Создаёт и настраивает туннель. Возвращает (tunnel, ошибка|None)."""
-        profile = self._profile(slug)
         cfg = (configs or {}).get(protocol)
         if not cfg:
             return None, f"Сервер не выдал конфигурацию для {protocol}"
+        # WireGuard-only: единственный допустимый протокол. Остальные имена —
+        # явная ошибка (старые профили, чужой сервер), а не тихий откат.
+        if protocol != "wireguard":
+            return None, ("CSL-VPN работает только по WireGuard: протокол "
+                          f"{protocol!r} не поддерживается")
         tunnel = make_tunnel(protocol, slug)
-        params = _softether_params(cfg["config"])
-        if profile.office_mode and protocol != "wireguard":
-            return None, "Режим офиса пока доступен только для WireGuard"
-        if protocol == "wireguard":
-            tunnel.write_config(cfg["config"])
-            return tunnel, None
-        if protocol in {"l2tp-ipsec", "softether-l2tp"}:
-            psk = params.get("presharedkey") or params.get("psk")
-            if not psk:
-                return None, "В профиле L2TP/IPsec нет предварительного ключа (PSK)"
-            res = tunnel.configure(host=params.get("host", ""), username=params.get("username", ""),
-                                   password=params.get("password", ""), psk=psk,
-                                   routes=self.routes_for_network(slug))
-        else:
-            if not params.get("host"):
-                return None, "В профиле SoftEther нет адреса сервера"
-            res = tunnel.configure(host=params["host"], port=params.get("port", 443),
-                                   hub=params.get("hub", "VPN"), username=params.get("username", ""),
-                                   password=params.get("password", ""))
-        if not res.ok:
-            return None, f"Не удалось настроить подключение: {res.message}"
-        del profile
+        tunnel.write_config(cfg["config"])
         return tunnel, None
 
     # ------------------------------------------------------------------ #
@@ -830,58 +781,3 @@ class ClientCore:
         if not self.state.auto_reconnect or session.connected:
             return
         self.connect(session.slug, reconnect=True)
-
-
-L2TP_KEYS = ("l2tp-ipsec", "softether-l2tp")
-
-
-def l2tp_config(configs: dict) -> tuple[str, dict | None]:
-    """Первый доступный профиль L2TP/IPsec: (ключ протокола, профиль или None).
-
-    Сервер отдаёт L2TP либо как «l2tp-ipsec» (xl2tpd + strongSwan), либо как
-    «softether-l2tp» (встроенная функция SoftEther) — в зависимости от стека.
-    """
-    for key in L2TP_KEYS:
-        cfg = (configs or {}).get(key)
-        if cfg:
-            return key, cfg
-    return L2TP_KEYS[0], None
-
-
-def _softether_params(config_text: str) -> dict:
-    """Парсит профиль SoftEther в формате key=value (или «remote host port»)."""
-    params: dict = {}
-    for line in (config_text or "").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        if "=" in line:
-            key, _, value = line.partition("=")
-            params[key.strip().lower()] = value.strip()
-        elif line.startswith("remote "):
-            parts = line.split()
-            if len(parts) >= 2:
-                params["host"] = parts[1]
-                if len(parts) >= 3:
-                    try:
-                        params["port"] = int(parts[2])
-                    except ValueError:
-                        pass
-    host = params.get("server") or params.get("hostname") or params.get("host", "")
-    if ":" in host:
-        h, _, p = host.partition(":")
-        host = h
-        try:
-            params["port"] = int(p)
-        except ValueError:
-            pass
-    params["host"] = host
-    # профиль нативного L2TP: PreSharedKey=..., профиль SoftEther-L2TP: PSK=...
-    if "presharedkey" in params and "psk" not in params:
-        params["psk"] = params["presharedkey"]
-    if "port" in params:
-        try:
-            params["port"] = int(params["port"])
-        except (TypeError, ValueError):
-            params.pop("port")
-    return params

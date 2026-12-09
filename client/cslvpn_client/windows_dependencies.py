@@ -13,13 +13,9 @@ from pathlib import Path
 
 WIREGUARD_URL = 'https://download.wireguard.com/windows-client/wireguard-amd64-0.5.3.msi'
 WIREGUARD_SHA256 = '76fcec042c5989c5b816cd32eaed1e5b1c3b998a4b1c9eca55f299e3314ef7e4'
-SOFTETHER_URL = ('https://github.com/SoftEtherVPN/SoftEtherVPN_Stable/releases/download/'
-                 'v4.44-9807-rtm/softether-vpnclient-v4.44-9807-rtm-2025.04.16-windows-x86_x64-intel.exe')
-SOFTETHER_SHA256 = 'ab006331f1f646bc319585088239d55bc54ecde5c269009268e9598307da7a44'
 _MAX_BYTES = 100 * 1024 * 1024
 _INSTALLERS = {
     'wireguard': (WIREGUARD_URL, WIREGUARD_SHA256, 'wireguard-amd64.msi'),
-    'softether': (SOFTETHER_URL, SOFTETHER_SHA256, 'softether-vpnclient.exe'),
 }
 
 
