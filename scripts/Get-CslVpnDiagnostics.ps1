@@ -5,7 +5,7 @@
 .DESCRIPTION
     Запустите на ПК и пришлите вывод в чат. Скрипт НЕ читает приватные ключи
     и мастер-пароли: только версии, статусы служб, доступность сервера,
-    наличие маршрутов и результат последнего handshake WireGuard.
+    наличие маршрутов, результат последнего handshake WireGuard и коды отказа RasClient для L2TP.
 
 .PARAMETER Server
     Адрес сервера для проверки доступности.
@@ -43,5 +43,33 @@ Add "Сети на сервере" (try { ((Invoke-RestMethod "$Server/api/v1/ne
 Add "Маршруты 10.255" (try { (Get-NetRoute -AddressFamily IPv4 | Where-Object { $_.DestinationPrefix -like "10.255.*" } | ForEach-Object { "$($_.DestinationPrefix) -> $($_.NextHop)" }) -join "; " } catch { "нет" })
 Add "Адаптеры WireGuard" (try { (Get-NetAdapter | Where-Object { $_.InterfaceDescription -like "*WireGuard*" } | ForEach-Object { "$($_.Name): $($_.Status)" }) -join "; " } catch { "нет" })
 Add "Последние события" (try { (Get-WinEvent -FilterHashtable @{LogName='System'; StartTime=(Get-Date).AddHours(-2)} -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -match 'WireGuard|RasClient|IKEEXT' } | Select-Object -First 5 | ForEach-Object { "$($_.TimeCreated.ToString('HH:mm:ss')) $($_.ProviderName): $($_.Id)" }) -join "; " } catch { "нет" })
+# L2TP: попытки подключения пишутся в журнал Application источником RasClient
+# (20221 старт, 20222 попытка, 20223/20224 канал установлен, 20227 отказ с кодом).
+# Печатаем только идентификатор события и код отказа: имена компьютера,
+# пользователя и сети остаются на машине.
+$l2tpMiniport = try {
+    $devices = @(Get-PnpDevice -Class Net -ErrorAction Stop | Where-Object { $_.FriendlyName -match 'WAN Miniport \(L2TP\)' })
+    if ($devices.Count -eq 0) { 'нет' }
+    elseif (@($devices | Where-Object { [string]$_.Status -eq 'OK' }).Count -gt 0) { 'есть, OK' }
+    else { 'есть, но ошибка' }
+} catch { 'неизвестно' }
+Add "L2TP WAN Miniport" $l2tpMiniport
+$l2tpNat = try {
+    $value = (Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\PolicyAgent' -Name 'AssumeUDPEncapsulationContextOnSendRule' -ErrorAction Stop).AssumeUDPEncapsulationContextOnSendRule
+    "AssumeUDPEncapsulationContextOnSendRule=$value"
+} catch { 'не задан (по умолчанию 0)' }
+Add "L2TP NAT-T" $l2tpNat
+$l2tpCodes = try {
+    $events = @(Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='RasClient'; StartTime=(Get-Date).AddDays(-7)} -MaxEvents 40 -ErrorAction Stop)
+    $items = @(foreach ($event in $events) {
+        $stamp = $event.TimeCreated.ToString('MM-dd HH:mm')
+        if ($event.Id -eq 20227) {
+            $match = [regex]::Match($event.Message, 'error code returned on failure is (\d+)')
+            if ($match.Success) { "$stamp 20227 код $($match.Groups[1].Value)" } else { "$stamp 20227" }
+        } else { "$stamp $($event.Id)" }
+    })
+    if ($items.Count -eq 0) { 'нет событий за 7 дней' } else { ($items | Select-Object -Last 12) -join '; ' }
+} catch { 'журнал Application недоступен' }
+Add "L2TP попытки и коды" $l2tpCodes
 
 $out.GetEnumerator() | ForEach-Object { "{0,-22} : {1}" -f $_.Key, $_.Value }

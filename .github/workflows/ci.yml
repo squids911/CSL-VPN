@@ -166,6 +166,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             Write-Host '::warning::RasClient history was not readable; no L2TP conclusion'
           }
+          # Latest attempts with the local connection name and correlation id
+          # only: they show which profile the client dials and whether Windows
+          # ever reached the server. No message text, user or address.
+          & $python -B scripts/smoke_home_l2tp_diagnostics.py --labels
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host '::warning::RasClient attempt labels were not readable'
+          }
 
   # ---------------------------------------------------------------------------
   # Сервер + клиент: тесты, проверки скриптов и кодировок.

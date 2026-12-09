@@ -19,6 +19,7 @@ This script does not dial. Nothing here proves a handshake, a route or traffic.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 
@@ -51,6 +52,12 @@ _HINT = {
 }
 _MAX_RECORDS = 2000
 _MAX_PAYLOAD = 8 << 20
+# Only the correlation GUID and the local connection (phone book entry) name are
+# ever printed by --labels: the entries the client and `rasdial` must agree on.
+_CORR = re.compile(r'\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-'
+                   r'[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}\Z')
+_NAME = re.compile(r'[A-Za-z0-9 ._()#-]{1,64}\Z')
+_LABELED = frozenset(('coid', 'connectionname'))
 
 
 class _LogError(OSError):
@@ -201,6 +208,94 @@ def parse_query_xml(payload, limit=_MAX_RECORDS):
     return tuple(records)
 
 
+def parse_labeled_events(payload, limit=_MAX_RECORDS):
+    """Return (event id, level, correlation id, connection name, code) tuples.
+
+    Only labelled ``EventData`` values are used, so a different message layout
+    can never be mistaken for a name. Unlabelled records yield empty strings.
+    """
+    if type(payload) is not bytes or type(limit) is not int or not 0 < limit <= _MAX_RECORDS:
+        raise ValueError('invalid payload')
+    import xml.etree.ElementTree as ET
+    text = payload.lstrip(b'\xef\xbb\xbf').strip()
+    while text.startswith(b'<?xml'):
+        end = text.find(b'?>')
+        if end < 0:
+            raise ValueError('payload is not XML')
+        text = text[end + 2:].lstrip()
+    if not text:
+        return ()
+    if len(text) > _MAX_PAYLOAD:
+        raise ValueError('payload too large')
+    try:
+        root = ET.fromstring(b'<Events>' + text + b'</Events>')
+    except ET.ParseError:
+        raise ValueError('payload is not XML') from None
+    records = []
+    for event in root:
+        if _local(event.tag) != 'Event':
+            continue
+        event_id = level = 0
+        corr = name = ''
+        values = []
+        for section in event:
+            section_name = _local(section.tag)
+            if section_name == 'System':
+                for field in section:
+                    field_name = _local(field.tag)
+                    value = (field.text or '').strip()
+                    if not value.isdigit() or len(value) > 10:
+                        continue
+                    if field_name == 'EventID':
+                        event_id = int(value, 10)
+                    elif field_name == 'Level':
+                        level = int(value, 10)
+            elif section_name == 'EventData':
+                for item in section:
+                    value = _clean(item.text or '')
+                    values.append(value)
+                    label = item.get('Name')
+                    if type(label) is not str:
+                        continue
+                    label = label.lower()
+                    if label not in _LABELED:
+                        continue
+                    if label == 'coid' and _CORR.match(value):
+                        corr = value
+                    elif label == 'connectionname' and _NAME.match(value):
+                        name = value
+        if event_id not in _STAGES:
+            continue
+        code = ''
+        if event_id in (_FAILED, _ENDED) and values and values[-1].strip().isdigit():
+            code = values[-1].strip()
+        records.append((event_id, level, corr, name, code))
+        if len(records) >= limit:
+            break
+    return tuple(records)
+
+
+def format_attempt(item):
+    """One fixed-shape line per record: id, optional code, optional name/GUID."""
+    if type(item) is not tuple or len(item) != 5 or type(item[0]) is not int:
+        raise ValueError('invalid attempt')
+    event_id, _level, corr, name, code = item
+    if code and not code.isdigit():
+        raise ValueError('invalid code')
+    if name and not _NAME.match(name):
+        raise ValueError('invalid name')
+    if corr and not _CORR.match(corr):
+        raise ValueError('invalid correlation id')
+    parts = [f'id={event_id}']
+    if code:
+        parts.append(f'code={code}')
+    if name:
+        parts.append(f'connection="{name}"')
+    if corr:
+        parts.append(f'corr={corr}')
+    return ' '.join(parts)
+
+
 def _run_wevtutil(args, max_bytes=_MAX_PAYLOAD):
     """Run wevtutil without a shell; stdout is bounded and never printed."""
     completed = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -214,14 +309,14 @@ def _run_wevtutil(args, max_bytes=_MAX_PAYLOAD):
     return completed.stdout
 
 
-def _query_events(run, limit):
+def _query_events(run, limit, labeled=False):
     """Ask wevtutil for recent RasClient records; only stdout is interpreted."""
     if type(limit) is not int or not 0 < limit <= _MAX_RECORDS:
         raise ValueError('invalid record limit')
     query = "*[System[Provider[@Name='" + _SOURCE + "']]]"
     result = run(['wevtutil', 'qe', _CHANNEL, '/q:' + query, '/rd:true',
                   '/c:' + str(limit), '/f:xml'], _MAX_PAYLOAD)
-    return parse_query_xml(result, limit)
+    return parse_labeled_events(result, limit) if labeled else parse_query_xml(result, limit)
 
 
 def main(argv=None):
@@ -229,7 +324,11 @@ def main(argv=None):
         print('::error::HOME L2TP diagnostics require Windows', flush=True)
         return 1
     limit = 200
-    args = list(sys.argv[1:] if argv is None else argv)
+    raw = list(sys.argv[1:] if argv is None else argv)
+    labels = '--labels' in raw
+    args = [item for item in raw if item != '--labels']
+    if labels and not args:
+        limit = 40
     if len(args) == 2 and args[0] == '--limit':
         try:
             limit = int(args[1], 10)
@@ -244,7 +343,7 @@ def main(argv=None):
     bit = read_host_bit()
     print(f'::notice::HOME NAT-T AssumeUDPEncapsulationContextOnSendRule={bit}', flush=True)
     try:
-        records = _query_events(_run_wevtutil, limit)
+        records = _query_events(_run_wevtutil, limit, labeled=labels)
     except (OSError, ValueError, AttributeError, NotImplementedError,
             subprocess.SubprocessError) as error:
         code = getattr(error, 'win32', None)
@@ -254,6 +353,23 @@ def main(argv=None):
         # anything about L2TP on this path, and do not fail the job.
         print('::warning::HOME Application event log unreadable; no L2TP conclusion', flush=True)
         return 1
+    if labels:
+        # Only the local connection name and correlation id are printed; the
+        # values are validated so no other field can reach the log.
+        shown = 0
+        for item in records:
+            try:
+                line = format_attempt(item)
+            except ValueError:
+                continue
+            print(f'::notice::HOME RasClient attempt: {line}', flush=True)
+            shown += 1
+            if shown >= 12:
+                break
+        if not shown:
+            print('::warning::HOME RasClient records have no labelled connection names', flush=True)
+        print('::warning::Names and codes only; no message text, user or address.', flush=True)
+        return 0
     try:
         summary = summarize_events(records)
     except ValueError:

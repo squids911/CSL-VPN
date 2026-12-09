@@ -154,3 +154,48 @@ def test_failed_query_reports_fixed_code_only():
     with pytest.raises(mod._LogError) as info:
         mod._query_events(run, 10)
     assert info.value.win32 == 5
+
+
+def _labeled(event_id, level, pairs, unlabeled=('private-user',)):
+    data = ''.join(f'<Data Name="{name}">{value}</Data>' for name, value in pairs)
+    data += ''.join(f'<Data>{value}</Data>' for value in unlabeled)
+    return ('<Event><System><EventID>' + str(event_id) + '</EventID><Level>' + str(level) +
+            '</Level><Computer>private-host</Computer></System><EventData>' + data +
+            '</EventData></Event>').encode('utf-8')
+
+
+CORR = '{67908129-6B3F-46BD-A3E9-04B723FDC833}'
+
+
+def test_labeled_events_keep_only_connection_name_and_correlation():
+    payload = _labeled(20227, 2, [('CoId', CORR), ('ConnectionName', 'CSL-VPN test-net')],
+                       unlabeled=('private-user', '789'))
+    assert mod.parse_labeled_events(payload) == ((20227, 2, CORR, 'CSL-VPN test-net', '789'),)
+    line = mod.format_attempt(mod.parse_labeled_events(payload)[0])
+    assert line == f'id=20227 code=789 connection="CSL-VPN test-net" corr={CORR}'
+
+
+def test_labeled_events_reject_unsafe_values():
+    payload = _labeled(20227, 2, [('CoId', '{bad}'), ('ConnectionName', 'x; rm -rf /')],
+                       unlabeled=('789',))
+    assert mod.parse_labeled_events(payload) == ((20227, 2, '', '', '789'),)
+    with pytest.raises(ValueError):
+        mod.format_attempt((20227, 2, 'x', 'name', '789'))
+    with pytest.raises(ValueError):
+        mod.format_attempt((20227, 2, '', 'name', 'not-a-code'))
+    with pytest.raises(ValueError):
+        mod.format_attempt((20227, 2, '', 'a\nb', '789'))
+    with pytest.raises(ValueError):
+        mod.format_attempt(('x',))
+
+
+def test_labeled_mode_prints_names_but_never_users_or_messages(monkeypatch, capsys):
+    from types import SimpleNamespace
+    monkeypatch.setattr(mod, 'os', SimpleNamespace(name='nt'))
+    monkeypatch.setattr(mod, 'read_host_bit', lambda: 'absent(0)')
+    payload = _labeled(20222, 4, [('CoId', CORR), ('ConnectionName', 'CSL-VPN test-net')])
+    monkeypatch.setattr(mod, '_run_wevtutil', lambda args, max_bytes=0: payload)
+    assert mod.main(['--labels']) == 0
+    out = capsys.readouterr().out
+    assert 'CSL-VPN test-net' in out and CORR in out
+    assert 'private-user' not in out and 'private-host' not in out
