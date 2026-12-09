@@ -47,6 +47,7 @@ _HINT = {
     792: 'security negotiation timed out (IKE UDP 500/4500 blocked)',
     800: 'tunnel could not be established (server unreachable or IPsec parameters)',
     809: 'server not responding (firewall/NAT/router blocking, or server down)',
+    811: 'pre-shared key mismatch (ERROR_VPN_BAD_PSK) between client and server',
     812: 'server policy rejects the configured authentication method',
     13801: 'IPsec authentication failure (PSK mismatch)',
 }

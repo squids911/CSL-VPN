@@ -53,3 +53,30 @@ def test_target_script_prints_no_secret_values():
     # The PSK is only reported as a presence flag, never as a value.
     assert 'pskFlag' in TARGET
     assert "Write-Line (\"L2TP PSK              : {0}\" -f $pskFlag)" in TARGET.replace('\r\n', '\n')
+
+
+CONNECT = (ROOT.parent / 'host' / 'Connect-CslVpnL2tp.ps1')
+CONNECT_TEXT = CONNECT.read_text(encoding='utf-8-sig') if CONNECT.exists() else ''
+
+
+def test_connect_script_takes_psk_from_either_dialog_field():
+    # Get-Credential hides a console Read-Host bug that returned an empty PSK.
+    assert 'Get-Credential -UserName \'psk\'' in CONNECT_TEXT
+    assert 'fromUserField' in CONNECT_TEXT
+    assert 'Read-Host -AsSecureString' not in CONNECT_TEXT
+
+
+def test_connect_script_recreates_profile_and_contains_psk():
+    assert 'Remove-VpnConnection -Name $Name -Force' in CONNECT_TEXT
+    assert '-L2tpPsk $plainPsk' in CONNECT_TEXT
+    # the key is never printed
+    assert 'Say $psk' not in CONNECT_TEXT and 'Write-Host $psk' not in CONNECT_TEXT
+
+
+def test_connect_script_keeps_ike_logging_optional_and_restores_it():
+    # Some Windows builds do not register the IKE channel; enabling it must
+    # never stop the dial and must be undone when it was changed.
+    assert 'function Enable-IkeLog' in CONNECT_TEXT
+    assert 'unavailable on this Windows build (optional)' in CONNECT_TEXT
+    assert 'if ($ike.Changed) { Disable-IkeLog $ike.Name }' in CONNECT_TEXT
+    assert "IKEEXT/Operational" in CONNECT_TEXT
