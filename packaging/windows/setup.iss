@@ -66,6 +66,23 @@ Filename: "{app}\{#MyAppExeName}"; Description: "Открыть мастер н�
 Type: filesandordirs; Name: "{app}"
 
 [Code]
+{ Последняя непустая строка журнала установки — причина отказа службы. }
+function LastSetupLogLine(): String;
+var
+  LogPath: String;
+  Lines: TArrayOfString;
+  I: Integer;
+begin
+  Result := '';
+  LogPath := ExpandConstant('{commonappdata}\CSL-VPN\setup.log');
+  if not FileExists(LogPath) then
+    exit;
+  if LoadStringsFromFile(LogPath, Lines) then
+    for I := 0 to GetArrayLength(Lines) - 1 do
+      if Lines[I] <> '' then
+        Result := Lines[I];
+end;
+
 function RunServiceHelper(const Path, Params: String): Boolean;
 var
   ExitCode: Integer;
@@ -108,13 +125,23 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   InstallCommand: String;
+  LogDetail: String;
 begin
   if CurStep = ssPostInstall then begin
     InstallCommand := '--setup-install';
     if WizardIsTaskSelected('cleanprofile') then
       InstallCommand := '--setup-install-clean-profile';
-    if not RunServiceHelper(ExpandConstant('{app}\CSL-VPN-Service.exe'), InstallCommand) then
-      RaiseException('Не удалось установить или запустить службу CSL-VPN. Профили сохранены.');
+    if not RunServiceHelper(ExpandConstant('{app}\CSL-VPN-Service.exe'), InstallCommand) then begin
+      { Причина отказа пишется службой в журнал — показываем её в окне Setup. }
+      LogDetail := LastSetupLogLine();
+      if LogDetail <> '' then
+        RaiseException('Служба CSL-VPN не установилась. Профили сохранены.' + #13#10 +
+                       'Причина: ' + LogDetail + #13#10 +
+                       'Подробности: %ProgramData%\CSL-VPN\setup.log')
+      else
+        RaiseException('Служба CSL-VPN не установилась. Профили сохранены.' + #13#10 +
+                       'Журнал: %ProgramData%\CSL-VPN\setup.log');
+    end;
   end;
 end;
 

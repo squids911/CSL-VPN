@@ -15,6 +15,38 @@ class UnsafeLegacyProfile(SetupError):
     """Legacy folder or profile cannot be trusted for elevated migration."""
 
 
+# Причина отказа → короткая подсказка для Setup.exe. Ключи-подстроки сверяются
+# с текстом исключения, поэтому формулировки в WindowsServiceSetup не менять
+# без правки этой таблицы.
+SETUP_HINTS = (
+    ('close all running CSL-VPN clients first',
+     'закрыт ли наш клиент: сценарий установки мог оставить процесс cslvpn-*.exe'),
+    ('existing service was not stopped', 'служба CSL-VPN не остановилась'),
+    ('service startup failed',
+     'служба запускается и сразу останавливается — смотрите журнал службы'),
+    ('service startup timed out', 'служба не перешла в состояние «работает» за 90 с'),
+    ('service stop timed out', 'служба не остановилась за 90 с'),
+    ('required installation file missing', 'после копирования нет CSL-VPN-Service.exe'),
+    ('incorrect service executable', 'запущен не установленный файл службы'),
+    ('not owned by this installation',
+     'служба с таким именем создана другой установкой — удалите её'),
+    ('unsafe setup path', 'небезопасные права на каталог Program Files\\CSL-VPN'),
+    ('untrusted', 'владелец/права каталога или профиля вне SYSTEM и Administrators'),
+    ('cannot open service', 'нет прав на управление службой'),
+    ('cannot create service', 'служба не создана — проверьте права администратора'),
+    ('cannot start service', 'служба не запустилась'),
+)
+
+
+def explain(message: str) -> str:
+    """Человеческая подсказка к отказу установки службы (для Setup.exe)."""
+    text = (message or '').lower()
+    for needle, hint in SETUP_HINTS:
+        if needle.lower() in text:
+            return hint
+    return ''
+
+
 class ServiceSetup:
     def __init__(self, platform, *, clean_profile=False):
         if type(clean_profile) is not bool:

@@ -1,6 +1,7 @@
 """Experimental SCM binary. Not included in the installer yet."""
 import sys
 import subprocess
+import time
 from cslvpn_client.service_host import dispatch
 from cslvpn_client.service_pipe import run_pipe
 from cslvpn_client.service_app import application_snapshot, load_client_state
@@ -296,6 +297,15 @@ def ci_wireguard_storage_worker(stop, ready):
         key.Close()
 
 
+def _setup_log_path():
+    """Журнал шагов установки рядом с журналами приложения (ProgramData)."""
+    import os
+    base = os.environ.get('ProgramData') or r'C:\ProgramData'
+    directory = os.path.join(base, 'CSL-VPN')
+    os.makedirs(directory, exist_ok=True)
+    return os.path.join(directory, 'setup.log')
+
+
 def installer_command(operation):
     """Private Setup.exe helper, with no arbitrary executable/service names."""
     from cslvpn_client.service_setup import ServiceSetup
@@ -324,9 +334,19 @@ if __name__ == "__main__":
         except Exception as exc:
             # Fixed, non-secret code for the legacy ACL guard; never include
             # paths, profile contents or arbitrary exception text in Setup.
-            from cslvpn_client.service_setup import UnsafeLegacyProfile
+            from cslvpn_client.service_setup import UnsafeLegacyProfile, explain
             if sys.argv[1] == '--setup-prepare' and isinstance(exc, UnsafeLegacyProfile):
                 raise SystemExit(20)
+            # Причина отказа попадает в журнал установки: без этого в окне
+            # Setup.exe видно только «Профили сохранены», и починить нечего.
+            try:
+                hint = explain(str(exc))
+                with open(_setup_log_path(), 'a', encoding='utf-8') as fh:
+                    fh.write('%s step=%s error=%s: %s%s\n' % (
+                        time.strftime('%Y-%m-%d %H:%M:%S'), sys.argv[1].lstrip('-'),
+                        type(exc).__name__, exc, (' hint=' + hint) if hint else ''))
+            except Exception:
+                pass
             raise SystemExit(1)
         raise SystemExit(0)
     if "--ci-real-wireguard-app" in sys.argv[1:]:

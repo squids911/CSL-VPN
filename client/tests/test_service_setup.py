@@ -167,3 +167,27 @@ def test_clean_service_initial_state_never_reads_legacy(monkeypatch):
     launcher.experimental_clean_profile_worker(None, None)
     assert calls == [ClientState]
     assert calls[0]().networks == {}
+
+class TestSetupHints:
+    """Setup.exe показывает причину отказа — таблица подсказок должна её знать."""
+
+    def test_known_failures_have_hints(self):
+        from cslvpn_client.service_setup import explain
+
+        cases = {
+            "close all running CSL-VPN clients first": "закрыт ли наш клиент",
+            "service startup failed": "журнал службы",
+            "service startup timed out": "90 с",
+            "required installation file missing": "CSL-VPN-Service.exe",
+            "unsafe setup path": "Program Files",
+            "not owned by this installation": "другой установкой",
+            "incorrect service executable": "не установленный файл службы",
+        }
+        for message, expected in cases.items():
+            hint = explain(message)
+            assert expected in hint, (message, hint)
+
+    def test_unknown_failure_has_no_hint(self):
+        from cslvpn_client.service_setup import explain
+
+        assert explain("нечто совершенно неведомое") == ""
