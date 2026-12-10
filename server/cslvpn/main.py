@@ -33,7 +33,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="CSL-VPN",
-    description="Мультипротокольный VPN-сервер (WireGuard + SoftEther) с админ-панелью",
+    description="WireGuard VPN-сервер с админ-панелью",
     version=settings.client_version,
     lifespan=lifespan,
     docs_url="/api/docs",

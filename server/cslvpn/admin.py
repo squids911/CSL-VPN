@@ -758,7 +758,7 @@ def member_detail(
         "member_detail.html",
         _ctx(request, admin, "members", member=member, bundle=bundle, networks=nets,
              client_logs=_client_logs(member.id),
-             sealed_hint="Секреты SoftEther хранятся в зашифрованном виде; перевыпуск — кнопкой ниже."),
+             sealed_hint="Ключи WireGuard хранятся в зашифрованном виде; перевыпустите устройство при необходимости."),
     )
 
 

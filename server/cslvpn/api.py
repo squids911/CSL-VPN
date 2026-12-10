@@ -283,9 +283,8 @@ def enroll(req: EnrollRequest, db: Session = Depends(get_db)) -> dict:
 def _server_vpn_ip(db: Session, net: Network) -> str:
     """Адрес сервера внутри туннеля, по которому доступна панель.
 
-    WireGuard поднимает на шлюзе подсети свой интерфейс. Если его нет, адрес
-    зависит от стека: у SoftEther панель видна через шлюз TAP-моста хаба, у
-    нативного L2TP — по адресу PPP-сервера.
+    WireGuard поднимает на шлюзе подсети свой интерфейс. Панель внутри
+    туннеля доступна по адресу шлюза сети.
     """
     has_wg = db.scalar(
         select(Listener.id).where(
@@ -556,10 +555,9 @@ async def upload_log(
 def android_provisioning_summary(
     subject: str = Depends(client_agent_auth), db: Session = Depends(get_db)
 ) -> dict:
-    """Данные для Android-мастера: параметры всех протоколов и QR для WireGuard.
+    """Параметры WireGuard и QR-код для импорта в Android.
 
-    Android-клиент вызывает после enroll/heartbeat; отдаём то, что реально поддерживает
-    официальное приложение WireGuard и системный VPN Android (L2TP/IPsec PSK, SSTP).
+    Вызывается Android-клиентом после регистрации устройства.
     """
     member = _member_from_subject(db, subject)
     return android_provisioning(db, member)

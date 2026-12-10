@@ -828,7 +828,7 @@ class SpeedTestDialog(QDialog):
 
 
 # --------------------------------------------------------------------------- #
-# L2TP/IPsec и Android
+# Android · параметры WireGuard
 # --------------------------------------------------------------------------- #
 class AndroidDialog(QDialog):
     def __init__(self, core, slug: str, parent: QWidget | None = None):
