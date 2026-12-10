@@ -25,6 +25,7 @@ export WINEPREFIX="${WINEPREFIX:-/opt/cslvpn-build/wine}"
 export WINEDEBUG="-all"
 export WINEDLLOVERRIDES="mscoree,mshtml="
 PY_WIN="${PY_WIN:-C:\\Python312\\python.exe}"
+PWSH_WIN="${PWSH_WIN:-C:\\pwsh\\pwsh.exe}"
 LOG="${LOG:-/var/log/cslvpn-build.log}"
 IMAGE="${IMAGE:-https://v.csl.by}"
 
@@ -32,10 +33,16 @@ log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" | tee -a "$LOG"; 
 
 [ "$(id -u)" = "0" ] || { echo "нужен root" >&2; exit 77; }
 [ -d "$WINEPREFIX" ] || { echo "нет WINEPREFIX $WINEPREFIX (docs/build-server.md)" >&2; exit 78; }
+[ -f "$WINEPREFIX/drive_c/pwsh/pwsh.exe" ] || { echo "нет Windows PowerShell 7 в префиксе (docs/build-server.md)" >&2; exit 78; }
 
 log "=== сборка: ветка $BRANCH, префикс $WINEPREFIX ==="
-git -C "$REPO_DIR" fetch --quiet --depth 1 origin "$BRANCH"
-git -C "$REPO_DIR" checkout --quiet -B "$BRANCH" FETCH_HEAD
+# Клон на сервере может быть без доступа к приватному origin: тогда собираем
+# то, что уже лежит в нём (код обновляется отдельно, см. docs/build-server.md).
+if git -C "$REPO_DIR" fetch --quiet --depth 1 origin "$BRANCH" 2>/dev/null; then
+  git -C "$REPO_DIR" checkout --quiet -B "$BRANCH" FETCH_HEAD
+else
+  log "origin недоступен — собираю текущий checkout ($(git -C "$REPO_DIR" rev-parse --short HEAD))"
+fi
 VERSION="$(python3 "$REPO_DIR/scripts/bump-version.py" --print)"
 COMMIT="$(git -C "$REPO_DIR" rev-parse --short HEAD)"
 log "версия $VERSION, коммит $COMMIT"
@@ -51,7 +58,7 @@ rm -rf "$WORK/client/dist" "$WORK/client/build" "$WORK/packaging/windows/dist" \
 cd "$WORK"
 log "сборка (PyInstaller + Inno Setup под Wine)"
 set +e
-timeout 3000 xvfb-run -a wine64 "$WINEPREFIX/drive_c/Program Files/PowerShell/7/pwsh.exe" \
+timeout 3000 xvfb-run -a wine64 "$PWSH_WIN" \
     -NoLogo -NoProfile -File "Z:\\$WORK\\scripts\\build-client-windows.ps1" \
     -Version "$VERSION" -ServerUrl "$IMAGE" -RequireDeps -Python "$PY_WIN" \
     > "$WORK/build.log" 2>&1
