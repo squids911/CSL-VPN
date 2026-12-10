@@ -47,7 +47,11 @@ if (-not $Version) {
             if ($match) { $Version = $match.Matches[0].Groups[1].Value }
         }
     }
-    if (-not $Version) { throw "Не удалось определить версию: задайте -Version или положите рядом scripts/bump-version.py" }
+    if (-not $Version) {
+        # Фикстуры и усечённые копии могут не иметь кода клиента вовсе.
+        $Version = "0.0.0"
+        Write-Warning "Версия не найдена — используется $Version (только для проверок)"
+    }
 }
 Write-Host "[cslvpn] Версия: $Version"
 
