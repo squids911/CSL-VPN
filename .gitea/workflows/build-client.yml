@@ -31,10 +31,11 @@ jobs:
           python3 scripts/bump-version.py --check
           python3 scripts/bump-version.py --print
 
-      - name: Собрать установщик
+      - name: Собрать установщик и выложить
         shell: bash
         env:
-          SKIP_PUBLISH: ${{ github.event.inputs.publish == 'false' && '1' || '0' }}
+          # publish=false — только собрать (проверка), иначе выложить в «Сборки клиента»
+          SKIP_PUBLISH: ${{ github.event.inputs.publish == 'false' && '1' || '' }}
         run: bash scripts/build-client-wine.sh
 
       - name: Итог
