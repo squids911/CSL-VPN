@@ -117,6 +117,18 @@ rm -rf /var/lib/gitea /etc/gitea /opt/cslvpn-build/runner
 Точечно: если сломается только Gitea — `systemctl stop gitea`, продукт
 продолжает работать через nginx (`/git/` вернёт 502, остальное — 200).
 
+## Проверено на живом узле (10.12.2026)
+
+| Шаг | Результат |
+|---|---|
+| Gitea 1.27.3 за nginx (`/git/`) | 200, ассеты отдаются, вход `csladmin` |
+| миграция репозитория | ветки `feature/windows-service`, `main`, теги `v0.3.2`, `v0.3.4` |
+| раннер `srv-vpn-runner` (act_runner 0.3.0, host-режим) | `online`, job'ы доходят |
+| сборка в Gitea Actions | **0.3.5**: `Job succeeded`, ~3.5 мин |
+| выкладка из job'а | `CSL-VPN-Setup-0.3.5.exe` → `/var/lib/cslvpn/downloads`, `http=200` |
+| постоянная ссылка после job'а | `https://v.csl.by/download/latest/windows-setup` → 0.3.5, SHA-256 совпал |
+| страница `/install` | показывает `v0.3.5` |
+
 ## Ограничения
 
 * **Сборка Windows-бинарника на Linux.** Подпись кода не применяется,

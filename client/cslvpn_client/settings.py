@@ -15,7 +15,7 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 APP_NAME = "CSL-VPN"
-CLIENT_VERSION = "0.3.5"
+CLIENT_VERSION = "0.3.6"
 
 # Каталог протоколов (единый для GUI и CLI). CSL-VPN работает только по
 # WireGuard: SSTP/L2TP/OpenVPN/SoftEther удалены из продукта. Второй профиль
