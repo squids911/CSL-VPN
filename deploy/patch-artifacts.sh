@@ -77,7 +77,7 @@ fi
 # Файлы одного типа: оставляем только текущую версию, чтобы /download/latest
 # не отдавал смесь версий.
 python3 - "$DL" "$VERSION" <<'PY'
-import re, sys
+import os, re, sys
 from pathlib import Path
 dl, version = Path(sys.argv[1]), sys.argv[2]
 patterns = {
@@ -87,6 +87,9 @@ patterns = {
     'rpm': re.compile(r'^cslvpn-client-(?P<v>\d+\.\d+\.\d+)-\d+[^/]*\.rpm$'),
 }
 for kind, rx in patterns.items():
+    if kind in ('deb', 'rpm') and os.environ.get('SKIP_PACKAGES') == '1':
+        print(f'оставляю прежние {kind}: SKIP_PACKAGES=1')
+        continue
     for p in sorted(dl.glob('*')):
         m = rx.match(p.name)
         if m and m.group('v') != version:
