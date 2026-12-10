@@ -114,3 +114,15 @@ echo "[cslvpn-wine] Inno Setup: $ISCC_WIN"
 echo "[cslvpn-wine] готово:"
 ls -la "$DIST"
 sha256sum "$SETUP"
+printf '%s  %s\n' "$(sha256sum "$SETUP" | cut -d' ' -f1)" "$(basename "$SETUP")" \
+    > /opt/cslvpn-build/last-build.txt 2>/dev/null || true
+
+# --- 6. Выкладка в «Сборки клиента» ---------------------------------------
+# SKIP_PUBLISH=1 — только сборка (проверка). Иначе файл попадает в каталог
+# выгрузки сервера и в постоянную ссылку /download/latest/windows-setup.
+if [ "${SKIP_PUBLISH:-0}" = "1" ]; then
+  echo "[cslvpn-wine] SKIP_PUBLISH=1 — выкладка пропущена, файл: $SETUP"
+  exit 0
+fi
+echo "[cslvpn-wine] выкладка в «Сборки клиента»"
+bash "$ROOT/scripts/publish-client-build.sh" "$SETUP"
