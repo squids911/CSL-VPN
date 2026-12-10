@@ -22,11 +22,15 @@ try {
         $previous = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
         try {
-            & pwsh -NoLogo -NoProfile -NonInteractive -File $script -SkipDeps -RequireDeps -CheckDepsOnly *> $null
+            # Вывод сохраняем: при отказе он объясняет причину, а не только «rejected».
+            $global:LastCheckOutput = & pwsh -NoLogo -NoProfile -NonInteractive -File $script -SkipDeps -RequireDeps -CheckDepsOnly 2>&1
             return $LASTEXITCODE
         } finally { $ErrorActionPreference = $previous }
     }
-    if ((Invoke-Check) -ne 0) { throw 'Valid synthetic dependencies were rejected' }
+    if ((Invoke-Check) -ne 0) {
+        $tail = ($global:LastCheckOutput | Select-Object -Last 8) -join ' | '
+        throw "Valid synthetic dependencies were rejected: $tail"
+    }
     [IO.File]::WriteAllText($wg, 'tampered')
     if ((Invoke-Check) -eq 0) { throw 'Tampered dependency was accepted' }
     Remove-Item -LiteralPath $wg
