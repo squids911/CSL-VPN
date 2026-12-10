@@ -1,0 +1,44 @@
+# Сборка установщика на своём git (Gitea Actions на srv-vpn).
+#
+# Отличие от .github/workflows: здесь нет windows-latest. Сборка идёт на
+# Linux-раннере под Wine (scripts/build-client-wine.sh) и по умолчанию сразу
+# выкладывает готовый Setup.exe в «Сборки клиента» сервера.
+# Подробности — docs/build-server.md.
+#
+# Запускается только вручную: каждый push не должен сам публиковать релиз.
+name: Установщик (свой git)
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Выложить Setup.exe в «Сборки клиента»"
+        type: boolean
+        default: true
+
+jobs:
+  windows-installer:
+    name: Сборка Setup.exe
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Получить код
+        uses: actions/checkout@v4
+
+      - name: Проверить версию
+        shell: bash
+        run: |
+          python3 scripts/bump-version.py --check
+          python3 scripts/bump-version.py --print
+
+      - name: Собрать установщик
+        shell: bash
+        env:
+          SKIP_PUBLISH: ${{ github.event.inputs.publish == 'false' && '1' || '0' }}
+        run: bash scripts/build-client-wine.sh
+
+      - name: Итог
+        shell: bash
+        run: |
+          cat /opt/cslvpn-build/last-build.txt 2>/dev/null || true
+          ls -la packaging/windows/dist
