@@ -18,6 +18,8 @@ param(
     # Пусто — версия берётся из кода клиента (единый источник правды).
     [string]$Version = "",
     [string]$ServerUrl = "https://v.csl.by",
+    # Интерпретатор для PyInstaller («python» в PATH; в Wine — путь к python.exe).
+    [string]$Python = "python",
     [switch]$SkipDeps,
     [switch]$RequireDeps,
     [switch]$CheckDepsOnly
@@ -65,6 +67,16 @@ if (-not $Version) {
 }
 Write-Host "[cslvpn] Версия: $Version"
 
+# --- Wine на Linux: пути и наличие Python ----------------------------------
+# Сборка под Wine — запасной путь, когда нет Windows (docs/build-server.md).
+# Проверяем заранее: иначе PyInstaller «падает» невнятной ошибкой о python.exe.
+$underWine = $false
+try { $underWine = ([string]$env:WINEPREFIX).Length -gt 0 } catch { $underWine = $false }
+if ($underWine -or $Python -ne "python") {
+    $pyCheck = Invoke-Native @($Python, "-c", "import sys; print(sys.platform)")
+    if ($pyCheck -ne 0) { throw "Python недоступен: $Python (сборка под Wine требует python.exe из префикса)" }
+}
+
 # --- консоль в UTF-8 -------------------------------------------------------
 # Windows PowerShell 5.1 декодирует вывод ssh.exe/scp.exe по кодовой странице
 # консоли (cp866/cp1251), а сервер отдаёт UTF-8 — кириллица превращается в
@@ -106,7 +118,7 @@ Write-Host "[cslvpn] Сборка клиента версии $Version" -Foregro
 # ---------------------------------------------------------------- зависимости
 if (-not $SkipDeps) {
     Write-Host "[cslvpn] Установка PyInstaller и PySide6 (GUI на Qt 6)"
-    $rc = Invoke-Native @("python", "-m", "pip", "install", "--upgrade", "pip", "pyinstaller", "PySide6-Essentials")
+    $rc = Invoke-Native @($Python, "-m", "pip", "install", "--upgrade", "pip", "pyinstaller", "PySide6-Essentials")
     if ($rc -ne 0) { throw "pip install pyinstaller завершился с ошибкой ($rc)" }
 
 }
@@ -132,7 +144,16 @@ foreach ($dep in $deps.dependencies.PSObject.Properties) {
         $temporary = "$target.download-$([guid]::NewGuid().ToString('N'))"
         Write-Host "[cslvpn] Загрузка $name ($($info.file))"
         try {
-            Invoke-WebRequest -Uri $info.url -OutFile $temporary -UseBasicParsing
+            try {
+                Invoke-WebRequest -Uri $info.url -OutFile $temporary -UseBasicParsing
+            } catch {
+                # Под Wine/WinHTTP загрузка часто невозможна — берём curl, если он есть.
+                $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+                if (-not $curl) { $curl = Get-Command curl -ErrorAction SilentlyContinue }
+                if (-not $curl) { throw }
+                & $curl.Source -fsSL $info.url -o $temporary
+                if ($LASTEXITCODE -ne 0) { throw "curl exited $LASTEXITCODE" }
+            }
             if ((Get-FileHash -LiteralPath $temporary -Algorithm SHA256).Hash -ne $info.sha256) {
                 throw "SHA-256 mismatch"
             }
@@ -156,7 +177,7 @@ if ($CheckDepsOnly) { exit 0 }
 # ---------------------------------------------------------------- PyInstaller
 Write-Host "[cslvpn] Сборка exe (PyInstaller, --noconsole)"
 Push-Location (Join-Path $root "client")
-$pyiRc = Invoke-Native @("python", "-m", "PyInstaller", "--noconfirm", "--clean",
+$pyiRc = Invoke-Native @($Python, "-m", "PyInstaller", "--noconfirm", "--clean",
     "--onefile", "--windowed", "--name", "CSL-VPN",
     "--icon", (Join-Path $pkg "assets\cslvpn.ico"),
     "--add-data", "cslvpn_client;cslvpn_client", "--noupx",
@@ -174,7 +195,7 @@ Copy-Item $exe (Join-Path $pkg "CSL-VPN.exe") -Force
 # запущенный процесс. Иначе SCM пишет события 7039/7023 и служба падает на старте.
 Write-Host "[cslvpn] Сборка служебного host (--onedir, без дочернего процесса)"
 Push-Location (Join-Path $root "client")
-$svcRc = Invoke-Native @("python", "-m", "PyInstaller", "--noconfirm", "--clean",
+$svcRc = Invoke-Native @($Python, "-m", "PyInstaller", "--noconfirm", "--clean",
     "--onedir", "--windowed", "--name", "CSL-VPN-Service",
     "--paths", (Join-Path $root "client"), "--noupx",
     (Join-Path $pkg "service_launcher.py"))
@@ -192,7 +213,7 @@ Write-Host ("[cslvpn] Служба: {0} файлов в {1}" -f (Get-ChildItem -
 # службой он не регистрируется, поэтому ограничение SCM (см. выше) не действует.
 Write-Host "[cslvpn] Сборка helper для проверок Setup"
 Push-Location (Join-Path $root "client")
-$helperRc = Invoke-Native @("python", "-m", "PyInstaller", "--noconfirm", "--clean",
+$helperRc = Invoke-Native @($Python, "-m", "PyInstaller", "--noconfirm", "--clean",
     "--onefile", "--windowed", "--name", "CSL-VPN-SetupHelper",
     "--paths", (Join-Path $root "client"), "--noupx",
     (Join-Path $pkg "service_launcher.py"))
@@ -211,7 +232,9 @@ $isccCandidates = @(
     "${env:ProgramFiles}\Inno Setup 6\ISCC.exe",
     "${env:CommonProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
     "${env:CommonProgramFiles}\Inno Setup 6\ISCC.exe",
-    (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe")
+    (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe"),
+    # Wine: Inno Setup поставлен в префикс (docs/build-server.md)
+    "C:\Inno\ISCC.exe"
 )
 $iscc = $isccCandidates | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
 if (-not $iscc) {
