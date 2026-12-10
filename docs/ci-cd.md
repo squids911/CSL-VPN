@@ -129,3 +129,16 @@ Release workflow использует `-RequireDeps` и требует пров�
   (`dpkg-deb --build` с `Architecture: arm64`) — задел на будущее.
 * Android-клиент — не приложение, а параметры (QR + L2TP/IPsec PSK), поэтому
   отдельной сборки нет.
+
+## Состояние GitHub Actions (10.12.2026)
+
+Задания в репозитории не запускаются: любой workflow, включая минимальный
+`echo`, завершается за ~2 секунды без шагов, логи не создаются, перезапуск
+ранее успешного прогона падает так же. Раннер `YA-PC-HOME` числится `online`
+и не занят. Поэтому установщик **0.3.4 собрана на сервере под Wine** —
+`scripts/build-client-wine.sh`, см. **`docs/build-server.md`**, а раздача идёт
+через `/var/lib/cslvpn/downloads` и страницу «Сборки клиента».
+
+Когда Actions заработают: шаг «Выкладка в «Сборки клиента»» в `installer.yml`
+публикует Setup.exe прямо в каталог выгрузки (секрет `CSLVPN_DEPLOY_KEY`,
+переменные `CSLVPN_DEPLOY_HOST`/`CSLVPN_DEPLOY_PORT`).

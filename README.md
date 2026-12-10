@@ -63,8 +63,10 @@ L2TP/SSTP/OpenVPN/SoftEther из продукта удалены вместе с
 
 ### Версии и область действия
 
-* Последний опубликованный релиз — **0.3.2** (`Setup.exe`, сборка `847585b`).
-  В коде ветки уже стоит **0.3.3**.
+* Опубликованный релиз — **0.3.4** (`Setup.exe`, сборка `c485f5a`), он же лежит
+  в «Сборках клиента»: https://v.csl.by/download/latest/windows-setup.
+  0.3.4 собрана на сервере под Wine — GitHub Actions с 10.12.2026 не запускает
+  задания (см. `docs/build-server.md`).
 * Номер версии живёт в одном месте — `CLIENT_VERSION` в
   `client/cslvpn_client/settings.py` (и дублируется в `client/pyproject.toml`).
   Менять его руками не нужно: `python3 scripts/bump-version.py --bump patch`
