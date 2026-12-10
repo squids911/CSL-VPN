@@ -8,6 +8,26 @@ from cslvpn_client.service_app import application_snapshot, load_client_state
 from cslvpn_client.service_preferences import Preferences, WindowsRegistryBackend, initial_preferences
 
 
+def _stage(name, callback, *args, **kwargs):
+    """Выполнить стадию старта, отметив её в журнале и назвав при отказе."""
+    from cslvpn_client.service_runtime import startup_stage_error
+    _log_line('startup stage=%s begin' % name)
+    try:
+        result = callback(*args, **kwargs)
+    except BaseException as exc:
+        # Тип исключения не меняем (на него опираются вызывающие и тесты):
+        # помечаем стадию атрибутом и пишем её в журнал.
+        try:
+            if not getattr(exc, 'csl_stage', None):
+                exc.csl_stage = name
+        except Exception:
+            pass
+        _log_line('startup stage=%s error=%s' % (name, startup_stage_error(exc)))
+        raise
+    _log_line('startup stage=%s ok' % name)
+    return result
+
+
 def worker(stop, ready):
     backend = WindowsRegistryBackend()
     try:
@@ -23,10 +43,11 @@ def managed_core_worker(stop, ready, registry_path, enrollment_path=None, *, loc
     from cslvpn_client.service_profile import ServiceProfileStore, WindowsProfileBackend
     from cslvpn_client.service_runtime import ServiceApplication
 
-    with WindowsCoreLease():
-        profile = WindowsProfileBackend(path=registry_path)
+    lease = _stage('lease', WindowsCoreLease)
+    with lease:
+        profile = _stage('profile-key', WindowsProfileBackend, path=registry_path)
         try:
-            store = ServiceProfileStore(profile, initial_state)
+            store = _stage('profile-store', ServiceProfileStore, profile, initial_state)
             journal_backend = None
             try:
                 if enrollment_path is not None:
@@ -42,12 +63,12 @@ def managed_core_worker(stop, ready, registry_path, enrollment_path=None, *, loc
                     options['tunnel_driver'] = tunnel_driver
                 if tunnel_driver_factory is not None:
                     options['tunnel_driver_factory'] = tunnel_driver_factory
-                application = ServiceApplication(store, **options)
+                application = _stage('application', ServiceApplication, store, **options)
                 try:
                     # Reader policy is independent of enrollment support.
                     # Only isolated CI explicitly opts into broader access.
-                    run_pipe(stop, snapshot_provider=application.snapshot, ready=ready,
-                             application=application, local_readers=local_readers)
+                    _stage('ipc', run_pipe, stop, snapshot_provider=application.snapshot,
+                           ready=ready, application=application, local_readers=local_readers)
                 finally:
                     application.close()
             finally:
@@ -306,6 +327,15 @@ def _setup_log_path():
     return os.path.join(directory, 'setup.log')
 
 
+def _log_line(text):
+    """Дописать строку в журнал установки/старта службы. Ничего не ломает."""
+    try:
+        with open(_setup_log_path(), 'a', encoding='utf-8') as fh:
+            fh.write('%s %s\n' % (time.strftime('%Y-%m-%d %H:%M:%S'), text))
+    except Exception:
+        pass
+
+
 def installer_command(operation):
     """Private Setup.exe helper, with no arbitrary executable/service names."""
     from cslvpn_client.service_setup import ServiceSetup
@@ -369,4 +399,15 @@ if __name__ == "__main__":
         selected = experimental_managed_worker
     else:
         selected = worker
-    raise SystemExit(dispatch(selected))
+    try:
+        raise SystemExit(dispatch(selected))
+    except SystemExit:
+        raise
+    except BaseException as exc:
+        # Служба стартует и падает без объяснений: пишем стадию в журнал, чтобы
+        # Setup.exe показал причину, а не «запускается и сразу останавливается».
+        from cslvpn_client.service_runtime import startup_stage_error
+        error = startup_stage_error(exc)
+        _log_line('service fatal%serror=%s' % (
+            ' stage=%s ' % error.stage if error.stage != 'startup' else ' ', error))
+        raise

@@ -176,10 +176,64 @@ if (Test-Path -LiteralPath $WgExe) {
 } else { Info 'WireGuard не установлен' }
 
 # --------------------------------------------------------------------------- #
+Head '4b. Проверка запуска службы'
+# Пробуем поднять службу и смотрим, что она записала в журнал: так видно стадию,
+# на которой она падает (lease — мьютекс, profile-key — ключ реестра и т. д.).
+if (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) {
+    $before = 0
+    if (Test-Path -LiteralPath $SetupLog) { $before = (Get-Content -LiteralPath $SetupLog).Count }
+    Start-Service -Name $ServiceName -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 4
+    $svc2 = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+    Info ('состояние после попытки запуска: ' + $svc2.Status)
+    if (Test-Path -LiteralPath $SetupLog) {
+        $newLines = @(Get-Content -LiteralPath $SetupLog | Select-Object -Skip $before)
+        if ($newLines.Count -gt 0) {
+            Info 'новые строки журнала:'
+            $newLines | ForEach-Object { Info ('  ' + $_) }
+            $fatal = $newLines | Where-Object { $_ -match 'fatal|error=' } | Select-Object -Last 1
+            if ($fatal) {
+                $problems += 'служба падает на старте: ' + $fatal
+                Bad ('причина: ' + $fatal)
+            }
+        } else { Warn 'служба не оставила записей о старте' }
+    }
+} else { Info 'служба не зарегистрирована — сначала установите заново' }
+
+# --------------------------------------------------------------------------- #
+Head '4c. Ключи службы в реестре'
+$regPaths = @(
+    'HKLM:\SOFTWARE\CSL\VPN-Service\Profile',
+    'HKLM:\SOFTWARE\CSL\VPN-Service',
+    'HKLM:\SOFTWARE\CSL\VPN'
+)
+foreach ($rp in $regPaths) {
+    if (Test-Path $rp) {
+        $names = @((Get-Item $rp).GetValueNames())
+        Info ($rp + ' -> ' + ($names -join ', '))
+    } else { Info ($rp + ' -> нет') }
+}
+$profileKey = 'HKLM:\SOFTWARE\CSL\VPN-Service\Profile'
+if (Test-Path $profileKey) {
+    $rawValue = (Get-ItemProperty -Path $profileKey -Name 'ProfileV1' -ErrorAction SilentlyContinue).ProfileV1
+    if ($null -ne $rawValue) {
+        try { $null = $rawValue | ConvertFrom-Json; Ok 'профиль службы ProfileV1 читается' }
+        catch {
+            Bad 'профиль службы ProfileV1 повреждён — служба на нём упадёт'
+            $problems += 'битый ключ ProfileV1 в HKLM\SOFTWARE\CSL\VPN-Service\Profile'
+            if ($Fix) {
+                Remove-ItemProperty -Path $profileKey -Name 'ProfileV1' -ErrorAction SilentlyContinue
+                Ok 'ключ ProfileV1 удалён (профиль будет создан заново)'
+            }
+        }
+    }
+}
+
+# --------------------------------------------------------------------------- #
 Head '5. Журнал установки'
 if (Test-Path -LiteralPath $SetupLog) {
     Ok ('журнал: ' + $SetupLog)
-    Get-Content -LiteralPath $SetupLog -Tail 12 | ForEach-Object { Info $_ }
+    Get-Content -LiteralPath $SetupLog -Tail 20 | ForEach-Object { Info $_ }
 } else {
     Warn ('журнала нет: ' + $SetupLog + ' (появится после следующего запуска Setup.exe)')
 }
@@ -210,7 +264,7 @@ if (Test-Path -LiteralPath $WgExe) {
 Head 'Итог'
 if ($problems.Count -eq 0) {
     Ok 'явных помех не найдено — запускайте Setup.exe заново'
-    Info 'Если снова «Профили сохранены», пришлите файл ' + $SetupLog
+    Info 'Если снова ошибка, пришлите файл ' + $SetupLog + ' (в нём стадии старта службы)'
 } else {
     foreach ($p in $problems) { Bad $p }
     if ($Fix) {

@@ -137,6 +137,27 @@ def _service_api(server: str, **kwargs) -> ServerApi:
     return ServerApi(server, follow_redirects=False, include_error_detail=False, **kwargs)
 
 
+class StartupStageError(RuntimeError):
+    """Отказ на конкретной стадии старта службы.
+
+    Сообщение короткое и без секретов: оно попадает в журнал установки и в окно
+    Setup.exe, поэтому по нему должно быть сразу понятно, что чинить.
+    """
+
+    def __init__(self, stage: str, message: str):
+        self.stage = stage
+        super().__init__(f"{stage}: {message}")
+
+
+def startup_stage_error(exc: BaseException) -> StartupStageError:
+    """Перевести любое исключение стадии в StartupStageError без утечки данных."""
+    if isinstance(exc, StartupStageError):
+        return exc
+    text = str(exc).strip().replace("\n", " ")[:300]
+    return StartupStageError(getattr(exc, "csl_stage", "startup"),
+                             f"{type(exc).__name__}: {text}" if text else type(exc).__name__)
+
+
 class ServiceApplication:
     """Own a single core and serialize all currently exposed operations."""
 
@@ -153,6 +174,9 @@ class ServiceApplication:
             raise ValueError('multiple tunnel drivers')
         if tunnel_driver_factory is not None:
             # Recovery must finish before any workers can start or IPC opens.
+            # Ошибку не подменяем типом: исходное исключение пробрасывается как
+            # есть (на него опираются тесты и вызывающий код), а стадию отмечает
+            # обёртка _stage в service_launcher.
             tunnel_driver = tunnel_driver_factory(self._tunnel_profile)
             tunnel_driver.recover()
         # Explicit protocol capabilities prevent enrolling a device for a

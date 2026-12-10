@@ -191,3 +191,79 @@ class TestSetupHints:
         from cslvpn_client.service_setup import explain
 
         assert explain("нечто совершенно неведомое") == ""
+
+
+class TestStartupStages:
+    """Старт службы должен называть стадию отказа: по ней Setup.exe показывает причину."""
+
+    def test_stage_error_carries_stage_and_message(self):
+        from cslvpn_client.service_runtime import StartupStageError, startup_stage_error
+
+        error = startup_stage_error(ValueError("нет доступа к ключу"))
+        assert isinstance(error, StartupStageError)
+        assert "ValueError" in str(error)
+        assert "нет доступа к ключу" in str(error)
+
+    def test_stage_error_does_not_leak_long_text(self):
+        from cslvpn_client.service_runtime import startup_stage_error
+
+        error = startup_stage_error(RuntimeError("x" * 5000))
+        assert len(str(error)) < 400
+
+    def test_stage_error_is_idempotent(self):
+        from cslvpn_client.service_runtime import StartupStageError, startup_stage_error
+
+        original = StartupStageError("profile-key", "registry denied")
+        assert startup_stage_error(original) is original
+
+    def test_stage_name_is_preserved_from_attribute(self):
+        from cslvpn_client.service_runtime import StartupStageError, startup_stage_error
+
+        class Denied(PermissionError):
+            csl_stage = "lease"
+
+        error = startup_stage_error(Denied("muted"))
+        assert error.stage == "lease"
+
+
+class TestServiceLauncherStages:
+    """service_launcher пишет стадии старта в журнал установки."""
+
+    def test_stage_logs_begin_and_ok(self, tmp_path, monkeypatch):
+        import importlib.util
+        from pathlib import Path
+
+        monkeypatch.setenv("ProgramData", str(tmp_path))
+        spec = importlib.util.spec_from_file_location(
+            "cslvpn_service_launcher",
+            Path(__file__).resolve().parents[2] / "packaging" / "windows" / "service_launcher.py")
+        launcher = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(launcher)
+
+        assert launcher._stage("lease", lambda: 42) == 42
+        log = (tmp_path / "CSL-VPN" / "setup.log").read_text(encoding="utf-8")
+        assert "stage=lease begin" in log
+        assert "stage=lease ok" in log
+
+    def test_stage_failure_names_stage(self, tmp_path, monkeypatch):
+        import importlib.util
+        from pathlib import Path
+
+        import pytest
+
+        monkeypatch.setenv("ProgramData", str(tmp_path))
+        spec = importlib.util.spec_from_file_location(
+            "cslvpn_service_launcher",
+            Path(__file__).resolve().parents[2] / "packaging" / "windows" / "service_launcher.py")
+        launcher = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(launcher)
+
+        def boom():
+            raise OSError(5, "access denied")
+
+        with pytest.raises(OSError) as info:
+            launcher._stage("profile-key", boom)
+        # Тип исключения сохраняется, стадия видна в атрибуте и в журнале.
+        assert info.value.csl_stage == "profile-key"
+        log = (tmp_path / "CSL-VPN" / "setup.log").read_text(encoding="utf-8")
+        assert "stage=profile-key error=" in log
