@@ -4,8 +4,6 @@ name: Установщик Windows
 # Артефакты CI упираются в квоту хранилища GitHub, а у релизов отдельный
 # лимит — поэтому готовый установщик доставляется ссылкой на релиз.
 on:
-  push:
-    branches: [feature/windows-service]
   workflow_dispatch:
     inputs:
       version:
