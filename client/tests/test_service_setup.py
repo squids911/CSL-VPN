@@ -233,7 +233,7 @@ class TestServiceLauncherStages:
         import importlib.util
         from pathlib import Path
 
-        monkeypatch.setenv("ProgramData", str(tmp_path))
+        monkeypatch.setenv("CSLVPN_SETUP_LOG_DIR", str(tmp_path))
         spec = importlib.util.spec_from_file_location(
             "cslvpn_service_launcher",
             Path(__file__).resolve().parents[2] / "packaging" / "windows" / "service_launcher.py")
@@ -251,7 +251,7 @@ class TestServiceLauncherStages:
 
         import pytest
 
-        monkeypatch.setenv("ProgramData", str(tmp_path))
+        monkeypatch.setenv("CSLVPN_SETUP_LOG_DIR", str(tmp_path))
         spec = importlib.util.spec_from_file_location(
             "cslvpn_service_launcher",
             Path(__file__).resolve().parents[2] / "packaging" / "windows" / "service_launcher.py")
@@ -267,3 +267,21 @@ class TestServiceLauncherStages:
         assert info.value.csl_stage == "profile-key"
         log = (tmp_path / "CSL-VPN" / "setup.log").read_text(encoding="utf-8")
         assert "stage=profile-key error=" in log
+
+
+def test_setup_log_path_is_not_windows_shaped_off_windows(tmp_path, monkeypatch):
+    """Вне Windows журнал не должен появляться по пути «C:\\ProgramData»."""
+    import importlib.util
+    import sys
+    from pathlib import Path
+
+    monkeypatch.setenv("CSLVPN_SETUP_LOG_DIR", str(tmp_path))
+    spec = importlib.util.spec_from_file_location(
+        "cslvpn_service_launcher_log",
+        Path(__file__).resolve().parents[2] / "packaging" / "windows" / "service_launcher.py")
+    launcher = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(launcher)
+    path = launcher._setup_log_path()
+    if not sys.platform.startswith("win"):
+        assert "C:\\ProgramData" not in path
+        assert str(tmp_path) in path

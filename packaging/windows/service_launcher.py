@@ -319,9 +319,18 @@ def ci_wireguard_storage_worker(stop, ready):
 
 
 def _setup_log_path():
-    """Журнал шагов установки рядом с журналами приложения (ProgramData)."""
+    """Журнал шагов установки рядом с журналами приложения (ProgramData).
+
+    Вне Windows (тесты, CI) путь не Windows-специфичный: иначе на Linux
+    появлялся бы каталог с именем «C:\ProgramData» прямо в дереве репозитория.
+    """
     import os
-    base = os.environ.get('ProgramData') or r'C:\ProgramData'
+    import sys
+    if sys.platform.startswith('win'):
+        base = os.environ.get('ProgramData') or r'C:\ProgramData'
+    else:
+        base = os.environ.get('CSLVPN_SETUP_LOG_DIR') or os.path.join(
+            os.environ.get('TMPDIR', '/tmp'), 'cslvpn-setup')
     directory = os.path.join(base, 'CSL-VPN')
     os.makedirs(directory, exist_ok=True)
     return os.path.join(directory, 'setup.log')
