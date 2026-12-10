@@ -29,6 +29,7 @@ jobs:
           python3 -m venv "$VENV" 2>/dev/null || true
           "$VENV/bin/pip" -q install --upgrade pip
           "$VENV/bin/pip" -q install -r server/requirements.txt -r server/requirements-dev.txt
+          "$VENV/bin/pip" -q install 'client/.[gui]' 
 
       - name: Согласованность версий
         shell: bash
@@ -54,7 +55,7 @@ jobs:
           rm -rf /tmp/cslvpn-ci-stand && mkdir -p /tmp/cslvpn-ci-stand
           cd server
           CSLVPN_DATA=/tmp/cslvpn-ci-stand CSLVPN_ADMIN_USER=admin \
-            CSLVPN_ADMIN_PASSWORD=Admin12345 CSLVPN_ADMIN_ALLOWED_NETS=127.0.0.1/32 \
+            CSLVPN_ADMIN_PASSWORD=Admin12345 CSLVPN_ADMIN_ALLOWED_NETS=127.0.0.1/32 CSLVPN_DEMO=1 \
             PYTHONPATH=. "$VENV/bin/python" -m uvicorn cslvpn.main:app \
             --host 127.0.0.1 --port 18080 >/tmp/cslvpn-ci-stand.log 2>&1 &
           STAND_PID=$!
