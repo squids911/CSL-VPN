@@ -70,7 +70,7 @@ for row in "${dep_rows[@]}"; do
 done
 
 # --- 2. GUI: портативный CSL-VPN.exe (--onefile) --------------------------
-echo "[cslvpn-wine] сборка GUI (--onefile)"
+echo "[cslvpn-wine] сборка портативного CSL-VPN.exe (--onefile)"
 rm -rf "$ROOT/client/build" "$ROOT/client/dist"
 ( cd "$ROOT/client" && wine_run "$PY_WIN" -m PyInstaller --noconfirm --clean \
     --onefile --windowed --name CSL-VPN \
@@ -126,3 +126,12 @@ if [ "${SKIP_PUBLISH:-0}" = "1" ]; then
 fi
 echo "[cslvpn-wine] выкладка в «Сборки клиента»"
 bash "$ROOT/scripts/publish-client-build.sh" "$SETUP"
+
+# Оставляем единственную актуальную версию установщика в каталоге выгрузки.
+for old in /var/lib/cslvpn/downloads/CSL-VPN-Setup-*.exe; do
+  [ -f "$old" ] || continue
+  if [ "$(basename "$old")" != "$(basename "$SETUP")" ]; then
+    rm -f "$old"
+    echo "[cslvpn-wine] удалён прежний установщик $(basename "$old")"
+  fi
+done

@@ -33,7 +33,7 @@ KIND_TITLES: dict[str, str] = {
     "linux-rpm": "Rocky/Fedora · пакет .rpm",
 }
 KIND_ORDER: tuple[str, ...] = (
-    "windows-setup", "windows-msi", "windows-portable", "linux-deb", "linux-rpm",
+    "windows-setup", "linux-deb", "linux-rpm", "windows-portable", "windows-msi",
 )
 
 LATEST_PREFIX = "/download/latest"

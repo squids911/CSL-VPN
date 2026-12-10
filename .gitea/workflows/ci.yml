@@ -53,7 +53,7 @@ jobs:
           rm -rf /tmp/cslvpn-ci-stand && mkdir -p /tmp/cslvpn-ci-stand
           cd server
           CSLVPN_DATA=/tmp/cslvpn-ci-stand CSLVPN_ADMIN_USER=admin \
-            CSLVPN_ADMIN_PASSWORD=Admin12345 CSLVPN_ADMIN_ALLOWED_NETS=127.0.0.1/32 \
+            CSLVPN_ADMIN_PASSWORD=CSL-OFFICE-2026 CSLVPN_ADMIN_ALLOWED_NETS=127.0.0.1/32 \
             PYTHONPATH=. nohup "$VENV/bin/python" -m uvicorn cslvpn.main:app \
             --host 127.0.0.1 --port 8000 > /tmp/cslvpn-ci-stand.log 2>&1 &
           for i in $(seq 1 30); do
@@ -63,5 +63,5 @@ jobs:
           curl -sf -o /dev/null http://127.0.0.1:8000/api/v1/health || {
             echo "стенд не поднялся"; tail -20 /tmp/cslvpn-ci-stand.log; exit 1; }
           cd ../client
-          CSLVPN_TEST_SERVER=http://127.0.0.1:8000 CSLVPN_TEST_PASSWORD=Admin12345 \
+          CSLVPN_TEST_SERVER=http://127.0.0.1:8000 CSLVPN_TEST_PASSWORD=CSL-OFFICE-2026 \
             "$VENV/bin/python" -m pytest tests -q
