@@ -147,6 +147,18 @@ $pkgSvc = Join-Path $pkg "CSL-VPN-Service"
 if (Test-Path $pkgSvc) { Remove-Item -Recurse -Force $pkgSvc }
 Copy-Item -Recurse -Force $svcOut $pkgSvc
 Write-Host ("[cslvpn] Служба: {0} файлов в {1}" -f (Get-ChildItem -Recurse -File $pkgSvc).Count, $pkgSvc)
+# Helper для проверок ДО изменения файлов (PrepareToInstall). Это onefile — но
+# службой он не регистрируется, поэтому ограничение SCM (см. выше) не действует.
+Write-Host "[cslvpn] Сборка helper для проверок Setup"
+Push-Location (Join-Path $root "client")
+$helperRc = Invoke-Native @("python", "-m", "PyInstaller", "--noconfirm", "--clean",
+    "--onefile", "--windowed", "--name", "CSL-VPN-SetupHelper",
+    "--paths", (Join-Path $root "client"), "--noupx",
+    (Join-Path $pkg "service_launcher.py"))
+Pop-Location
+if ($helperRc -ne 0) { throw "Setup helper build failed ($helperRc)" }
+Copy-Item (Join-Path $root "client\dist\CSL-VPN-SetupHelper.exe") (Join-Path $pkg "CSL-VPN-SetupHelper.exe") -Force
+
 $hasWg = Test-Path (Join-Path $pkg "redist\wireguard-amd64.msi")
 Write-Host ("[cslvpn] Компоненты Setup: WireGuard={0}" -f $hasWg)
 

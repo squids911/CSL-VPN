@@ -44,9 +44,9 @@ Name: "cleanprofile"; Description: "Установить без переноса
 Source: "CSL-VPN.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; Служба собрана PyInstaller в режиме onedir: exe вместе с каталогом зависимостей.
 Source: "CSL-VPN-Service\*"; DestDir: "{app}\CSL-VPN-Service"; Flags: ignoreversion recursesubdirs createallsubdirs
-; Копия в {tmp} нужна для проверок ДО изменения файлов (PrepareToInstall):
-; Inno извлекает каталог целиком и сохраняет структуру.
-Source: "CSL-VPN-Service\*"; Flags: dontcopy recursesubdirs createallsubdirs
+; Проверки ДО изменения файлов делаёт отдельный однофайловый helper
+; (кадр службы onedir нельзя извлечь через ExtractTemporaryFiles).
+Source: "CSL-VPN-SetupHelper.exe"; Flags: dontcopy
 ; WireGuard: если MSI нет в redist — задача недоступна (см. deps.json), сборка не падает
 Source: "redist\wireguard-amd64.msi"; DestDir: "{tmp}"; Flags: deleteafterinstall skipifsourcedoesntexist; Tasks: wireguard
 
@@ -114,10 +114,9 @@ begin
       end;
     PrepareCommand := '--setup-prepare-clean-profile';
   end;
-  { Проверка до копирования файлов: helper берём из временно распакованного }
-  { каталога службы (onedir), а не отдельным onefile-файлом. }
-  ExtractTemporaryFiles('CSL-VPN-Service\*');
-  TempHelper := ExpandConstant('{tmp}\CSL-VPN-Service\CSL-VPN-Service.exe');
+  { Проверка до копирования файлов: отдельный helper (не кадр службы onedir). }
+  ExtractTemporaryFile('CSL-VPN-SetupHelper.exe');
+  TempHelper := ExpandConstant('{tmp}\CSL-VPN-SetupHelper.exe');
   if not Exec(TempHelper, PrepareCommand, '', SW_HIDE, ewWaitUntilTerminated, ExitCode) then
     Result := 'Не удалось выполнить проверку установки. Профили не изменены.'
   else if ExitCode = 20 then
