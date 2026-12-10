@@ -51,13 +51,26 @@ if [ "${SKIP_PACKAGES:-0}" != 1 ]; then
   log "сборка .deb и .rpm $VERSION"
   # Скрипты пакетов требуют инструментов сборки Debian/RPM; если их нет —
   # пакеты честно переименовываются из последних собранных, с предупреждением.
-  if command -v dpkg-deb >/dev/null && command -v rpmbuild >/dev/null; then
-    ( cd "$WORK" && VERSION="$VERSION" bash scripts/build-client-deb.sh "$VERSION" \
-        > /tmp/deb.log 2>&1 && VERSION="$VERSION" bash scripts/build-client-rpm.sh "$VERSION" \
-        >> /tmp/deb.log 2>&1 ) || { tail -15 /tmp/deb.log >&2; log "пакеты не собраны — пропускаю"; }
-  else
-    log "WARN: нет dpkg-deb/rpmbuild — пакеты не пересобираются"
+  if ! command -v dpkg-deb >/dev/null || ! command -v rpmbuild >/dev/null; then
+    echo "нужны dpkg-deb и rpmbuild; отказываюсь чистить старые файлы" >&2
+    exit 2
   fi
+  ( cd "$WORK" && VERSION="$VERSION" bash scripts/build-client-deb.sh "$VERSION" \
+      > /tmp/deb.log 2>&1 && VERSION="$VERSION" bash scripts/build-client-rpm.sh "$VERSION" \
+      >> /tmp/deb.log 2>&1 ) || { tail -25 /tmp/deb.log >&2; exit 3; }
+  DEB="$WORK/packaging/debian/dist/cslvpn-client_${VERSION}_amd64.deb"
+  RPM="$(find "$WORK/packaging/rpm/dist" -maxdepth 1 -type f -name "cslvpn-client-${VERSION}-*.rpm" -print -quit)"
+  [ -f "$DEB" ] && [ -n "$RPM" ] || { echo "пакет $VERSION не найден — старые файлы сохранены" >&2; exit 4; }
+  install -o root -g cslvpn -m 0644 "$DEB" "$DL/"
+  install -o root -g cslvpn -m 0644 "$RPM" "$DL/"
+fi
+
+# Проверяем весь актуальный набор до удаления прежних версий.
+[ -f "$DL/CSL-VPN-Setup-$VERSION.exe" ] || { echo "нет Setup $VERSION; старые сборки сохранены" >&2; exit 5; }
+[ -f "$DL/CSL-VPN.exe" ] || { echo "нет portable CSL-VPN.exe; старые сборки сохранены" >&2; exit 5; }
+if [ "${SKIP_PACKAGES:-0}" != 1 ]; then
+  [ -f "$DL/cslvpn-client_${VERSION}_amd64.deb" ] || { echo "нет .deb $VERSION; старые сборки сохранены" >&2; exit 5; }
+  compgen -G "$DL/cslvpn-client-${VERSION}-*.rpm" >/dev/null || { echo "нет .rpm $VERSION; старые сборки сохранены" >&2; exit 5; }
 fi
 
 # --- 3. Свежесть и единая версия --------------------------------------------
