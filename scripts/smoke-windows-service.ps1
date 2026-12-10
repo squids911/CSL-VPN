@@ -241,5 +241,8 @@ try {
     Remove-Item -LiteralPath $wgCiKey -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $wgCiDir -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $stateFile -Force -ErrorAction SilentlyContinue
-    if ($madeDir) { Remove-Item -LiteralPath $stateDir -ErrorAction SilentlyContinue }
+    # -Recurse обязателен: без него Remove-Item на каталоге падает с NullReferenceException.
+    if ($madeDir -and (Test-Path -LiteralPath $stateDir)) {
+        Remove-Item -LiteralPath $stateDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
