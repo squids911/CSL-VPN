@@ -8,7 +8,7 @@ $dir = Join-Path $env:SystemRoot 'System32\config\systemprofile\CSL-VPN-Tunnels'
 $wgExe = Join-Path $env:ProgramFiles 'WireGuard\wireguard.exe'
 if ((Get-Service -Name $name -ErrorAction SilentlyContinue) -or (Test-Path $key) -or (Test-Path $journal) -or (Test-Path $dir) -or (Test-Path $wgExe)) { throw 'Refusing to touch existing installation or tunnel data' }
 $msi = (Resolve-Path 'packaging/windows/redist/wireguard-amd64.msi').Path
-$exe = (Resolve-Path 'packaging/windows/CSL-VPN-Service.exe').Path
+$exe = (Resolve-Path 'packaging/windows/CSL-VPN-Service/CSL-VPN-Service.exe').Path
 try {
     $p = Start-Process msiexec.exe -ArgumentList @('/i', ('"' + $msi + '"'), '/qn', '/norestart') -Wait -PassThru
     if ($p.ExitCode -notin @(0, 3010)) { throw "WireGuard install failed: $($p.ExitCode)" }

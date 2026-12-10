@@ -140,7 +140,10 @@ def _command_args(command):
 class WindowsServiceSetup:
     def __init__(self):
         self.directory = _known_folder(0x26) / 'CSL-VPN'
-        self.exe = self.directory / 'CSL-VPN-Service.exe'
+        # Служба собрана PyInstaller onedir: exe лежит в своём каталоге рядом с
+        # зависимостями. onefile для службы нельзя: SCM получает чужой процесс.
+        self.service_dir = self.directory / 'CSL-VPN-Service'
+        self.exe = self.service_dir / 'CSL-VPN-Service.exe'
         self.legacy = _known_folder(0x23) / 'CSL-VPN'
 
     def validate_paths(self, *, before_copy):
@@ -155,6 +158,7 @@ class WindowsServiceSetup:
         # Program Files and ProgramData themselves are OS-controlled roots.
         # Refuse insecure preexisting directories/files, never silently fix them.
         items = [(self.directory, True, not before_copy),
+                 (self.service_dir, True, not before_copy),
                  (self.exe, False, not before_copy)]
         if include_legacy:
             items.extend([(self.legacy, True, False), (self.legacy / 'client.json', False, False)])

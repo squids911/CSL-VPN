@@ -48,7 +48,7 @@ try {
     & icacls.exe $profileFile /grant:r '*S-1-5-32-545:M' | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Could not make insecure fixture' }
     # The new helper returns a fixed, non-sensitive code without weakening the guard.
-    $helper = (Resolve-Path 'packaging/windows/CSL-VPN-Service.exe').Path
+    $helper = (Resolve-Path 'packaging/windows/CSL-VPN-Service/CSL-VPN-Service.exe').Path
     $probe = Start-Process -FilePath $helper -ArgumentList '--setup-prepare' -Wait -PassThru
     if ($probe.ExitCode -ne 20) { throw "Unsafe profile guard classification failed ($($probe.ExitCode))" }
     $p = Start-Process -FilePath $setup[0].FullName -ArgumentList $args -Wait -PassThru
@@ -143,7 +143,7 @@ try {
     # its executable identity or the retained profile.
     Stop-Service -Name $name
     (Get-Service -Name $name).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(90))
-    & sc.exe config $name binPath= ('"' + (Join-Path $installDir 'CSL-VPN-Service.exe') + '" --experimental-wireguard') | Out-Null
+    & sc.exe config $name binPath= ('"' + (Join-Path $installDir 'CSL-VPN-Service\CSL-VPN-Service.exe') + '" --experimental-wireguard') | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Could not set old service mode fixture' }
     $p = Start-Process -FilePath $setup[0].FullName -ArgumentList $args -Wait -PassThru
     if ($p.ExitCode -ne 0) { throw "Upgrade Setup failed ($($p.ExitCode))" }

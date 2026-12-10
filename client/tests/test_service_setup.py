@@ -70,7 +70,8 @@ def test_unsafe_legacy_folder_blocks_before_service_changes_and_is_classified(mo
     from cslvpn_client.service_setup import UnsafeLegacyProfile
     platform = object.__new__(windows.WindowsServiceSetup)
     platform.directory = tmp_path / 'Program Files' / 'CSL-VPN'
-    platform.exe = platform.directory / 'CSL-VPN-Service.exe'
+    platform.service_dir = platform.directory / 'CSL-VPN-Service'
+    platform.exe = platform.service_dir / 'CSL-VPN-Service.exe'
     platform.legacy = tmp_path / 'ProgramData' / 'CSL-VPN'
     checked = []
     def exists(path):
@@ -94,9 +95,11 @@ def test_unsafe_program_files_is_not_misclassified_as_legacy(monkeypatch, tmp_pa
     from cslvpn_client.service_setup import UnsafeLegacyProfile
     platform = object.__new__(windows.WindowsServiceSetup)
     platform.directory = tmp_path / 'programs' / 'CSL-VPN'
-    platform.exe = platform.directory / 'CSL-VPN-Service.exe'
+    platform.service_dir = platform.directory / 'CSL-VPN-Service'
+    platform.exe = platform.service_dir / 'CSL-VPN-Service.exe'
     platform.legacy = tmp_path / 'data' / 'CSL-VPN'
-    monkeypatch.setattr(windows.os.path, 'lexists', lambda p: p == platform.directory)
+    monkeypatch.setattr(windows.os.path, 'lexists',
+                        lambda p: p in (platform.directory, platform.service_dir))
     def unsafe(*args, **kwargs): raise PermissionError('bad install path')
     monkeypatch.setattr(windows, '_safe_object', unsafe)
     with pytest.raises(PermissionError) as err:
@@ -140,7 +143,8 @@ def test_clean_install_keeps_program_files_guard_and_never_inspects_legacy(monke
     from cslvpn_client import service_setup_windows as windows
     platform = object.__new__(windows.WindowsServiceSetup)
     platform.directory = tmp_path / 'programs' / 'CSL-VPN'
-    platform.exe = platform.directory / 'CSL-VPN-Service.exe'
+    platform.service_dir = platform.directory / 'CSL-VPN-Service'
+    platform.exe = platform.service_dir / 'CSL-VPN-Service.exe'
     platform.legacy = tmp_path / 'data' / 'CSL-VPN'
     monkeypatch.setattr(windows.os.path, 'lexists', lambda p: True)
     visited = []

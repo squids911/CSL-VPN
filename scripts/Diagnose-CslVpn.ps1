@@ -41,7 +41,7 @@ try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } c
 
 $ServiceName = 'CslVpnClient'
 $AppDir      = Join-Path ${env:ProgramFiles} 'CSL-VPN'
-$ServiceExe  = Join-Path $AppDir 'CSL-VPN-Service.exe'
+$ServiceExe  = Join-Path $AppDir 'CSL-VPN-Service\CSL-VPN-Service.exe'
 $ClientExe   = Join-Path $AppDir 'CSL-VPN.exe'
 $SetupLog    = Join-Path $env:ProgramData 'CSL-VPN\setup.log'
 $WgExe       = Join-Path ${env:ProgramFiles} 'WireGuard\wireguard.exe'

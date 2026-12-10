@@ -127,16 +127,26 @@ $exe = Join-Path (Join-Path $root "client") "dist\CSL-VPN.exe"
 Copy-Item $exe (Join-Path $pkg "CSL-VPN.exe") -Force
 
 # ---------------------------------------------------------------- Service host (experimental, CI only)
-# Пока не включаем в Setup: ядро и защищённый IPC ещё не интегрированы.
-Write-Host "[cslvpn] Сборка служебного host для тестирования SCM"
+# Служба собирается ТОЛЬКО в режиме --onedir.
+# --onefile у PyInstaller запускает дочерний процесс (bootloader распаковывается
+# и перезапускает себя), а Диспетчер служб требует, чтобы подключился именно
+# запущенный процесс. Иначе SCM пишет события 7039/7023 и служба падает на старте.
+Write-Host "[cslvpn] Сборка служебного host (--onedir, без дочернего процесса)"
 Push-Location (Join-Path $root "client")
 $svcRc = Invoke-Native @("python", "-m", "PyInstaller", "--noconfirm", "--clean",
-    "--onefile", "--windowed", "--name", "CSL-VPN-Service",
+    "--onedir", "--windowed", "--name", "CSL-VPN-Service",
     "--paths", (Join-Path $root "client"), "--noupx",
     (Join-Path $pkg "service_launcher.py"))
 Pop-Location
 if ($svcRc -ne 0) { throw "Service host build failed ($svcRc)" }
-Copy-Item (Join-Path $root "client\dist\CSL-VPN-Service.exe") (Join-Path $pkg "CSL-VPN-Service.exe") -Force
+$svcOut = Join-Path $root "client\dist\CSL-VPN-Service"
+$svcExe = Join-Path $svcOut "CSL-VPN-Service.exe"
+if (-not (Test-Path $svcExe)) { throw "Service host exe not found: $svcExe" }
+# Один каталог CSL-VPN-Service (exe + зависимости) — Installer кладёт его в {app}.
+$pkgSvc = Join-Path $pkg "CSL-VPN-Service"
+if (Test-Path $pkgSvc) { Remove-Item -Recurse -Force $pkgSvc }
+Copy-Item -Recurse -Force $svcOut $pkgSvc
+Write-Host ("[cslvpn] Служба: {0} файлов в {1}" -f (Get-ChildItem -Recurse -File $pkgSvc).Count, $pkgSvc)
 $hasWg = Test-Path (Join-Path $pkg "redist\wireguard-amd64.msi")
 Write-Host ("[cslvpn] Компоненты Setup: WireGuard={0}" -f $hasWg)
 
@@ -169,3 +179,9 @@ Write-Host "  Единственный протокол: WireGuard (MSI вход
 Write-Host "  WireGuard: нужен wireguard-amd64.msi (кнопка «Установить» в клиенте или redist)"
 Write-Host "  Других протоколов нет: L2TP/SSTP/OpenVPN/SoftEther удалены из продукта"
 Get-ChildItem $dist | Format-Table Name, Length
+
+# Защита от регресса: однофайловый служебный exe ломает SCM (события 7039/7023).
+Write-Host "[cslvpn] Проверка, что служба собрана в режиме onedir"
+$svcManifest = Join-Path $pkg "CSL-VPN-Service\CSL-VPN-Service.exe"
+$svcFiles = @(Get-ChildItem -Recurse -File (Join-Path $pkg "CSL-VPN-Service") -ErrorAction SilentlyContinue)
+if ($svcFiles.Count -lt 5) { throw "Service host looks like onefile build (files: $($svcFiles.Count))" }

@@ -1,7 +1,7 @@
 ﻿# SCM lifecycle check only. No network or user profile is touched.
 $ErrorActionPreference = "Stop"
 $name = "CslVpnClient"
-$exe = (Resolve-Path "packaging/windows/CSL-VPN-Service.exe").Path
+$exe = (Resolve-Path "packaging/windows/CSL-VPN-Service/CSL-VPN-Service.exe").Path
 if (Get-Service -Name $name -ErrorAction SilentlyContinue) { throw "Test service already exists" }
 if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\Preferences') { throw "Refusing to overwrite existing service preferences" }
 if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\CSL\VPN-Service\CoreCIOnly') { throw "Refusing to overwrite existing service core test profile" }

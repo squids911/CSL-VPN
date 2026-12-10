@@ -42,9 +42,8 @@ Name: "cleanprofile"; Description: "Установить без переноса
 
 [Files]
 Source: "CSL-VPN.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "CSL-VPN-Service.exe"; DestDir: "{app}"; Flags: ignoreversion
-; A separately extracted copy performs pre-install checks before files change.
-Source: "CSL-VPN-Service.exe"; Flags: dontcopy
+; Служба собрана PyInstaller в режиме onedir: exe вместе с каталогом зависимостей.
+Source: "CSL-VPN-Service\*"; DestDir: "{app}\CSL-VPN-Service"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; WireGuard: если MSI нет в redist — задача недоступна (см. deps.json), сборка не падает
 Source: "redist\wireguard-amd64.msi"; DestDir: "{tmp}"; Flags: deleteafterinstall skipifsourcedoesntexist; Tasks: wireguard
 
@@ -112,8 +111,9 @@ begin
       end;
     PrepareCommand := '--setup-prepare-clean-profile';
   end;
-  ExtractTemporaryFile('CSL-VPN-Service.exe');
-  TempHelper := ExpandConstant('{tmp}\CSL-VPN-Service.exe');
+  { Проверка до копирования файлов: helper берём из временно распакованного }
+  { каталога службы (onedir), а не отдельным onefile-файлом. }
+  TempHelper := ExpandConstant('{tmp}\CSL-VPN-Service\CSL-VPN-Service.exe');
   if not Exec(TempHelper, PrepareCommand, '', SW_HIDE, ewWaitUntilTerminated, ExitCode) then
     Result := 'Не удалось выполнить проверку установки. Профили не изменены.'
   else if ExitCode = 20 then
@@ -131,7 +131,7 @@ begin
     InstallCommand := '--setup-install';
     if WizardIsTaskSelected('cleanprofile') then
       InstallCommand := '--setup-install-clean-profile';
-    if not RunServiceHelper(ExpandConstant('{app}\CSL-VPN-Service.exe'), InstallCommand) then begin
+    if not RunServiceHelper(ExpandConstant('{app}\CSL-VPN-Service\CSL-VPN-Service.exe'), InstallCommand) then begin
       { Причина отказа пишется службой в журнал — показываем её в окне Setup. }
       LogDetail := LastSetupLogLine();
       if LogDetail <> '' then
@@ -147,7 +147,7 @@ end;
 
 function InitializeUninstall(): Boolean;
 begin
-  Result := RunServiceHelper(ExpandConstant('{app}\CSL-VPN-Service.exe'), '--setup-uninstall');
+  Result := RunServiceHelper(ExpandConstant('{app}\CSL-VPN-Service\CSL-VPN-Service.exe'), '--setup-uninstall');
   if not Result then
     MsgBox('Не удалось безопасно остановить службу и удалить её туннели. Профили и приложение сохранены.', mbError, MB_OK);
 end;
