@@ -15,7 +15,8 @@
     powershell -ExecutionPolicy Bypass -File scripts\build-client-windows.ps1 -Version 0.1.0
 #>
 param(
-    [string]$Version = "0.3.2",
+    # Пусто — версия берётся из кода клиента (единый источник правды).
+    [string]$Version = "",
     [string]$ServerUrl = "https://v.csl.by",
     [switch]$SkipDeps,
     [switch]$RequireDeps,
@@ -23,6 +24,12 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+if (-not $Version) {
+    $Version = (python (Join-Path $PSScriptRoot "bump-version.py") --print).Trim()
+    if (-not $Version) { throw "Не удалось прочитать версию из client/cslvpn_client/settings.py" }
+}
+Write-Host "[cslvpn] Версия: $Version"
 
 # --- консоль в UTF-8 -------------------------------------------------------
 # Windows PowerShell 5.1 декодирует вывод ssh.exe/scp.exe по кодовой странице

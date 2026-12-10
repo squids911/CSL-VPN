@@ -4,7 +4,8 @@
 # Использует dpkg-deb, зависимостей сборки нет (чистый Python).
 set -Eeuo pipefail
 
-VERSION="${1:-0.3.2}"
+# Пусто — версия берётся из кода клиента (единый источник правды).
+VERSION="${1:-$(python3 "$(dirname "$0")/bump-version.py" --print)}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD="$ROOT/packaging/debian/build"
 PKG="cslvpn-client"

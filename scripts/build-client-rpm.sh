@@ -4,7 +4,8 @@
 # Требуется: rpm-build, rpmdevtools (sudo dnf install rpm-build rpmdevtools)
 set -Eeuo pipefail
 
-VERSION="${1:-0.1.0}"
+# Пусто — версия берётся из кода клиента (единый источник правды).
+VERSION="${1:-$(python3 "$(dirname "$0")/bump-version.py" --print)}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TOPDIR="$ROOT/packaging/rpm/rpmbuild"
 OUT="$ROOT/packaging/rpm/dist"

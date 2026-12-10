@@ -47,3 +47,21 @@ def test_rejects_already_installed_or_older_versions_even_if_metadata_matches(tm
 def test_accepts_numeric_versions_above_installed_floor(tmp_path, version):
     fixture(tmp_path, runtime=version, project=version)
     module.check(version, tmp_path)
+
+
+def test_bump_version_keeps_sources_consistent():
+    """Скрипт повышения версии — единственное место, где меняется номер."""
+    import importlib.util
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    spec = importlib.util.spec_from_file_location("cslvpn_bump", root / "scripts/bump-version.py")
+    bump = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bump)
+
+    assert bump.bump("0.3.2", "patch") == "0.3.3"
+    assert bump.bump("0.3.9", "minor") == "0.4.0"
+    assert bump.bump("0.9.9", "major") == "1.0.0"
+    # В репозитории версии согласованы, иначе релиз соберётся с чужим номером.
+    assert bump.consistency() == []
+    assert bump.read_version() == bump.read_version()

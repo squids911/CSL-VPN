@@ -261,7 +261,9 @@ jobs:
       - name: Сборка (PyInstaller + Setup.exe и тестовый service host)
         shell: pwsh
         run: |
-          $version = if ("${{ vars.CSLVPN_VERSION }}") { "${{ vars.CSLVPN_VERSION }}" } else { "0.3.2" }
+          # Версия по умолчанию — из кода клиента (единый источник правды),
+          # чтобы CI и установщик не разъезжались с CLIENT_VERSION.
+          $version = if ("${{ vars.CSLVPN_VERSION }}") { "${{ vars.CSLVPN_VERSION }}" } else { python scripts/bump-version.py --print }
           $log = Join-Path $env:RUNNER_TEMP "win-build.log"
           $code = 0
           try {
@@ -398,13 +400,13 @@ jobs:
           sudo apt-get install -y -qq rpm python3
 
       - name: Сборка .deb
-        run: ./scripts/build-client-deb.sh "${CSLVPN_VERSION:-0.3.2}"
+        run: ./scripts/build-client-deb.sh "${CSLVPN_VERSION:-$(python3 scripts/bump-version.py --print)}"
 
       - name: Сборка .rpm
         run: |
           set -o pipefail
           log=/tmp/rpm-build.log
-          if ! ./scripts/build-client-rpm.sh "${CSLVPN_VERSION:-0.3.2}" 2>&1 | tee "$log"; then
+          if ! ./scripts/build-client-rpm.sh "${CSLVPN_VERSION:-$(python3 scripts/bump-version.py --print)}" 2>&1 | tee "$log"; then
             grep -iE "error|ошибка|not found|cannot|не найден|No such" "$log" | tail -12 | while IFS= read -r l; do
               echo "::error::rpm: ${l}"
             done
