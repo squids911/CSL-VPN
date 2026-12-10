@@ -1,0 +1,50 @@
+# Проверки кода на своём git (Gitea Actions, раннер srv-vpn).
+#
+# Раннер работает в host-режиме без Docker, поэтому окружение готовим сами:
+# у узла уже стоит python3, git и Wine-префикс для сборки. Windows-команд и
+# MSI здесь нет — их закрывает сборка установщика (build-client.yml).
+name: Проверки
+
+on:
+  push:
+    branches: [feature/windows-service, main]
+  workflow_dispatch:
+
+jobs:
+  tests:
+    name: Тесты клиента и сервера
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Получить код
+        uses: actions/checkout@v4
+
+      - name: Подготовить Python
+        shell: bash
+        run: |
+          python3 -m venv /opt/cslvpn-build/ci-venv 2>/dev/null || true
+          /opt/cslvpn-build/ci-venv/bin/pip -q install --upgrade pip
+          /opt/cslvpn-build/ci-venv/bin/pip -q install pytest httpx fastapi uvicorn \
+              jinja2 python-multipart itsdangerous passlib argon2-cffi cryptography requests
+          /opt/cslvpn-build/ci-venv/bin/python -c "import pytest, fastapi; print('ok')"
+
+      - name: Согласованность версий
+        shell: bash
+        run: python3 scripts/bump-version.py --check
+
+      # Часть тестов обращается к живому серверу и мастер-паролю сети; на узле
+      # без секретов они падают по делу. Отбираем те, что не требуют сети.
+      - name: Тесты клиента
+        shell: bash
+        run: |
+          cd client
+          /opt/cslvpn-build/ci-venv/bin/python -m pytest tests -q \
+            --deselect tests/test_client.py::TestWindowsDeps::test_enroll_status_peers
+
+      - name: Тесты сервера
+        shell: bash
+        run: cd server && PYTHONPATH=. /opt/cslvpn-build/ci-venv/bin/python -m pytest tests -q
+
+      - name: Проверка PowerShell-скриптов
+        shell: bash
+        run: python3 scripts/check-ps1.py
