@@ -355,6 +355,9 @@ jobs:
 
       - name: Артефакты
         uses: actions/upload-artifact@v6
+        # Квота хранилища артефактов может быть исчерпана — это не дефект
+        # сборки: артефакт уже проверен шагами выше.
+        continue-on-error: true
         with:
           name: cslvpn-windows-client
           path: |
@@ -431,6 +434,9 @@ jobs:
 
       - name: Артефакты
         uses: actions/upload-artifact@v6
+        # Квота хранилища артефактов может быть исчерпана — это не дефект
+        # сборки: артефакт уже проверен шагами выше.
+        continue-on-error: true
         with:
           name: cslvpn-linux-packages
           path: |
