@@ -27,28 +27,38 @@ $ErrorActionPreference = "Stop"
 
 if (-not $Version) {
     # Скрипт работает и из временной копии (smoke-windows-deps): ищем
-    # bump-version.py рядом, в родительском каталоге или в самом репозитории.
-    $bumpCandidates = @(
-        (Join-Path $PSScriptRoot "bump-version.py"),
-        (Join-Path (Split-Path $PSScriptRoot -Parent) "scripts/bump-version.py"),
-        (Join-Path $env:GITHUB_WORKSPACE "scripts/bump-version.py")
-    )
-    $bump = $bumpCandidates | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+    # bump-version.py рядом, на уровень выше и в корне репозитория.
+    # $env:GITHUB_WORKSPACE может быть не задан — Join-Path с $null падает.
+    $roots = @($PSScriptRoot, (Split-Path $PSScriptRoot -Parent))
+    if ($env:GITHUB_WORKSPACE) { $roots += $env:GITHUB_WORKSPACE }
+    $bump = @((Join-Path $PSScriptRoot "bump-version.py")) +
+        @($roots | ForEach-Object { Join-Path $_ "scripts/bump-version.py" }) |
+        Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
     if ($bump) {
-        $Version = (python $bump --print).Trim()
-    } else {
+        # Интерпретатор на разных машинах называется по-разному; ошибка запуска
+        # не должна валить скрипт — просто переходим к резервному источнику.
+        foreach ($py in @('python', 'python3', 'py')) {
+            try {
+                $printed = & $py $bump --print 2>$null
+                if ($LASTEXITCODE -eq 0 -and $printed) {
+                    $Version = ([string]($printed | Select-Object -First 1)).Trim()
+                    if ($Version) { break }
+                }
+            } catch { }
+        }
+    }
+    if (-not $Version) {
         # Последний резерв: читаем CLIENT_VERSION прямо из кода клиента.
         $settings = @(
-            (Join-Path $PSScriptRoot "..\client\cslvpn_client\settings.py"),
-            (Join-Path $env:GITHUB_WORKSPACE "client\cslvpn_client\settings.py")
-        ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+            $roots | ForEach-Object { Join-Path $_ "client/cslvpn_client/settings.py" }
+        ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
         if ($settings) {
             $match = Select-String -LiteralPath $settings -Pattern 'CLIENT_VERSION\s*=\s*"(\d+\.\d+\.\d+)"'
             if ($match) { $Version = $match.Matches[0].Groups[1].Value }
         }
     }
     if (-not $Version) {
-        # Фикстуры и усечённые копии могут не иметь кода клиента вовсе.
+        # Усечённые копии могут не иметь кода клиента вовсе.
         $Version = "0.0.0"
         Write-Warning "Версия не найдена — используется $Version (только для проверок)"
     }
