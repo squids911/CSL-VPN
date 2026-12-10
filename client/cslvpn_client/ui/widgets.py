@@ -6,6 +6,7 @@ from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QLayout, QMenu, QPushButton,
                                QSizePolicy, QVBoxLayout, QWidget)
 
+
 from ..settings import NetworkProfile
 from ..tunnel import protocol_label
 from .theme import ACCENT, BG2, BG3, BORDER, FG, GREEN, MUTED, RED, YELLOW, protocol_color, with_alpha
@@ -88,7 +89,7 @@ class PowerButton(QWidget):
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
-        self.setFixedSize(78, 78)
+        self.setFixedSize(62, 62)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip("Подключить или отключить все сети")
         self._state = "off"
@@ -193,6 +194,49 @@ class StatusIcon(QWidget):
             painter.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1, self.height() - 1), 3, 3)
 
 
+class NetworkIcon(QWidget):
+    """Квадратная иконка сети перед названием: сетка (в сети) или замок (не в сети)."""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setFixedSize(16, 16)
+        self._online = False
+        self._connecting = False
+        self._error = False
+
+    def set_status(self, online: bool, connecting: bool = False, error: bool = False) -> None:
+        self._online, self._connecting, self._error = online, connecting, error
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        color = RED if self._error else GREEN if self._online else MUTED
+        if self._connecting:
+            color = ACCENT
+        pen = QPen(QColor(color), 1.4)
+        painter.setPen(pen)
+        painter.setBrush(QColor(with_alpha(color, 40)))
+        painter.drawRoundedRect(QRectF(0.7, 0.7, 14.6, 14.6), 3, 3)
+        painter.setBrush(QColor(color))
+        if self._online or self._connecting:
+            # три «узла» сети
+            for x, y in ((4.5, 5.0), (11.5, 5.0), (8.0, 11.0)):
+                painter.drawEllipse(QPointF(x, y), 1.5, 1.5)
+            painter.setPen(QPen(QColor(color), 1.0))
+            painter.drawLine(QPointF(4.5, 5.0), QPointF(11.5, 5.0))
+            painter.drawLine(QPointF(4.5, 5.0), QPointF(8.0, 11.0))
+            painter.drawLine(QPointF(11.5, 5.0), QPointF(8.0, 11.0))
+        else:
+            # замок
+            painter.setPen(QPen(QColor(color), 1.2))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawArc(QRectF(5.0, 3.0, 6.0, 6.0), 0, 180 * 16)
+            painter.setBrush(QColor(color))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawRoundedRect(QRectF(4.2, 6.6, 7.6, 6.0), 1.2, 1.2)
+
+
 class Pill(QLabel):
     """Небольшая «таблетка» с цветом: протокол, статус."""
 
@@ -219,11 +263,16 @@ class MemberRow(QWidget):
         self.is_self = bool(peer.get("is_self"))
         self.server_online = bool(peer.get("online"))
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(8, 3, 8, 3)
+        layout.setContentsMargins(10, 2, 12, 2)
         layout.setSpacing(8)
+        self.setMinimumHeight(26)
         self.icon = StatusIcon()
         self.icon.set_status(bool(peer.get("online")), self.is_self)
-        self.name = QLabel(self.hostname + ("  (это устройство)" if self.is_self else ""))
+        self._full_name = self.hostname + ("  (это вы)" if self.is_self else "")
+        self.name = QLabel(self._full_name)
+        # Имя не должно распирать окно: лишнее уходит в многоточие.
+        self.name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.name.setToolTip(self.hostname)
         if self.is_self:
             font = self.name.font()
             font.setBold(True)
@@ -243,6 +292,14 @@ class MemberRow(QWidget):
             self.name.setStyleSheet(f"color: {RED};")
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self._menu)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        width = max(40, self.name.width())
+        elided = self.name.fontMetrics().elidedText(
+            self._full_name, Qt.TextElideMode.ElideRight, width)
+        if elided != self.name.text():
+            self.name.setText(elided)
 
     def set_latency(self, rtt: float | None, online: bool = True) -> None:
         # Reachability is distinct from the server heartbeat status. A firewall
@@ -268,6 +325,7 @@ class MemberRow(QWidget):
 
 class _Header(QWidget):
     clicked = Signal()
+    double_clicked = Signal()
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -276,6 +334,11 @@ class _Header(QWidget):
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
             self.clicked.emit()
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.double_clicked.emit()
+
 
 
 class NetworkSection(QFrame):
@@ -303,34 +366,40 @@ class NetworkSection(QFrame):
 
         header = _Header(self)
         header.clicked.connect(self._toggle_collapse)
+        header.double_clicked.connect(lambda: self.toggle.emit(self.slug))
+        self._header = header
         head = QHBoxLayout(header)
-        head.setContentsMargins(10, 6, 8, 6)
-        head.setSpacing(8)
+        head.setContentsMargins(8, 5, 6, 5)
+        head.setSpacing(7)
         self.exit_pill = Pill("интернет через узел", ACCENT)
         self.exit_pill.setVisible(bool(getattr(profile, "exit_internet", False)))
         self.arrow = QLabel("▾")
-        self.arrow.setFixedWidth(12)
-        self.name = QLabel(profile.name or slug)
+        self.arrow.setFixedWidth(10)
+        self.arrow.setObjectName("muted")
+        self.icon = NetworkIcon()
+        self._full_name = profile.name or slug
+        self.name = QLabel(self._full_name)
         self.name.setObjectName("sectionname")
+        self.name.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.name.setMinimumWidth(40)
+        self.name.setToolTip(self._full_name)
         self.proto = Pill(protocol_label(profile.protocol), protocol_color(profile.protocol))
         self.count = QLabel("")
         self.count.setObjectName("muted")
-        self.button = QPushButton("Подключить")
-        self.button.setFixedWidth(104)
-        self.button.clicked.connect(lambda: self.toggle.emit(self.slug))
+        self.count.setToolTip("Участников в сети / всего")
+        # Кнопки подключения в шапке нет, как в Radmin VPN: сеть подключается
+        # кнопкой питания, двойным щелчком по шапке или из контекстного меню.
         self.gear = QPushButton("⚙")
         self.gear.setObjectName("flat")
-        self.gear.setFixedWidth(28)
+        self.gear.setFixedWidth(24)
         self.gear.setToolTip("Параметры сети")
         self.gear.clicked.connect(lambda: self.configure.emit(self.slug))
         head.addWidget(self.arrow)
-        head.addWidget(self.name)
-        head.addWidget(self.proto)
+        head.addWidget(self.icon)
+        head.addWidget(self.name, 1)
         head.addWidget(self.count)
-        head.addStretch(1)
-        head.addWidget(self.button)
-        head.addWidget(self.gear)
         head.addWidget(self.exit_pill)
+        head.addWidget(self.gear)
         # Контекстное меню заголовка: «Интернет через этот узел»
         header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         header.customContextMenuRequested.connect(self._header_menu)
@@ -356,6 +425,16 @@ class NetworkSection(QFrame):
         self.profile.collapsed = collapsed
         self.body.setVisible(not collapsed)
         self.arrow.setText("▸" if collapsed else "▾")
+        # Свёрнутая секция не должна держать высоту списка участников.
+        self.body.updateGeometry()
+        self.updateGeometry()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        elided = self.name.fontMetrics().elidedText(
+            self._full_name, Qt.TextElideMode.ElideRight, max(40, self.name.width()))
+        if elided != self.name.text():
+            self.name.setText(elided)
 
     def set_protocol(self, protocol: str) -> None:
         self.proto.setText(protocol_label(protocol))
@@ -377,9 +456,15 @@ class NetworkSection(QFrame):
 
     def set_state(self, state: str) -> None:
         self._state = state
-        self.button.setEnabled(state != "connecting")
-        self.button.setText({"connected": "Отключить", "connecting": "Подключение…",
-                             "error": "Повторить"}.get(state, "Подключить"))
+        connected = state == "connected"
+        self.icon.set_status(connected, connecting=state == "connecting", error=state == "error")
+        self.name.setStyleSheet(f"color: {FG};" if connected else "")
+        self._header.setToolTip({
+            "connected": "Подключено — двойной щелчок отключит сеть",
+            "connecting": "Подключение…",
+            "error": "Ошибка — двойной щелчок повторит подключение",
+        }.get(state, "Не подключено — двойной щелчок подключит сеть"))
+        self.update()
 
     def set_error(self, text: str) -> None:
         self.name.setToolTip(text)
@@ -393,9 +478,14 @@ class NetworkSection(QFrame):
         items = sorted(peers, key=lambda p: (not p.get("online"), (p.get("hostname") or "").lower()))
         online = sum(1 for p in items if p.get("online"))
         self.count.setText(f"{online}/{len(items)}")
-        for peer in items:
+        for index, peer in enumerate(items):
             row = MemberRow(peer)
             row.action.connect(lambda ip, host, act, s=self.slug: self.member_action.emit(s, ip, host, act))
+            if index % 2:
+                # Полоса, как в списке пиров Radmin: только фон строки.
+                row.setStyleSheet(
+                    f"MemberRow {{ background-color: {BG3}; border: none; }} "
+                    "MemberRow QLabel { background: transparent; }")
             self.body_layout.addWidget(row)
             self.rows[peer.get("vpn_ip", "")] = row
         self.empty.setVisible(not items)
@@ -432,16 +522,17 @@ class PcCard(QFrame):
         super().__init__(parent)
         self.setObjectName("card")
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(14, 12, 14, 12)
-        layout.setSpacing(14)
+        layout.setContentsMargins(10, 9, 12, 9)
+        layout.setSpacing(12)
         self.button = PowerButton()
         self.button.clicked.connect(self.power.emit)
         column = QVBoxLayout()
-        column.setSpacing(4)
+        column.setSpacing(2)
         self.name = QLabel(hostname)
         self.name.setObjectName("pcname")
         self.ips = QLabel("нет адресов")
         self.ips.setObjectName("ip")
+        self.ips.setStyleSheet("font-size: 10pt; font-weight: 600;")
         self.ips.setWordWrap(True)
         row = QHBoxLayout()
         row.setSpacing(8)

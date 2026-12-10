@@ -46,7 +46,8 @@ QWidget {{
     font-size: 10pt;
 }}
 QLabel, QCheckBox, QGroupBox {{ background-color: transparent; }}
-QMenuBar {{ background-color: {BG2}; border-bottom: 1px solid {BORDER}; padding: 2px; }}
+QMenuBar {{ background-color: {BG2}; border-bottom: 1px solid {BORDER}; padding: 1px; }}
+QMenuBar::item {{ padding: 3px 9px; }}
 QMenuBar::item {{ padding: 4px 10px; background: transparent; border-radius: 4px; }}
 QMenuBar::item:selected {{ background-color: {BG3}; }}
 QMenu {{ background-color: {BG2}; border: 1px solid {BORDER}; padding: 4px; }}
@@ -54,14 +55,17 @@ QMenu::item {{ padding: 6px 22px; border-radius: 4px; }}
 QMenu::item:selected {{ background-color: {ACCENT}; color: #ffffff; }}
 QMenu::separator {{ height: 1px; background: {BORDER}; margin: 4px 6px; }}
 QFrame#card {{ background-color: {BG2}; border: 1px solid {BORDER}; border-radius: 10px; }}
-QFrame#section {{ background-color: {BG2}; border: 1px solid {BORDER}; border-radius: 8px; }}
+QFrame#section {{ background-color: {BG2}; border: 1px solid {BORDER}; border-radius: 6px; }}
+QLabel#pcname {{ font-size: 13pt; }}
+QPushButton#flat {{ padding: 0 2px; font-size: 12pt; }}
 QFrame#logpane {{ background-color: #0b1016; border-top: 1px solid {BORDER}; }}
 QFrame#topbar {{ background-color: {BG2}; border-bottom: 1px solid {BORDER}; }}
 QLabel#title {{ font-size: 15pt; font-weight: 600; color: {ACCENT}; }}
 QLabel#pcname {{ font-size: 16pt; font-weight: 600; color: {ACCENT}; }}
 QLabel#ip {{ font-size: 12pt; font-weight: 600; }}
 QLabel#muted {{ color: {MUTED}; }}
-QLabel#sectionname {{ font-weight: 600; }}
+QLabel#sectionname {{ font-weight: 600; font-size: 10pt; }}
+QLabel#ip {{ font-size: 10pt; }}
 QLabel#hint {{ color: {MUTED}; font-size: 9pt; }}
 QPushButton {{
     background-color: {BG3}; border: 1px solid {BORDER}; border-radius: 6px;

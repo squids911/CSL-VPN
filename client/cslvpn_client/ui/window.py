@@ -77,8 +77,7 @@ class MainWindow(QMainWindow):
     def __init__(self, state=None, setup_only: bool = False, tray_only: bool = False):
         super().__init__()
         self.setWindowTitle(APP_NAME)
-        self.resize(440, 780)
-        self.setMinimumSize(400, 560)
+        self.resize(400, 780)
         self.setWindowIcon(make_icon("off"))
         self.core = ClientCore(state=state)
         self.log = self.core.log
@@ -198,16 +197,17 @@ class MainWindow(QMainWindow):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        # --- индикатор протоколов (вверху окна) ---
+        # --- строка состояния сети (вместо громоздкой полосы «Протокол:») ---
+        # В Radmin VPN вертикали экономит каждая строка: активные подключения
+        # показываем пилюлями в правой части заголовка окна.
         self.topbar = QFrame()
         self.topbar.setObjectName("topbar")
         top = QHBoxLayout(self.topbar)
-        top.setContentsMargins(12, 6, 12, 6)
+        top.setContentsMargins(12, 4, 12, 4)
         top.setSpacing(8)
-        caption = QLabel("Протокол:")
-        caption.setObjectName("muted")
-        caption.setAlignment(Qt.AlignmentFlag.AlignTop)
-        top.addWidget(caption)
+        self.state_label = QLabel("Не в сети")
+        self.state_label.setObjectName("muted")
+        top.addWidget(self.state_label)
         self.proto_box = FlowLayout(spacing=6)
         top.addLayout(self.proto_box, 1)
         self.update_pill = QPushButton("")
@@ -228,8 +228,8 @@ class MainWindow(QMainWindow):
 
         content = QWidget()
         layout = QVBoxLayout(content)
-        layout.setContentsMargins(10, 10, 10, 10)
-        layout.setSpacing(10)
+        layout.setContentsMargins(6, 6, 6, 6)
+        layout.setSpacing(6)
         self.card = PcCard(hostname())
         self.card.power.connect(self._power)
         layout.addWidget(self.card)
@@ -252,7 +252,7 @@ class MainWindow(QMainWindow):
         self.sections_widget = QWidget()
         self.sections_layout = QVBoxLayout(self.sections_widget)
         self.sections_layout.setContentsMargins(0, 0, 0, 0)
-        self.sections_layout.setSpacing(8)
+        self.sections_layout.setSpacing(6)
         self.sections_layout.addStretch(1)
         self.scroll.setWidget(self.sections_widget)
         layout.addWidget(self.scroll, 1)
@@ -430,6 +430,9 @@ class MainWindow(QMainWindow):
             label = QLabel("нет активных подключений")
             label.setObjectName("muted")
             self.proto_box.addWidget(label)
+        self.state_label.setText(
+            ("В сети · " + ", ".join(self.state.networks[s].name or s for s in connected))
+            if connected else ("Подключение…" if connecting else "Не в сети"))
         if connecting:
             state = "connecting"
         elif connected:
