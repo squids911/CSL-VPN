@@ -26,7 +26,15 @@ param(
 $ErrorActionPreference = "Stop"
 
 if (-not $Version) {
-    $Version = (python (Join-Path $PSScriptRoot "bump-version.py") --print).Trim()
+    # Скрипт работает и из временной копии (smoke-windows-deps): ищем
+    # bump-version.py рядом, в родительском каталоге или в самом репозитории.
+    $bumpCandidates = @(
+        (Join-Path $PSScriptRoot "bump-version.py"),
+        (Join-Path (Split-Path $PSScriptRoot -Parent) "scripts/bump-version.py")
+    )
+    $bump = $bumpCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if (-not $bump) { throw "Не найден scripts/bump-version.py (версия не задана и не прочитана)" }
+    $Version = (python $bump --print).Trim()
     if (-not $Version) { throw "Не удалось прочитать версию из client/cslvpn_client/settings.py" }
 }
 Write-Host "[cslvpn] Версия: $Version"
