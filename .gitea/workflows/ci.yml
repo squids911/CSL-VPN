@@ -1,8 +1,9 @@
-# Проверки кода на своём git (Gitea Actions, раннер srv-vpn).
+# Проверки на своём git (Gitea Actions, раннер srv-vpn).
 #
-# Раннер работает в host-режиме без Docker, поэтому окружение готовим сами:
-# у узла уже стоит python3, git и Wine-префикс для сборки. Windows-команд и
-# MSI здесь нет — их закрывает сборка установщика (build-client.yml).
+# Раннер работает в host-режиме без Docker: окружение готовит сам workflow.
+# 1) тесты сервера — изолированно, без доступа к рабочему каталогу продукта;
+# 2) стенд (uvicorn на 127.0.0.1:8000 с временным CSLVPN_DATA) + тесты клиента;
+# 3) согласованность версий и проверка PowerShell-скриптов.
 name: Проверки
 
 on:
@@ -10,41 +11,57 @@ on:
     branches: [feature/windows-service, main]
   workflow_dispatch:
 
+env:
+  VENV: /opt/cslvpn-build/ci-venv
+
 jobs:
-  tests:
-    name: Тесты клиента и сервера
+  checks:
+    name: Тесты и проверки
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - name: Получить код
         uses: actions/checkout@v4
 
-      - name: Подготовить Python
+      - name: Подготовить окружение
         shell: bash
         run: |
-          python3 -m venv /opt/cslvpn-build/ci-venv 2>/dev/null || true
-          /opt/cslvpn-build/ci-venv/bin/pip -q install --upgrade pip
-          /opt/cslvpn-build/ci-venv/bin/pip -q install pytest httpx fastapi uvicorn \
-              jinja2 python-multipart itsdangerous passlib argon2-cffi cryptography requests
-          /opt/cslvpn-build/ci-venv/bin/python -c "import pytest, fastapi; print('ok')"
+          python3 -m venv "$VENV" 2>/dev/null || true
+          "$VENV/bin/pip" -q install --upgrade pip
+          "$VENV/bin/pip" -q install -r server/requirements.txt -r server/requirements-dev.txt
 
       - name: Согласованность версий
         shell: bash
         run: python3 scripts/bump-version.py --check
 
-      # Часть тестов обращается к живому серверу и мастер-паролю сети; на узле
-      # без секретов они падают по делу. Отбираем те, что не требуют сети.
-      - name: Тесты клиента
-        shell: bash
-        run: |
-          cd client
-          /opt/cslvpn-build/ci-venv/bin/python -m pytest tests -q \
-            --deselect tests/test_client.py::TestWindowsDeps::test_enroll_status_peers
-
-      - name: Тесты сервера
-        shell: bash
-        run: cd server && PYTHONPATH=. /opt/cslvpn-build/ci-venv/bin/python -m pytest tests -q
-
       - name: Проверка PowerShell-скриптов
         shell: bash
         run: python3 scripts/check-ps1.py
+
+      - name: Тесты сервера
+        shell: bash
+        run: |
+          rm -rf /tmp/cslvpn-ci-data
+          cd server
+          CSLVPN_DATA=/tmp/cslvpn-ci-data PYTHONPATH=. \
+            "$VENV/bin/python" -m pytest tests -q
+
+      - name: Стенд и тесты клиента
+        shell: bash
+        run: |
+          # Стенд: отдельный процесс и временные данные, продукт не затрагивается.
+          rm -rf /tmp/cslvpn-ci-stand && mkdir -p /tmp/cslvpn-ci-stand
+          cd server
+          CSLVPN_DATA=/tmp/cslvpn-ci-stand CSLVPN_ADMIN_USER=admin \
+            CSLVPN_ADMIN_PASSWORD=Admin12345 CSLVPN_ADMIN_ALLOWED_NETS=127.0.0.1/32 \
+            PYTHONPATH=. nohup "$VENV/bin/python" -m uvicorn cslvpn.main:app \
+            --host 127.0.0.1 --port 8000 > /tmp/cslvpn-ci-stand.log 2>&1 &
+          for i in $(seq 1 30); do
+            curl -sf -o /dev/null http://127.0.0.1:8000/api/v1/health && break
+            sleep 1
+          done
+          curl -sf -o /dev/null http://127.0.0.1:8000/api/v1/health || {
+            echo "стенд не поднялся"; tail -20 /tmp/cslvpn-ci-stand.log; exit 1; }
+          cd ../client
+          CSLVPN_TEST_SERVER=http://127.0.0.1:8000 CSLVPN_TEST_PASSWORD=Admin12345 \
+            "$VENV/bin/python" -m pytest tests -q

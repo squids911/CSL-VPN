@@ -1,4 +1,5 @@
 import base64
+import os
 
 import pytest
 
@@ -83,6 +84,8 @@ class TestCrypto:
 class TestDataDirFallback:
     """Каталог данных недоступен (как /opt/cslvpn/server/data под root) — не падаем."""
 
+    @pytest.mark.skipif(os.geteuid() == 0,
+                        reason="root игнорирует права 0500: каталог остаётся доступным для записи")
     def test_prepare_uses_writable_fallback(self, tmp_path, monkeypatch):
         from cslvpn.config import Settings
 
