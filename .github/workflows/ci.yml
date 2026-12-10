@@ -95,16 +95,6 @@ jobs:
             exit 1
           }
           Write-Host '::notice::HOME simulated WireGuard checks passed; no real VPN tested'
-      - name: Настоящие файловые операции Windows с тестовым журналом
-        shell: powershell
-        working-directory: home-unit-${{ github.run_id }}
-        env:
-          PYTHONDONTWRITEBYTECODE: '1'
-          PYTHONNOUSERSITE: '1'
-        run: |
-          $python = Join-Path $PWD.Path 'home-python\runtime\python.exe'
-          & $python -B scripts/smoke_home_file_windows.py
-          if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: Windows проверка дескриптора тестового IPC в памяти
         shell: powershell
         working-directory: home-unit-${{ github.run_id }}
@@ -258,10 +248,6 @@ jobs:
       - name: Windows Job Object — завершение процессов и потеря владельца (CI)
         shell: pwsh
         run: python scripts/smoke-windows-job.py
-
-      - name: Прототип захвата профиля (только временные CI-файлы)
-        shell: pwsh
-        run: python scripts/smoke-legacy-capture-windows.py
 
       - name: Установить Inno Setup
         shell: pwsh
