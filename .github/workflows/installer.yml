@@ -92,7 +92,8 @@ jobs:
           if (-not $setup) { throw "Setup.exe не собран" }
           $hash = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash.ToLower()
           Write-Host ("Setup: " + $setup.Name + " размер " + [math]::Round($setup.Length/1MB,1) + " МБ")
-          "SHA-256: $hash" | Out-File -FilePath packaging/windows/dist/SHA256.txt -Encoding ascii
+          # имя файла в строке, иначе хеш не привязать к артефакту
+          "$hash  $($setup.Name)" | Out-File -FilePath packaging/windows/dist/SHA256.txt -Encoding ascii
           Get-Content packaging/windows/dist/SHA256.txt
 
       - name: Публикация в релиз
@@ -109,6 +110,39 @@ jobs:
             gh release create $tag --title "CSL-VPN $version" --notes "Установщик Windows (только WireGuard). SHA-256 в SHA256.txt." 
           }
           gh release upload $tag $setup.FullName "packaging/windows/dist/SHA256.txt" --clobber
+
+      # Релиз GitHub — архив; пользователям нужна страница «Сборки клиента»
+      # (https://v.csl.by/download). Кладём туда тот же файл, что опубликован.
+      - name: Выкладка в «Сборки клиента» на сервере
+        if: ${{ inputs.publish }}
+        shell: pwsh
+        env:
+          CSLVPN_DEPLOY_KEY: ${{ secrets.CSLVPN_DEPLOY_KEY }}
+          CSLVPN_DEPLOY_HOST: ${{ vars.CSLVPN_DEPLOY_HOST }}
+          CSLVPN_DEPLOY_PORT: ${{ vars.CSLVPN_DEPLOY_PORT }}
+        run: |
+          if (-not $env:CSLVPN_DEPLOY_KEY) {
+            Write-Warning "Секрет CSLVPN_DEPLOY_KEY не задан — выкладка на сервер пропущена"
+            exit 0
+          }
+          $setup = Get-ChildItem packaging/windows/dist/CSL-VPN-Setup-*.exe | Select-Object -First 1
+          $key = Join-Path $env:RUNNER_TEMP 'deploy_key'
+          Set-Content -LiteralPath $key -Value $env:CSLVPN_DEPLOY_KEY -NoNewline -Encoding ascii
+          icacls $key /inheritance:r /grant:r "$($env:USERNAME):(R)" | Out-Null
+          $host_ = if ($env:CSLVPN_DEPLOY_HOST) { $env:CSLVPN_DEPLOY_HOST } else { '37.17.55.196' }
+          $port = if ($env:CSLVPN_DEPLOY_PORT) { $env:CSLVPN_DEPLOY_PORT } else { '55777' }
+          $target = "/var/lib/cslvpn/downloads/$($setup.Name)"
+          scp -i $key -P $port -o StrictHostKeyChecking=accept-new $setup.FullName "root@$($host_):$target"
+          if ($LASTEXITCODE -ne 0) { throw "scp не доставил $($setup.Name)" }
+          ssh -i $key -p $port -o StrictHostKeyChecking=accept-new "root@$host_" "chmod 0644 '$target' && curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/download/$($setup.Name)"
+          Write-Host 'Выложено: https://v.csl.by/download/latest/windows-setup'
+          Remove-Item -LiteralPath $key -Force
+
+      - name: Релиз не публиковался
+        if: ${{ !inputs.publish }}
+        shell: pwsh
+        run: |
+          Write-Warning 'Публикация выключена: Setup.exe собран, но в релиз и в «Сборки клиента» не выложен'
 
       - name: Страница релиза
         if: ${{ inputs.publish }}
