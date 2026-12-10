@@ -1,0 +1,88 @@
+name: Установщик Windows
+
+# Сборка «однофайлового» Setup.exe по запросу и публикация его в релиз.
+# Артефакты CI упираются в квоту хранилища GitHub, а у релизов отдельный
+# лимит — поэтому готовый установщик доставляется ссылкой на релиз.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Версия установщика (например, 0.3.2)"
+        required: true
+        default: "0.3.2"
+      publish:
+        description: "Опубликовать релиз v<версия> с установщиком"
+        type: boolean
+        default: true
+
+concurrency:
+  group: installer-${{ inputs.version }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  windows-installer:
+    name: Сборка и публикация Setup.exe
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          architecture: x64
+
+      - name: Кэш зависимостей и redist
+        uses: actions/cache@v6
+        with:
+          path: |
+            packaging/windows/redist
+            ~\AppData\Local\pip\Cache
+          key: win-redist-${{ hashFiles('packaging/windows/deps.json', 'scripts/build-client-windows.ps1') }}
+
+      - name: Установить Inno Setup
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          if ($LASTEXITCODE -ne 0) { throw "choco innosetup: $LASTEXITCODE" }
+
+      - name: Сборка (PyInstaller + Setup.exe)
+        shell: pwsh
+        run: |
+          ./scripts/build-client-windows.ps1 -Version "${{ inputs.version }}" `
+            -ServerUrl "https://v.csl.by" -RequireDeps
+
+      - name: Проверить, что установщик собран
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem packaging/windows/dist/CSL-VPN-Setup-*.exe -ErrorAction SilentlyContinue
+          if (-not $setup) { throw "Setup.exe не собран" }
+          $hash = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash.ToLower()
+          Write-Host ("Setup: " + $setup.Name + " размер " + [math]::Round($setup.Length/1MB,1) + " МБ")
+          "SHA-256: $hash" | Out-File -FilePath packaging/windows/dist/SHA256.txt -Encoding ascii
+          Get-Content packaging/windows/dist/SHA256.txt
+
+      - name: Публикация в релиз
+        if: ${{ inputs.publish }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $version = "${{ inputs.version }}"
+          $tag = "v$version"
+          $setup = Get-ChildItem packaging/windows/dist/CSL-VPN-Setup-*.exe | Select-Object -First 1
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --title "CSL-VPN $version" --notes "Установщик Windows (только WireGuard). SHA-256 в SHA256.txt." 
+          }
+          gh release upload $tag $setup.FullName "packaging/windows/dist/SHA256.txt" --clobber
+
+      - name: Страница релиза
+        if: ${{ inputs.publish }}
+        shell: pwsh
+        run: |
+          $repo = "${{ github.repository }}"
+          Write-Host "https://github.com/$repo/releases/tag/v${{ inputs.version }}"
