@@ -30,12 +30,24 @@ if (-not $Version) {
     # bump-version.py рядом, в родительском каталоге или в самом репозитории.
     $bumpCandidates = @(
         (Join-Path $PSScriptRoot "bump-version.py"),
-        (Join-Path (Split-Path $PSScriptRoot -Parent) "scripts/bump-version.py")
+        (Join-Path (Split-Path $PSScriptRoot -Parent) "scripts/bump-version.py"),
+        (Join-Path $env:GITHUB_WORKSPACE "scripts/bump-version.py")
     )
-    $bump = $bumpCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
-    if (-not $bump) { throw "Не найден scripts/bump-version.py (версия не задана и не прочитана)" }
-    $Version = (python $bump --print).Trim()
-    if (-not $Version) { throw "Не удалось прочитать версию из client/cslvpn_client/settings.py" }
+    $bump = $bumpCandidates | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+    if ($bump) {
+        $Version = (python $bump --print).Trim()
+    } else {
+        # Последний резерв: читаем CLIENT_VERSION прямо из кода клиента.
+        $settings = @(
+            (Join-Path $PSScriptRoot "..\client\cslvpn_client\settings.py"),
+            (Join-Path $env:GITHUB_WORKSPACE "client\cslvpn_client\settings.py")
+        ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+        if ($settings) {
+            $match = Select-String -LiteralPath $settings -Pattern 'CLIENT_VERSION\s*=\s*"(\d+\.\d+\.\d+)"'
+            if ($match) { $Version = $match.Matches[0].Groups[1].Value }
+        }
+    }
+    if (-not $Version) { throw "Не удалось определить версию: задайте -Version или положите рядом scripts/bump-version.py" }
 }
 Write-Host "[cslvpn] Версия: $Version"
 

@@ -9,6 +9,8 @@ try {
     New-Item -ItemType Directory -Path $scripts, $redist -Force | Out-Null
     $script = Join-Path $scripts 'build-client-windows.ps1'
     Copy-Item -LiteralPath 'scripts/build-client-windows.ps1' -Destination $script
+    # Сборка берёт версию из кода клиента — helper нужен и в фикстуре.
+    Copy-Item -LiteralPath 'scripts/bump-version.py' -Destination $scripts
     $wg = Join-Path $redist 'fake-wireguard.msi'
     [IO.File]::WriteAllText($wg, 'synthetic-wireguard')
     $manifest = @{dependencies = @{
