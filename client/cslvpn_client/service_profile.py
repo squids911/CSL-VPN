@@ -15,6 +15,9 @@ from .service_preferences import WindowsRegistryBackend
 from .settings import ClientState, NetworkProfile
 
 PROFILE_REG_PATH = r"SOFTWARE\CSL\VPN-Service\Profile"
+# Explicit clean-profile installs use a fresh store and never parse/overwrite the
+# previous protected profile, which may have a schema from an older client.
+CLEAN_PROFILE_REG_PATH = r"SOFTWARE\CSL\VPN-Service\CleanProfile"
 PROFILE_REG_VALUE = "ProfileV1"
 MAX_PROFILE_BYTES = 4 * 1024 * 1024
 

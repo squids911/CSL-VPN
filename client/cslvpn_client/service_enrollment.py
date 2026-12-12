@@ -15,6 +15,8 @@ from .service_preferences import WindowsRegistryBackend
 from .service_runtime import valid_network_id, validate_server_url
 
 JOURNAL_PATH = r'SOFTWARE\CSL\VPN-Service\Enrollment'
+# Keep clean-profile enrollment intents isolated from pre-existing service state.
+CLEAN_JOURNAL_PATH = r'SOFTWARE\CSL\VPN-Service\CleanEnrollment'
 JOURNAL_VALUE = 'PendingV1'
 MAX_JOURNAL_BYTES = 1024
 

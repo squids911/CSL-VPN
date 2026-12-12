@@ -1,4 +1,9 @@
+import sys
+from pathlib import Path
+
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from cslvpn_client.service_setup import ServiceSetup, SetupError
 
 
@@ -161,16 +166,21 @@ def test_clean_service_initial_state_never_reads_legacy(monkeypatch):
     from pathlib import Path
     from cslvpn_client.settings import ClientState
     path = Path(__file__).resolve().parents[2] / 'packaging/windows/service_launcher.py'
+    import sys
+    sys.path.insert(0, str(path.parents[1] / 'client'))
     spec = importlib.util.spec_from_file_location('csl_service_launcher_test', path)
     launcher = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(launcher)
     calls = []
-    def managed(*args, **kwargs): calls.append(kwargs['initial_state'])
+    def managed(_stop, _ready, profile_path, enrollment_path, **kwargs):
+        calls.append((profile_path, enrollment_path, kwargs['initial_state']))
     monkeypatch.setattr(launcher, 'managed_core_worker', managed)
     monkeypatch.setattr(launcher, 'load_client_state', lambda: pytest.fail('legacy profile read'))
     launcher.experimental_clean_profile_worker(None, None)
-    assert calls == [ClientState]
-    assert calls[0]().networks == {}
+    from cslvpn_client.service_profile import CLEAN_PROFILE_REG_PATH
+    from cslvpn_client.service_enrollment import CLEAN_JOURNAL_PATH
+    assert calls == [(CLEAN_PROFILE_REG_PATH, CLEAN_JOURNAL_PATH, ClientState)]
+    assert calls[0][2]().networks == {}
 
 class TestSetupHints:
     """Setup.exe показывает причину отказа — таблица подсказок должна её знать."""

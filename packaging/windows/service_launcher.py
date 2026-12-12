@@ -154,7 +154,11 @@ def experimental_multiprotocol_worker(stop, ready, *, clean_profile=False):
         # Clean-profile mode is a distinct registered service command. It must
         # never open the legacy profile even if the protected store is absent.
         from cslvpn_client.settings import ClientState
-        managed_core_worker(stop, ready, PROFILE_REG_PATH, JOURNAL_PATH,
+        from cslvpn_client.service_profile import CLEAN_PROFILE_REG_PATH
+        from cslvpn_client.service_enrollment import CLEAN_JOURNAL_PATH
+        profile_path = CLEAN_PROFILE_REG_PATH if clean_profile else PROFILE_REG_PATH
+        enrollment_path = CLEAN_JOURNAL_PATH if clean_profile else JOURNAL_PATH
+        managed_core_worker(stop, ready, profile_path, enrollment_path,
                             local_readers=True, tunnel_driver_factory=factory,
                             initial_state=ClientState if clean_profile else load_client_state)
     finally:
