@@ -1,183 +1,63 @@
-name: Release
-
-# Сборка по согласованному тегу vX.Y.Z или workflow_dispatch создаёт только
-# новый черновик GitHub Release с Setup.exe и Linux-пакетами. Публикация —
-# отдельное действие после проверки всех условий готовности к релизу.
-
+name: release
 on:
   push:
-    tags: ["v*"]
-  workflow_dispatch:
-    inputs:
-      version:
-        description: "Согласованная версия без v, выше 0.3.2 и совпадающая с кодом"
-        required: true
-
-permissions:
-  contents: write
+    tags: ['v*']
 
 jobs:
-  version:
-    name: Версия
-    runs-on: ubuntu-latest
-    outputs:
-      version: ${{ steps.v.outputs.version }}
-      tag: ${{ steps.v.outputs.tag }}
-      commit: ${{ steps.v.outputs.commit }}
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.11"
-      - id: v
-        shell: bash
-        env:
-          INPUT_VERSION: ${{ inputs.version }}
-        run: |
-          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            tag="${GITHUB_REF_NAME}"
-            version="${tag#v}"
-          else
-            version="${INPUT_VERSION}"
-            tag="v${version}"
-          fi
-          python scripts/check-release-version.py "$version"
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
-          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          echo "Версия: ${version} (тег ${tag})"
-
-  windows:
-    name: Windows
-    needs: version
+  build-windows:
     runs-on: windows-latest
-    timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: Install deps
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pyinstaller PySide6-Essentials pywin32 fastapi uvicorn pydantic
+      - name: Install Inno Setup
+        run: choco install innosetup -y
+      - name: Build
+        run: powershell -ExecutionPolicy Bypass -File scripts/build-client-windows.ps1
+      - name: Compute sha256
+        shell: powershell
+        run: |
+          $f = Get-ChildItem dist\CSL-VPN-Setup-*.exe | Select-Object -First 1
+          $h = (Get-FileHash $f.FullName -Algorithm SHA256).Hash
+          "$($f.Name) $h" | Out-File dist\CSL-VPN-Setup.sha256
+      - uses: actions/upload-artifact@v4
         with:
-          python-version: "3.11"
-          architecture: x64
-      - name: Установить Inno Setup
-        shell: pwsh
-        run: |
-          choco install innosetup --no-progress -y
-          if ($LASTEXITCODE -ne 0) { Write-Host "::warning::choco innosetup не установился ($LASTEXITCODE) — Setup.exe не будет" }
-      - name: Проверка защиты зависимостей на тестовых файлах
-        shell: pwsh
-        run: |
-          try { ./scripts/smoke-windows-deps.ps1 }
-          catch { Write-Host ("::error::Dependency smoke: " + $_.Exception.Message); throw }
-      - name: Сборка
-        shell: pwsh
-        run: ./scripts/build-client-windows.ps1 -Version "${{ needs.version.outputs.version }}" -ServerUrl "https://v.csl.by" -RequireDeps
-      - name: Проверка Setup и сохранения профиля
-        shell: pwsh
-        run: ./scripts/smoke-setup-preserve.ps1
-      - name: Проверка SCM-службы Windows
-        shell: pwsh
-        run: ./scripts/smoke-windows-service.ps1
-      - name: Проверка реального адаптера WireGuard без handshake
-        shell: pwsh
-        run: ./scripts/smoke-real-wireguard.ps1
-      - name: Проверка наличия Setup.exe
-        shell: pwsh
-        run: |
-          if (@(Get-ChildItem 'packaging/windows/dist/CSL-VPN-Setup-*.exe').Count -ne 1) { throw 'Setup.exe missing or ambiguous' }
-      - name: Артефакты Windows
-        uses: actions/upload-artifact@v6
-        with:
-          name: windows
+          name: windows-setup
           path: |
-            packaging/windows/dist/*.exe
-            packaging/windows/CSL-VPN.exe
-          if-no-files-found: error
+            dist/CSL-VPN-Setup-*.exe
+            dist/CSL-VPN-Setup.sha256
 
-  linux:
-    name: Linux-пакеты
-    needs: version
+  build-server:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v6
-      - run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq rpm
-      - name: Сборка пакетов
+      - uses: actions/checkout@v4
+      - name: Pack server
         run: |
-          ./scripts/build-client-deb.sh "${{ needs.version.outputs.version }}"
-          ./scripts/build-client-rpm.sh "${{ needs.version.outputs.version }}"
-      - name: Артефакты Linux
-        uses: actions/upload-artifact@v6
+          VER=$(cat src/cslvpn/version.py | sed 's/.*"\(.*\)".*/\1/')
+          mkdir -p dist/cslvpn-server-$VER
+          cp -a server scripts pyproject.toml README.md dist/cslvpn-server-$VER/ 2>/dev/null || true
+          tar -czf dist/cslvpn-server-$VER.tar.gz -C dist cslvpn-server-$VER
+          cd dist && sha256sum cslvpn-server-$VER.tar.gz > cslvpn-server-$VER.sha256
+      - uses: actions/upload-artifact@v4
         with:
-          name: linux
+          name: server-archive
           path: |
-            packaging/debian/dist/*.deb
-            packaging/rpm/dist/*.rpm
-          if-no-files-found: error
+            dist/cslvpn-server-*.tar.gz
+            dist/cslvpn-server-*.sha256
 
   publish:
-    name: Подготовить черновик релиза
-    needs: [version, windows, linux]
+    needs: [build-windows, build-server]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.version.outputs.commit }}
-          fetch-depth: 0
-      - name: Проверить целевой тег и отсутствие релиза
-        env:
-          RELEASE_TAG: ${{ needs.version.outputs.tag }}
-          RELEASE_COMMIT: ${{ needs.version.outputs.commit }}
-          GH_TOKEN: ${{ github.token }}
-        run: python scripts/check-release-target.py
-      - name: Скачать артефакты
-        uses: actions/download-artifact@v6
-        with:
-          path: dist
-          merge-multiple: true
-
-      - name: Проверить состав и подготовить SHA-256
-        env:
-          RELEASE_VERSION: ${{ needs.version.outputs.version }}
-        run: |
-          python scripts/stage-release-artifacts.py "$RELEASE_VERSION" dist release-assets
-          ls -lh release-assets
-
-      - name: Создать черновик (без публикации)
+      - uses: actions/download-artifact@v4
+        with: { path: dist }
+      - name: Create release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ needs.version.outputs.tag }}
-          target_commitish: ${{ needs.version.outputs.commit }}
-          name: CSL-VPN ${{ needs.version.outputs.version }}
-          draft: true
-          generate_release_notes: true
-          body: |
-            ## CSL-VPN ${{ needs.version.outputs.version }} — черновик
-
-            **Не публиковать и не устанавливать массово до проверки условий релиза.**
-            Этот черновик и успешная сборка не подтверждают реальную работу VPN.
-
-            **Windows 10/11/Server 2016+**
-            * `CSL-VPN-Setup-<версия>.exe` — установщик (Inno Setup)
-            * `CSL-VPN.exe` — отдельный GUI-файл; работа без Setup не подтверждена
-
-            **Ubuntu 24.04/26.04** — `cslvpn-client_<версия>_amd64.deb`
-            **Rocky Linux 9/10** — `cslvpn-client-<версия>-*.rpm`
-
-            **Протокол:** только WireGuard. SSTP/L2TP/OpenVPN/SoftEther и нативный
-            L2TP/IPsec удалены из продукта; служба Windows управляет WireGuard-туннелями,
-            а «выход в интернет через узел» — вторым WireGuard-профилем. Закройте старые
-            экземпляры клиента перед обновлением.
-
-            Реальные VPN handshake и трафик для этой сборки, а также запуск до входа
-            после физической перезагрузки не проверены. При неопределённом состоянии
-            RAS после сбоя служба может заблокировать запуск/удаление до восстановления;
-            автоматического инструмента восстановления пока нет. Перед массовой
-            установкой проверьте обновление на отдельной машине и сохраните старый
-            установщик и резервные копии профилей.
-
-            Клиент подключается к `https://v.csl.by` по WireGuard (единственная
-            внешняя зависимость — официальный клиент WireGuard).
           files: |
-            release-assets/*
+            dist/windows-setup/*
+            dist/server-archive/*

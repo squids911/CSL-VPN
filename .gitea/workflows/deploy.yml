@@ -1,0 +1,26 @@
+name: deploy-server
+on:
+  workflow_dispatch:
+    inputs:
+      fix_protocols:
+        description: "Запустить server-fix-protocols.sh"
+        default: "true"
+  push:
+    tags: ['deploy-*']
+
+jobs:
+  deploy:
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fix protocols
+        if: ${{ github.event.inputs.fix_protocols != 'false' }}
+        run: sudo bash scripts/server-fix-protocols.sh
+      - name: Audit
+        run: sudo bash scripts/server-audit.sh
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: cslvpn-report
+          path: /root/cslvpn-report-*.txt
